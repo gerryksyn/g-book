@@ -10,6 +10,11 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,13 +24,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -77,10 +85,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -90,6 +102,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -103,6 +116,7 @@ import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.model.TtsSettings
 import id.gerry.gbook.ui.share.shareQuote
 import id.gerry.gbook.ui.theme.GBookMotion
+import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -151,6 +165,16 @@ internal fun ReaderScreen(
         onDispose { readerView.keepScreenOn = wasKeepingScreenOn }
     }
 
+    // ---- appearance (read before the loading branch) ---------------------------------
+    // The "opening" screen must paint exactly the same paper as the page that follows. Otherwise
+    // high-contrast readers see a dark loading screen flash to white the instant text is ready,
+    // which reads as a blank frame rather than as a book opening.
+    var settings by remember { mutableStateOf(store.readerSettings()) }
+    var tts by remember { mutableStateOf(store.ttsSettings()) }
+    val paper = if (settings.highContrast) Color(0xFFFFFFFF) else Color(0xFF000000)
+    val chromeInsets = rememberChromeSafeInsets()
+    val reduceMotion = rememberReduceMotion()
+
     // ---- source data (parsed on a background thread) -------------------------------
     val paragraphs by produceState<List<String>?>(initialValue = null, book.id, book.textPath) {
         value = withContext(Dispatchers.IO) {
@@ -161,7 +185,12 @@ internal fun ReaderScreen(
         }
     }
     if (paragraphs == null) {
-        LoadingPage()
+        LoadingPage(
+            book = book,
+            paper = paper,
+            highContrast = settings.highContrast,
+            chromeInsets = chromeInsets
+        )
         return
     }
     val bookParagraphs = paragraphs!!
@@ -172,15 +201,12 @@ internal fun ReaderScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showChapters by remember { mutableStateOf(false) }
 
-    var settings by remember { mutableStateOf(store.readerSettings()) }
-    var tts by remember { mutableStateOf(store.ttsSettings()) }
     var voices by remember { mutableStateOf<List<android.speech.tts.Voice?>>(emptyList()) }
     var voicesLoading by remember { mutableStateOf(false) }
     var service by remember { mutableStateOf<ReaderPlaybackService?>(null) }
     val playback by ReaderPlaybackService.state.collectAsState()
 
     val accent = MaterialTheme.colorScheme.primary
-    val paper = if (settings.highContrast) Color(0xFFFFFFFF) else Color(0xFF000000)
     val ink = if (settings.highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
     val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else Color(0xFF0E0C12)
 
@@ -426,6 +452,19 @@ internal fun ReaderScreen(
     // controlled only by its own slider, never by Android's oversized system font setting.
     val readSize = settings.textSizeSp
 
+    // Fade the text in once the parsed paragraphs are ready. The paper behind it is already
+    // painted (and already matches the "opening" screen), so a slow book never produces a blank
+    // frame followed by a sudden block of text.
+    var revealed by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id) { revealed = true }
+    val revealAlpha by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(
+            if (reduceMotion) 0 else GBookMotion.Standard,
+            easing = FastOutSlowInEasing
+        )
+    )
+
     // ---- reading surface -------------------------------------------------------------
     // Single tap ANYWHERE toggles chrome; double tap on a sentence starts TTS from it.
     // Both are handled by per-paragraph [detectTapGestures] detectors: Compose gives each a
@@ -436,6 +475,7 @@ internal fun ReaderScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = revealAlpha }
                 .onGloballyPositioned { coordinates ->
                     val bounds = coordinates.boundsInRoot()
                     readerViewport = bounds.top to bounds.bottom
@@ -480,15 +520,19 @@ internal fun ReaderScreen(
             }
         }
 
+        // Chrome fades in place. A vertical slide would push the top bar partly off the top edge
+        // while the system bars are changing, which is exactly what cut the title and the Share /
+        // Settings buttons in half when fullscreen was toggled.
         AnimatedVisibility(
             visible = chrome,
-            enter = GBookMotion.verticalIn(fromTop = true),
-            exit = GBookMotion.verticalOut(toTop = true),
+            enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             TopBar(
                 book = book,
                 settings = settings,
+                chromeInsets = chromeInsets,
                 currentChapter = chapterIdx,
                 chapterCount = liveProgress.chapterCount,
                 chapterTitle = liveProgress.chapterTitle,
@@ -526,8 +570,8 @@ internal fun ReaderScreen(
         }
         AnimatedVisibility(
             visible = chrome,
-            enter = GBookMotion.verticalIn(fromTop = false),
-            exit = GBookMotion.verticalOut(toTop = false),
+            enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             PlayerBar(
@@ -535,6 +579,7 @@ internal fun ReaderScreen(
                 enabled = playback.engineReady,
                 chromeBg = chromeBg,
                 accent = accent,
+                chromeInsets = chromeInsets,
                 onPrev = { skipSentence(-1) },
                 onNext = { skipSentence(+1) },
                 onPlayPause = { playPause() }
@@ -587,15 +632,125 @@ private fun paragraphLower(
     return g
 }
 
-// ---- Loading state -------------------------------------------------------------
+// ---- Opening state -------------------------------------------------------------
+/**
+ * Not a blank screen: while EPUB/PDF text is parsed on the background thread this shows the book
+ * title on the very same paper the reader is about to use. The destination cross-dissolve lands
+ * here first, then the text fades in — so "blank white, then the book" never happens in either
+ * colour scheme.
+ */
 @Composable
-private fun LoadingPage() {
-    Box(Modifier.fillMaxSize().background(Color(0xFF12101A))) {
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(16.dp))
-            Text("Loading book…", color = Color(0xFFB8AEBF))
+private fun LoadingPage(
+    book: Book,
+    paper: Color,
+    highContrast: Boolean,
+    chromeInsets: ChromeSafeInsets
+) {
+    val fg = if (highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
+    val sub = if (highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
+    val indicator = if (highContrast) Color(0xFF17171A) else Color(0xFFCDB7FF)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(paper)
+            .padding(
+                start = 28.dp + chromeInsets.start,
+                end = 28.dp + chromeInsets.end,
+                top = chromeInsets.top,
+                bottom = chromeInsets.bottom
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = indicator)
+            Spacer(Modifier.height(28.dp))
+            Text(
+                text = book.title,
+                color = fg,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("Opening book…", color = sub, style = MaterialTheme.typography.bodyMedium)
         }
+    }
+}
+
+// ---- Stable safe-area insets ----------------------------------------------------
+/** Safe-area padding for the reader chrome, in Dp. */
+private data class ChromeSafeInsets(
+    val top: Dp,
+    val bottom: Dp,
+    val start: Dp,
+    val end: Dp
+)
+
+private data class ChromeInsetsPx(
+    val top: Int,
+    val bottom: Int,
+    val start: Int,
+    val end: Int
+)
+
+/**
+ * The activity is edge-to-edge and hides the system bars in fullscreen. Compose reports the live
+ * status-bar inset as 0 while they are hidden, and the restored value only arrives a frame or two
+ * AFTER they reappear. Reading that live value directly draws the top bar under the status bar
+ * (and under a display cutout) when chrome is toggled back on — the "title and buttons cut in
+ * half" bug.
+ *
+ * Remembering the largest safe inset seen for this orientation gives one constant padding that is
+ * correct in both fullscreen and normal mode, so the chrome never jumps or clips. Cutout insets
+ * are folded in for notched screens and landscape reading; the remembered values reset on a
+ * rotation so landscape padding cannot leak into portrait.
+ */
+@Composable
+private fun rememberChromeSafeInsets(): ChromeSafeInsets {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val orientation = LocalConfiguration.current.orientation
+    // G-Book supports RTL. Take the largest of both sides so the back / share / settings targets
+    // stay clear of a landscape navigation bar or a side notch in either reading direction.
+    val sidePx = maxOf(
+        WindowInsets.systemBars.getLeft(density, layoutDirection),
+        WindowInsets.systemBars.getRight(density, layoutDirection),
+        WindowInsets.displayCutout.getLeft(density, layoutDirection),
+        WindowInsets.displayCutout.getRight(density, layoutDirection)
+    )
+    val current = ChromeInsetsPx(
+        top = maxOf(
+            WindowInsets.statusBars.getTop(density),
+            WindowInsets.displayCutout.getTop(density)
+        ),
+        bottom = maxOf(
+            WindowInsets.navigationBars.getBottom(density),
+            WindowInsets.displayCutout.getBottom(density)
+        ),
+        start = sidePx,
+        end = sidePx
+    )
+    val stable = remember(orientation) { mutableStateOf(current) }
+    LaunchedEffect(current, orientation) {
+        val held = stable.value
+        stable.value = held.copy(
+            top = maxOf(held.top, current.top),
+            bottom = maxOf(held.bottom, current.bottom),
+            start = maxOf(held.start, current.start),
+            end = maxOf(held.end, current.end)
+        )
+    }
+    return with(density) {
+        // Even before the first inset dispatch, keep the chrome clear of a typical status bar.
+        val minimumTopPx = 24.dp.roundToPx()
+        ChromeSafeInsets(
+            top = maxOf(stable.value.top, minimumTopPx).toDp(),
+            bottom = stable.value.bottom.toDp(),
+            start = stable.value.start.toDp(),
+            end = stable.value.end.toDp()
+        )
     }
 }
 
@@ -780,6 +935,7 @@ private fun TopBar(
     chapterTitle: String,
     progressPct: Int,
     chromeBg: Color,
+    chromeInsets: ChromeSafeInsets,
     onBack: () -> Unit,
     onOpenChapters: () -> Unit,
     onShare: () -> Unit,
@@ -794,8 +950,15 @@ private fun TopBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                // Stable safe-area padding instead of statusBarsPadding(): the live inset goes to
+                // zero while the bars are hidden in fullscreen and only comes back a frame after
+                // they reappear, which used to draw this whole row underneath the status bar.
+                .padding(
+                    start = 6.dp + chromeInsets.start,
+                    end = 6.dp + chromeInsets.end,
+                    top = chromeInsets.top + 8.dp,
+                    bottom = 8.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = rememberLightHapticAction(onBack)) {
@@ -852,6 +1015,7 @@ private fun PlayerBar(
     enabled: Boolean,
     chromeBg: Color,
     accent: Color,
+    chromeInsets: ChromeSafeInsets,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
@@ -861,8 +1025,12 @@ private fun PlayerBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(
+                    start = 24.dp + chromeInsets.start,
+                    end = 24.dp + chromeInsets.end,
+                    top = 12.dp,
+                    bottom = chromeInsets.bottom + 12.dp
+                ),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -14,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -67,6 +69,7 @@ import id.gerry.gbook.ui.share.shareProgress
 import id.gerry.gbook.ui.stats.StatsScreen
 import id.gerry.gbook.ui.theme.GBookTheme
 import id.gerry.gbook.ui.theme.GBookMotion
+import id.gerry.gbook.ui.theme.rememberReduceMotion
 import java.time.LocalDate
 
 /**
@@ -293,16 +296,20 @@ private fun AppHost(
     }
 
     // ----- READER / HOUSE ---------------------------------------------------------------
-    // Animate only destination identity. Opening a book uses one clean full-height rise from the
-    // bottom-center reading action; the stationary library remains behind it instead of running a
-    // second, competing transition. Progress updates do not restart this destination animation.
+    // Animate only destination identity. Opening a book is a soft cross-dissolve: the reading
+    // page grows slightly out of the tapped cover while the library recedes behind it, so there
+    // is no blank frame while the book's text is still being parsed. Progress updates do not
+    // restart this destination animation. Android's "Remove animations" setting makes it instant.
+    val reduceMotion = rememberReduceMotion()
     AnimatedContent(
         targetState = openBook?.id,
         transitionSpec = {
-            if (targetState != null) {
-                GBookMotion.readerOpenIn() togetherWith androidx.compose.animation.ExitTransition.None
-            } else {
-                androidx.compose.animation.EnterTransition.None togetherWith GBookMotion.readerCloseOut()
+            when {
+                reduceMotion -> EnterTransition.None togetherWith ExitTransition.None
+                targetState != null ->
+                    GBookMotion.readerOpenIn() togetherWith GBookMotion.libraryRecedeOut()
+                else ->
+                    GBookMotion.libraryReturnIn() togetherWith GBookMotion.readerCloseOut()
             }
         },
         label = "readerDestination"

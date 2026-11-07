@@ -5,6 +5,27 @@ Every command here was actually run to produce v0.6.2.
 
 ---
 
+## 0. The standing rule: phone first, publish second
+
+This is Gerry's workflow for **every** update, and it is not optional:
+
+1. Apply the updates for the new version (e.g. `0.6.3`).
+2. Bump `versionCode` by 1 and `versionName` to the new version.
+3. Run the unit tests and build a **release-signed** APK.
+4. Put it in `releases/vX.Y.Z/` and hand that file to Gerry.
+5. **STOP.** Gerry installs it on his phone and tests it.
+6. Only after he says it passed: copy the APK into `docs/assets/apk/`, update the site and README,
+   commit, push, and create the GitHub release.
+
+Steps 5–6 are a hard gate. Never push, publish, tag, or edit the live page before Gerry confirms
+the phone test. A build that compiles is not a build that works, and an unapproved release cannot
+be quietly undone once it is live.
+
+`releases/` is git-ignored on purpose: it holds phone-test candidates, not published artifacts.
+Only one APK lives in `docs/assets/apk/` at a time — old ones stay recoverable in git history.
+
+---
+
 ## One-time setup (already done on this machine)
 
 | What | Where |
@@ -41,8 +62,8 @@ signature in step 3 before you publish anything.
 Two numbers in `app/build.gradle.kts`:
 
 ```kotlin
-versionCode = 21        // always +1, never reuse. Android refuses to "downgrade".
-versionName = "0.6.2"   // what users see
+versionCode = 22        // always +1, never reuse. Android refuses to "downgrade".
+versionName = "0.6.3"   // what users see
 ```
 
 `versionCode` must increase for every release you publish, including re-uploads. Android compares

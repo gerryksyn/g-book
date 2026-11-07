@@ -15,6 +15,12 @@ desktop.ini
 .preview/
 node_modules/
 
+# ---- per-version staging for phone-test builds ----
+# releases/vX.Y.Z/ holds the APK Gerry installs on his phone BEFORE it is published.
+# Only the approved APK is copied into docs/assets/apk/ at publish time, so the repo
+# never accumulates an 18 MB binary for every intermediate build.
+releases/
+
 # ---- Android (if the Gradle source is ever added) ----
 *.iml
 .gradle/
