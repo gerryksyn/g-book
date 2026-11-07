@@ -402,7 +402,6 @@ private fun AppHost(
                             Tab.Library -> {
                                 Column(Modifier.fillMaxSize()) {
                                     LibraryTopBar(
-                                        booksCount = books.size,
                                         query = searchQuery,
                                         searchOpen = searchOpen,
                                         onSearchOpenChange = { searchOpen = it },
@@ -737,7 +736,7 @@ private fun ReviewDialog(
                 TextField(
                     value = reviewText,
                     onValueChange = { reviewText = it },
-                    placeholder = { Text("What did you think of this book?") },
+                    placeholder = { Text("Write your review") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     maxLines = 6

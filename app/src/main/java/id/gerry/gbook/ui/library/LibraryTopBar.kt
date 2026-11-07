@@ -47,7 +47,6 @@ import id.gerry.gbook.ui.theme.GBookMotion
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryTopBar(
-    booksCount: Int,
     query: String,
     searchOpen: Boolean,
     onSearchOpenChange: (Boolean) -> Unit,
@@ -182,25 +181,6 @@ internal fun LibraryTopBar(
             }
         }
 
-        // Row 3: result/summary line, quietly informing how many books match.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                if (searchOpen && query.isNotBlank()) {
-                    val matches = booksCount // host already filters; keep it simple
-                    "Results"
-                } else {
-                    "$booksCount book${if (booksCount == 1) "" else "s"}"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-        }
     }
 }
 

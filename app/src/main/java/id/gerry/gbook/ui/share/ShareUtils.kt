@@ -51,7 +51,13 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     val targetDir = File(context.cacheDir, "share").apply { mkdirs() }
     val file = File(targetDir, "gbook-${book.id}.png")
 
-    val source = freshBook(context, book)
+    // Use the book as passed by the caller — it is already the latest in-memory
+    // copy from the activity's state. The previous freshBook() call created a
+    // new GBookStore which could race with SharedPreferences.apply() and return
+    // stale data (currentParagraph=0, finished=false), causing 0% in the share
+    // graphic. The caller's book is always current because persist() updates the
+    // books state synchronously before any share action can be triggered.
+    val source = book
     val progress = readingProgress(source)
     val readPercent = progress.percent
     val finished = source.finished || readPercent >= 100
@@ -68,7 +74,7 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     cover?.recycle()
     bitmap.recycle()
     file
-}.getOrNull()
+}.onFailure { it.printStackTrace() }.getOrNull()
 
 internal fun shareProgress(context: Context, book: Book, review: String? = null) {
     val png = renderShareImage(context, book, review) ?: return
@@ -130,7 +136,7 @@ internal fun renderQuoteImage(
     cover?.recycle()
     bitmap.recycle()
     file
-}.getOrNull()
+}.onFailure { it.printStackTrace() }.getOrNull()
 
 /** Generates the quote card and immediately opens Android's native share picker. */
 internal fun shareQuote(

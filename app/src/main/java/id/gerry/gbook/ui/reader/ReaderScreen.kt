@@ -684,13 +684,14 @@ internal fun ReaderScreen(
                     } else {
                         // Enter selection mode, seeded with the current TTS sentence.
                         enterQuoteSelectionMode()
+                        Toast.makeText(context, "Tap sentences to select, then tap Share again.", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onOpenSettings = { showSettings = true }
             )
         }
         AnimatedVisibility(
-            visible = chrome,
+            visible = chrome && !quoteSelectionMode,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -777,10 +778,10 @@ private fun paragraphLower(
 
 // ---- Opening state -------------------------------------------------------------
 /**
- * Not a blank screen: while EPUB/PDF text is parsed on the background thread this shows the book
- * title on the very same paper the reader is about to use. The destination cross-dissolve lands
- * here first, then the text fades in — so "blank white, then the book" never happens in either
- * colour scheme.
+ * Lightweight loading state shown while the book's text is parsed on a background thread.
+ * Displays the book cover prominently on the reader's paper background, with title, author,
+ * and a progress indicator. When parsing completes, the reader content fades in smoothly
+ * via the [revealAlpha] animation — so there is never a blank frame.
  */
 @Composable
 private fun LoadingPage(
@@ -805,43 +806,44 @@ private fun LoadingPage(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // Show the book cover prominently during loading — this creates the
-            // cover-expanding effect: the tapped cover appears to grow and fill
-            // the screen, then cross-fades into the text when parsing completes.
-            val coverBmp = remember(book.coverPath) {
-                book.coverPath?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+            // Decode cover on a background thread to avoid jank on the main thread.
+            // If the cover file is missing or undecodable, show a styled placeholder.
+            val coverBmp by produceState<android.graphics.Bitmap?>(initialValue = null, book.coverPath) {
+                value = book.coverPath?.let {
+                    withContext(Dispatchers.IO) {
+                        runCatching { BitmapFactory.decodeFile(it) }.getOrNull()
+                    }
+                }
             }
             if (coverBmp != null) {
                 Image(
-                    bitmap = coverBmp.asImageBitmap(),
+                    bitmap = coverBmp!!.asImageBitmap(),
                     contentDescription = book.title,
                     modifier = Modifier
-                        .width(180.dp)
+                        .width(200.dp)
                         .aspectRatio(0.7f)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(18.dp)),
                     contentScale = ContentScale.Crop
                 )
             } else {
-                // No cover file — show a styled placeholder card.
+                // No cover file — show a styled placeholder card with the book icon.
                 Box(
                     Modifier
-                        .width(180.dp)
+                        .width(200.dp)
                         .aspectRatio(0.7f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF241A2E)),
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (highContrast) Color(0xFFEDEDF0) else Color(0xFF241A2E)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoStories,
                         contentDescription = null,
                         tint = indicator,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(56.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(24.dp))
-            CircularProgressIndicator(color = indicator)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(28.dp))
             Text(
                 text = book.title,
                 color = fg,
@@ -852,7 +854,7 @@ private fun LoadingPage(
                 overflow = TextOverflow.Ellipsis
             )
             if (book.author.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = book.author,
                     color = sub,
@@ -861,6 +863,8 @@ private fun LoadingPage(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(color = indicator)
         }
     }
 }

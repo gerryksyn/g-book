@@ -179,12 +179,13 @@ internal fun LibraryScreen(
                             scope.launch { pagerState.animateScrollToPage(index) }
                         },
                         text = {
-                            Text(
-                                text = "${category.label}\n$count",
-                                maxLines = 2,
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (pagerState.currentPage == index) FontWeight.Bold else FontWeight.Normal
+                            // Single-line label with count: "Currently Reading · 3"
+                            // Auto-sizes down so the longest label ("Currently Reading")
+                            // never wraps to a second line. All three tabs share the same
+                            // resolved size for visual consistency.
+                            TabLabel(
+                                text = "${category.label} · $count",
+                                selected = pagerState.currentPage == index
                             )
                         }
                     )
@@ -614,6 +615,44 @@ internal fun Cover(book: Book, modifier: Modifier) {
                 Text(book.title, maxLines = 4, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+}
+
+// ---- Tab label (single-line auto-sized) --------------------------------------
+
+/**
+ * Tab label that never wraps: shrinks the font in half-sp steps until the full
+ * text (label + count) fits on one line. All tabs share the same max/min size
+ * so the three labels look visually consistent side by side.
+ */
+@Composable
+private fun TabLabel(
+    text: String,
+    selected: Boolean
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        var resolvedSize by remember(text, maxWidth) {
+            mutableStateOf(13.sp) // shared starting size for all three tabs
+        }
+        val atMinimum = resolvedSize.value <= 9f
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = resolvedSize,
+                lineHeight = (resolvedSize.value * 1.15f).sp
+            ),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center,
+            overflow = if (atMinimum) TextOverflow.Ellipsis else TextOverflow.Clip,
+            onTextLayout = { result ->
+                if (result.hasVisualOverflow && !atMinimum) {
+                    resolvedSize = (resolvedSize.value - 0.5f).coerceAtLeast(9f).sp
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
