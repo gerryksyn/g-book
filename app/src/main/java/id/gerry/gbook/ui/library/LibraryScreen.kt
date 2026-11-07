@@ -618,42 +618,31 @@ internal fun Cover(book: Book, modifier: Modifier) {
     }
 }
 
-// ---- Tab label (single-line auto-sized) --------------------------------------
+// ---- Tab label (single-line, consistent size) --------------------------------
 
 /**
- * Tab label that never wraps: shrinks the font in half-sp steps until the full
- * text (label + count) fits on one line. All tabs share the same max/min size
- * so the three labels look visually consistent side by side.
+ * Tab label that never wraps. Uses [labelSmall] (11sp) — small enough for the
+ * longest label ("Currently Reading · 0") to fit on one line across all three
+ * tabs in a standard [TabRow]. All three tabs share the same style for visual
+ * consistency; only [fontWeight] changes to indicate the selected tab.
+ *
+ * Previously used BoxWithConstraints + onTextLayout auto-sizing, which caused
+ * a recomposition loop crash inside Tab's text slot. Fixed in v0.7.0 hotfix.
  */
 @Composable
 private fun TabLabel(
     text: String,
     selected: Boolean
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        var resolvedSize by remember(text, maxWidth) {
-            mutableStateOf(13.sp) // shared starting size for all three tabs
-        }
-        val atMinimum = resolvedSize.value <= 9f
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = resolvedSize,
-                lineHeight = (resolvedSize.value * 1.15f).sp
-            ),
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-            overflow = if (atMinimum) TextOverflow.Ellipsis else TextOverflow.Clip,
-            onTextLayout = { result ->
-                if (result.hasVisualOverflow && !atMinimum) {
-                    resolvedSize = (resolvedSize.value - 0.5f).coerceAtLeast(9f).sp
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        maxLines = 1,
+        softWrap = false,
+        textAlign = TextAlign.Center,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 // ---- Empty states -----------------------------------------------------------
