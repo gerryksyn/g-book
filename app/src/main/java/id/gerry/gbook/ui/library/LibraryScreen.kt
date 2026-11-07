@@ -179,12 +179,12 @@ internal fun LibraryScreen(
                             scope.launch { pagerState.animateScrollToPage(index) }
                         },
                         text = {
-                            // Single-line label with count: "Currently Reading · 3"
-                            // Auto-sizes down so the longest label ("Currently Reading")
-                            // never wraps to a second line. All three tabs share the same
-                            // resolved size for visual consistency.
+                            // Single-line label with count: "Reading · 3"
+                            // Uses shortLabel to keep text compact enough for all 3 tabs
+                            // on one line. The full label ("Currently Reading") is still used
+                            // in the book details sheet and import dialog.
                             TabLabel(
-                                text = "${category.label} · $count",
+                                text = "${category.shortLabel} · $count",
                                 selected = pagerState.currentPage == index
                             )
                         }
@@ -621,13 +621,14 @@ internal fun Cover(book: Book, modifier: Modifier) {
 // ---- Tab label (single-line, consistent size) --------------------------------
 
 /**
- * Tab label that never wraps. Uses [labelSmall] (11sp) — small enough for the
- * longest label ("Currently Reading · 0") to fit on one line across all three
- * tabs in a standard [TabRow]. All three tabs share the same style for visual
- * consistency; only [fontWeight] changes to indicate the selected tab.
+ * Tab label that never wraps or truncates. Uses [labelSmall] (11sp) — compact
+ * enough for the shortened labels ("Reading · 0", "Want to Read · 0", "Finished · 0")
+ * to fit on one line across all three tabs in a standard [TabRow].
  *
- * Previously used BoxWithConstraints + onTextLayout auto-sizing, which caused
- * a recomposition loop crash inside Tab's text slot. Fixed in v0.7.0 hotfix.
+ * The full label ("Currently Reading") is only used in the details sheet and
+ * import dialog where space is not constrained.
+ *
+ * overflow = Visible ensures text is never cut off with an ellipsis.
  */
 @Composable
 private fun TabLabel(
@@ -641,7 +642,7 @@ private fun TabLabel(
         maxLines = 1,
         softWrap = false,
         textAlign = TextAlign.Center,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Visible
     )
 }
 

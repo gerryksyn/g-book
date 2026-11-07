@@ -751,14 +751,17 @@ private fun ReviewDialog(
             }
         },
         dismissButton = {
-            Row {
+            Row(
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextButton(onClick = rememberLightHapticAction(onDismiss)) {
-                    Text("Cancel")
+                    Text("Cancel", maxLines = 1, softWrap = false)
                 }
                 TextButton(onClick = rememberLightHapticAction {
                     onShare(null)
                 }) {
-                    Text("Skip review")
+                    Text("Skip review", maxLines = 1, softWrap = false)
                 }
             }
         }

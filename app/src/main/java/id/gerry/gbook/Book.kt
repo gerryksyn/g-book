@@ -12,10 +12,10 @@ package id.gerry.gbook
  * migrated: finished books become [Finished], any book with reading progress becomes
  * [CurrentlyReading], and the rest become [WantToRead].
  */
-enum class BookCategory(val label: String) {
-    CurrentlyReading("Currently Reading"),
-    WantToRead("Want to Read"),
-    Finished("Finished");
+enum class BookCategory(val label: String, val shortLabel: String) {
+    CurrentlyReading("Currently Reading", "Reading"),
+    WantToRead("Want to Read", "Want to Read"),
+    Finished("Finished", "Finished");
 
     companion object {
         fun fromName(name: String?): BookCategory =

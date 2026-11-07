@@ -74,6 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -684,7 +685,7 @@ internal fun ReaderScreen(
                     } else {
                         // Enter selection mode, seeded with the current TTS sentence.
                         enterQuoteSelectionMode()
-                        Toast.makeText(context, "Tap sentences to select, then tap Share again.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Tap sentences to select, or drag to highlight text. Then tap Share.", Toast.LENGTH_LONG).show()
                     }
                 },
                 onOpenSettings = { showSettings = true }
@@ -1070,25 +1071,36 @@ private fun ParagraphItem(
                 buildHighlightedParagraph(text, activeSentenceText, activeRangeStart, activeRangeEnd, ink, highlightColor)
             }
         }
-        Text(
-            displayText,
-            color = ink,
-            fontSize = size,
-            lineHeight = lineHeight,
-            fontFamily = fontFamily,
-            fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
-            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-            onTextLayout = {
-                textLayout = it
-                publishActiveSentenceLayout(it, textTopInRoot)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned {
-                    textTopInRoot = it.boundsInRoot().top
-                    publishActiveSentenceLayout(textLayout, textTopInRoot)
-                }
-        )
+        // When quote selection mode is active, wrap the Text in a SelectionContainer so
+        // the user gets native Android text selection handles (drag to select arbitrary
+        // text). The tap-to-select-sentence gesture still works for quick whole-sentence
+        // picks — taps that don't become drags fire through the pointerInput detector.
+        val textContent = @Composable {
+            Text(
+                displayText,
+                color = ink,
+                fontSize = size,
+                lineHeight = lineHeight,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                onTextLayout = {
+                    textLayout = it
+                    publishActiveSentenceLayout(it, textTopInRoot)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned {
+                        textTopInRoot = it.boundsInRoot().top
+                        publishActiveSentenceLayout(textLayout, textTopInRoot)
+                    }
+            )
+        }
+        if (quoteSelectionMode) {
+            SelectionContainer { textContent() }
+        } else {
+            textContent()
+        }
     }
 }
 

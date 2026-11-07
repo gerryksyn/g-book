@@ -250,8 +250,12 @@ private fun drawProgressPanel(
     review: String? = null
 ) {
     val percent = progress.percent
-    // Completed and in-progress books use the same compact social-card dimensions.
-    val card = RectF(60f, 520f, WIDTH - 60f, 1298f)
+    val hasReview = review != null && review.isNotBlank()
+
+    // When a review is present, extend the card downward to give the review its own
+    // dedicated section below the book identity band — no overlap.
+    val cardBottom = if (hasReview) 1620f else 1298f
+    val card = RectF(60f, 520f, WIDTH - 60f, cardBottom)
     val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF5000000.toInt() }
     canvas.drawRoundRect(card, 58f, 58f, cardPaint)
     canvas.drawRoundRect(card, 58f, 58f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -260,7 +264,8 @@ private fun drawProgressPanel(
         color = ACCENT
     })
 
-    val topBandBottom = card.bottom - 170f
+    // Top band holds cover + stats. Bottom band holds title/author (and review if present).
+    val topBandBottom = 1128f
     canvas.drawLine(card.left, topBandBottom, card.right, topBandBottom, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ACCENT
         strokeWidth = 3f
@@ -268,7 +273,11 @@ private fun drawProgressPanel(
 
     val coverRect = RectF(118f, 616f, 492f, 1096f)
     if (cover != null) drawRoundedBitmap(canvas, cover, coverRect, 9f) else drawNoCover(canvas, coverRect)
-    drawBookIdentity(canvas, book, RectF(card.left + 44f, topBandBottom + 24f, card.right - 44f, card.bottom - 24f), finished)
+
+    // Book identity band sits right below the top divider — always in the same position
+    // so the cover and stats above are never disturbed.
+    val identityBand = RectF(card.left + 44f, topBandBottom + 24f, card.right - 44f, topBandBottom + 130f)
+    drawBookIdentity(canvas, book, identityBand, finished)
 
     val rightCenter = 746f
     if (finished) {
@@ -289,22 +298,31 @@ private fun drawProgressPanel(
             info
         )
 
-        // Review text (Feature 5): when the user wrote a custom review, render it
-        // inside the card below the completion stats.
-        if (review != null && review.isNotBlank()) {
-            val reviewClean = review.replace(Regex("\\s+"), " ").trim()
+        // Review section: dedicated area below the identity band, separated by a divider.
+        if (hasReview) {
+            val reviewClean = review!!.replace(Regex("\\s+"), " ").trim()
+
+            // Divider between identity and review sections.
+            val reviewDividerY = identityBand.bottom + 20f
+            canvas.drawLine(card.left + 44f, reviewDividerY, card.right - 44f, reviewDividerY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = ACCENT
+                strokeWidth = 2f
+                alpha = 120
+            })
+
+            // Dedicated review container with its own padding.
+            val reviewArea = RectF(
+                card.left + 70f,
+                reviewDividerY + 36f,
+                card.right - 70f,
+                card.bottom - 50f
+            )
             val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xDDF8F0FF.toInt()
                 typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
                 textAlign = Paint.Align.LEFT
                 setShadowLayer(4f, 0f, 1f, 0x66000000)
             }
-            val reviewArea = RectF(
-                card.left + 60f,
-                1148f,
-                card.right - 60f,
-                card.bottom - 80f
-            )
             val reviewLines = fitWrappedText(reviewClean, reviewPaint, reviewArea.width(), reviewArea.height())
             val reviewLineHeight = reviewPaint.textSize * 1.3f
             var ry = reviewArea.top + reviewLineHeight * 0.8f
@@ -335,8 +353,6 @@ private fun drawProgressPanel(
             1100f,
             chapterPaint
         )
-
-        // Bottom identity band mirrors the finished-card position: title, then author below it.
     }
 }
 
