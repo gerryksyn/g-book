@@ -108,6 +108,15 @@ fun restoreProgressCsv(csv: String, localBooks: List<Book>): ProgressRestoreResu
             val endExclusive = localChapterMap.endExclusive(index, paragraphCount)
             savedParagraph.takeIf { it in start until endExclusive } ?: start
         } ?: savedParagraph
+        val restoredFinished = parseCsvBoolean(value("finished")) ?: local.finished
+        // Sync category with the restored finished flag so the book lands in the correct
+        // library tab. Without this, a restored "finished=true" book would still appear in
+        // "Currently Reading" because category was left untouched from the local copy.
+        val syncedCategory = when {
+            restoredFinished -> BookCategory.Finished
+            local.category == BookCategory.Finished -> BookCategory.CurrentlyReading
+            else -> local.category
+        }
         restored[id] = local.copy(
             currentParagraph = paragraph,
             currentSentence = positions["current_sentence"]
@@ -121,10 +130,11 @@ fun restoreProgressCsv(csv: String, localBooks: List<Book>): ProgressRestoreResu
                 ?.coerceAtLeast(0)
                 ?: local.paragraphScrollOffset,
             paragraphCount = paragraphCount,
-            finished = parseCsvBoolean(value("finished")) ?: local.finished,
+            finished = restoredFinished,
             listeningMs = value("listening_ms").toLongOrNull()?.coerceAtLeast(0L) ?: local.listeningMs,
             lastReadAt = value("last_read_at").toLongOrNull()?.coerceAtLeast(0L) ?: local.lastReadAt,
-            currentChapterId = chapterId
+            currentChapterId = chapterId,
+            category = syncedCategory
         )
     }
 

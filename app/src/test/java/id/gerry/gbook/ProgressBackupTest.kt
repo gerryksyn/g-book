@@ -76,6 +76,48 @@ class ProgressBackupTest {
         assertEquals(10, restored.currentParagraph)
     }
 
+    @Test
+    fun restoreSyncsCategoryWhenFinishedFlagChangesFromFalseToTrue() {
+        val local = book().copy(category = BookCategory.CurrentlyReading, finished = false)
+        val csv = """
+            book_id,title,author,current_paragraph,current_sentence,paragraph_scroll_offset,paragraph_count,active_chapter_id,active_chapter_depth,active_chapter_title,finished,listening_ms,last_read_at
+            book,Book,Author,79,-1,0,80,1,0,Part Two,true,5000,9999
+        """.trimIndent()
+
+        val restored = restoreProgressCsv(csv, listOf(local)).books.single()
+
+        assertEquals(true, restored.finished)
+        assertEquals(BookCategory.Finished, restored.category)
+    }
+
+    @Test
+    fun restoreSyncsCategoryWhenFinishedFlagChangesFromTrueToFalse() {
+        val local = book().copy(category = BookCategory.Finished, finished = true)
+        val csv = """
+            book_id,title,author,current_paragraph,current_sentence,paragraph_scroll_offset,paragraph_count,active_chapter_id,active_chapter_depth,active_chapter_title,finished,listening_ms,last_read_at
+            book,Book,Author,10,-1,0,80,0/0,1,Opening,false,100,200
+        """.trimIndent()
+
+        val restored = restoreProgressCsv(csv, listOf(local)).books.single()
+
+        assertEquals(false, restored.finished)
+        assertEquals(BookCategory.CurrentlyReading, restored.category)
+    }
+
+    @Test
+    fun restorePreservesCategoryWhenFinishedFlagIsUnchanged() {
+        val wantToRead = book().copy(category = BookCategory.WantToRead, finished = false, currentParagraph = 0)
+        val csv = """
+            book_id,title,author,current_paragraph,current_sentence,paragraph_scroll_offset,paragraph_count,active_chapter_id,active_chapter_depth,active_chapter_title,finished,listening_ms,last_read_at
+            book,Book,Author,0,-1,0,80,0,0,Part One,false,0,0
+        """.trimIndent()
+
+        val restored = restoreProgressCsv(csv, listOf(wantToRead)).books.single()
+
+        assertEquals(false, restored.finished)
+        assertEquals(BookCategory.WantToRead, restored.category)
+    }
+
     private fun book(
         id: String = "book",
         currentParagraph: Int = 0,

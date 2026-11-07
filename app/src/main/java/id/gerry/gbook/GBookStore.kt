@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import id.gerry.gbook.BookCategory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -105,6 +106,18 @@ class GBookStore(private val context: Context) {
         val data = JSONArray(prefs.getString("books", "[]"))
         (0 until data.length()).map { i ->
             val o = data.getJSONObject(i)
+            val finished = o.optBoolean("finished")
+            val currentParagraph = o.optInt("currentParagraph")
+            val listeningMs = o.optLong("listeningMs")
+            val rawCategory = o.optString("category").takeIf { it.isNotBlank() }
+            // Migration: books saved before v0.7.0 have no category field. Derive one from
+            // their existing state so the library tabs are populated correctly on first load.
+            val category = rawCategory?.let(BookCategory::fromName)
+                ?: when {
+                    finished -> BookCategory.Finished
+                    currentParagraph > 0 || listeningMs > 0 -> BookCategory.CurrentlyReading
+                    else -> BookCategory.WantToRead
+                }
             Book(
                 id = o.getString("id"),
                 title = o.getString("title"),
@@ -112,15 +125,16 @@ class GBookStore(private val context: Context) {
                 format = o.optString("format", "Book"),
                 textPath = o.getString("textPath"),
                 coverPath = o.optString("coverPath").takeIf { it.isNotBlank() && File(it).exists() },
-                currentParagraph = o.optInt("currentParagraph"),
+                currentParagraph = currentParagraph,
                 currentSentence = o.optInt("currentSentence", -1),
                 paragraphScrollOffset = o.optInt("paragraphScrollOffset", 0).coerceAtLeast(0),
                 paragraphCount = o.optInt("paragraphCount", 1),
-                finished = o.optBoolean("finished"),
-                listeningMs = o.optLong("listeningMs"),
+                finished = finished,
+                listeningMs = listeningMs,
                 lastReadAt = o.optLong("lastReadAt"),
                 chapters = parseChapters(o.optJSONArray("chapters")),
-                currentChapterId = o.optString("currentChapterId").takeIf { it.isNotBlank() }
+                currentChapterId = o.optString("currentChapterId").takeIf { it.isNotBlank() },
+                category = category
             )
         }
     }.getOrDefault(emptyList())
@@ -188,6 +202,7 @@ class GBookStore(private val context: Context) {
                 put("paragraphCount", b.paragraphCount)
                 put("finished", b.finished); put("listeningMs", b.listeningMs); put("lastReadAt", b.lastReadAt)
                 put("currentChapterId", b.currentChapterId.orEmpty())
+                put("category", b.category.name)
                 put("chapters", JSONArray().apply {
                     b.chapters.forEach { c ->
                         put(JSONObject().apply {
@@ -269,7 +284,7 @@ class GBookStore(private val context: Context) {
      * Imports a picked file and returns the new [Book]. When the file carried no local cover, an
      * internet fetch is started; on success [onCoverDownloaded] fires on the main thread.
      */
-    fun importBookFrom(uri: Uri, onCoverDownloaded: (Book) -> Unit = {}): Book? {
+    fun importBookFrom(uri: Uri, category: BookCategory = BookCategory.CurrentlyReading, onCoverDownloaded: (Book) -> Unit = {}): Book? {
         val id = UUID.randomUUID().toString()
         val displayName = queryName(context, uri)
         val lower = displayName.lowercase()
@@ -304,7 +319,8 @@ class GBookStore(private val context: Context) {
             textPath = textFile.absolutePath,
             coverPath = parsed.coverPath,
             paragraphCount = paragraphCount,
-            chapters = parsed.chapters
+            chapters = parsed.chapters,
+            category = category
         )
 
         if (book.coverPath == null) {

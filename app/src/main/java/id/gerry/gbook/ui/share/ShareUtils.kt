@@ -47,7 +47,7 @@ private const val HEIGHT = 1920
 internal fun freshBook(context: Context, book: Book): Book =
     GBookStore(context.applicationContext).books().firstOrNull { it.id == book.id } ?: book
 
-internal fun renderShareImage(context: Context, book: Book): File? = runCatching {
+internal fun renderShareImage(context: Context, book: Book, review: String? = null): File? = runCatching {
     val targetDir = File(context.cacheDir, "share").apply { mkdirs() }
     val file = File(targetDir, "gbook-${book.id}.png")
 
@@ -62,7 +62,7 @@ internal fun renderShareImage(context: Context, book: Book): File? = runCatching
 
     drawBackdrop(canvas, cover)
     drawBrandHeader(context, canvas)
-    drawProgressPanel(canvas, cover, source, progress, finished)
+    drawProgressPanel(canvas, cover, source, progress, finished, review)
 
     file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
     cover?.recycle()
@@ -70,10 +70,14 @@ internal fun renderShareImage(context: Context, book: Book): File? = runCatching
     file
 }.getOrNull()
 
-internal fun shareProgress(context: Context, book: Book) {
-    val png = renderShareImage(context, book) ?: return
+internal fun shareProgress(context: Context, book: Book, review: String? = null) {
+    val png = renderShareImage(context, book, review) ?: return
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", png)
-    val shareText = "My reading progress on G-Book: ${book.title}"
+    val shareText = if (review != null && review.isNotBlank()) {
+        "\"${review.trim()}\" — My review of ${book.title} on G-Book"
+    } else {
+        "My reading progress on G-Book: ${book.title}"
+    }
     val base = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
         clipData = ClipData.newUri(context.contentResolver, "G-Book reading progress", uri)
@@ -236,7 +240,8 @@ private fun drawProgressPanel(
     cover: Bitmap?,
     book: Book,
     progress: ReadingProgress,
-    finished: Boolean
+    finished: Boolean,
+    review: String? = null
 ) {
     val percent = progress.percent
     // Completed and in-progress books use the same compact social-card dimensions.
@@ -277,6 +282,37 @@ private fun drawProgressPanel(
             1112f,
             info
         )
+
+        // Review text (Feature 5): when the user wrote a custom review, render it
+        // inside the card below the completion stats.
+        if (review != null && review.isNotBlank()) {
+            val reviewClean = review.replace(Regex("\\s+"), " ").trim()
+            val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xDDF8F0FF.toInt()
+                typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+                textAlign = Paint.Align.LEFT
+                setShadowLayer(4f, 0f, 1f, 0x66000000)
+            }
+            val reviewArea = RectF(
+                card.left + 60f,
+                1148f,
+                card.right - 60f,
+                card.bottom - 80f
+            )
+            val reviewLines = fitWrappedText(reviewClean, reviewPaint, reviewArea.width(), reviewArea.height())
+            val reviewLineHeight = reviewPaint.textSize * 1.3f
+            var ry = reviewArea.top + reviewLineHeight * 0.8f
+            // Decorative review mark
+            canvas.drawText("\u201c", reviewArea.left - 24f, ry - reviewLineHeight * 0.6f, Paint(reviewPaint).apply {
+                color = ACCENT
+                textSize = reviewPaint.textSize * 1.4f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            })
+            reviewLines.forEach { line ->
+                canvas.drawText(line, reviewArea.left, ry, reviewPaint)
+                ry += reviewLineHeight
+            }
+        }
     } else {
         drawCenteredText(canvas, "$percent%", ACCENT, 140f, 790f, Typeface.NORMAL, rightCenter)
         drawCenteredText(canvas, "COMPLETE", 0xFFF3E6FF.toInt(), 60f, 878f, Typeface.NORMAL, rightCenter)
@@ -330,9 +366,40 @@ private fun drawQuotePanel(
     quote: String,
     progress: ReadingProgress
 ) {
-    // A substantially taller card gives the cover, progress metadata, quote and attribution
-    // independent breathing room instead of forcing all content into one text-heavy block.
-    val card = RectF(54f, 290f, WIDTH - 54f, 1710f)
+    // Dynamic card: the quote area expands or contracts based on the text length.
+    // The card always spans from 290f to at least 1400f, but can grow to 1750f for
+    // long multi-sentence selections.
+    val cleanQuote = quote.replace(Regex("\\s+"), " ").trim()
+    val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF8F0FF.toInt()
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.LEFT
+        setShadowLayer(6f, 0f, 2f, 0x88000000.toInt())
+    }
+    // Measure the quote at a comfortable reading size to determine how much space it needs.
+    val quoteAreaWidth = WIDTH - 54f * 2 - 82f * 2
+    val probeSizes = listOf(68f, 62f, 56f, 50f, 44f, 38f, 32f)
+    var bestSize = 38f
+    var bestLines = listOf("")
+    for (size in probeSizes) {
+        quotePaint.textSize = size
+        val lines = wrapText(cleanQuote, quotePaint, quoteAreaWidth)
+        if (lines.size * size * 1.28f <= 1100f) {
+            bestSize = size
+            bestLines = lines
+            break
+        }
+        bestSize = size
+        bestLines = lines
+    }
+    val lineHeight = bestSize * 1.28f
+    val blockHeight = bestLines.size * lineHeight
+    val minCardBottom = 1400f
+    val maxCardBottom = 1750f
+    val neededBottom = 502f + 66f + blockHeight + 250f // header + gap + quote + attribution
+    val cardBottom = neededBottom.coerceIn(minCardBottom, maxCardBottom)
+
+    val card = RectF(54f, 290f, WIDTH - 54f, cardBottom)
     canvas.drawRoundRect(card, 58f, 58f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xF5000000.toInt()
     })
@@ -412,22 +479,23 @@ private fun drawQuotePanel(
         strokeWidth = 3f
     })
 
-    val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF8F0FF.toInt()
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textAlign = Paint.Align.LEFT
-        setShadowLayer(6f, 0f, 2f, 0x88000000.toInt())
-    }
-    val quoteArea = RectF(card.left + 82f, headerDividerY + 66f, card.right - 82f, card.bottom - 244f)
-    val lines = fitWrappedText(quote, quotePaint, quoteArea.width(), quoteArea.height())
-    val lineHeight = quotePaint.textSize * 1.28f
-    val blockHeight = lines.size * lineHeight
-    var y = quoteArea.centerY() - blockHeight / 2f + lineHeight * 0.78f
-    canvas.drawText("“", quoteArea.left - 30f, y - lineHeight * 0.70f, Paint(quotePaint).apply {
+    // Quote text area: centered vertically in the available space between the header
+    // divider and the attribution section.
+    val quoteAreaTop = headerDividerY + 66f
+    val attributionTop = card.bottom - 190f
+    val quoteArea = RectF(card.left + 82f, quoteAreaTop, card.right - 82f, attributionTop)
+
+    // Use the already-determined best font size and lines.
+    quotePaint.textSize = bestSize
+    val centerY = quoteArea.centerY()
+    var y = centerY - blockHeight / 2f + lineHeight * 0.78f
+
+    // Decorative opening quote mark.
+    canvas.drawText("\u201c", quoteArea.left - 30f, y - lineHeight * 0.70f, Paint(quotePaint).apply {
         color = ACCENT
-        textSize = quotePaint.textSize * 1.55f
+        textSize = bestSize * 1.55f
     })
-    lines.forEach { line ->
+    bestLines.forEach { line ->
         canvas.drawText(line, quoteArea.left, y, quotePaint)
         y += lineHeight
     }

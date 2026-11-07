@@ -51,26 +51,28 @@ internal object GBookMotion {
 
     /**
      * Opening a book is a gentle cross-dissolve: the page grows slightly out of the cover that was
-     * tapped while the library recedes underneath. Nothing travels a full screen height, so there
-     * is no blank frame and no hard cut while the book text is still being parsed in the background.
+     * tapped while the library recedes underneath. The initial scale (0.88) starts smaller than
+     * before so the cover-expanding effect is more pronounced — the reader appears to grow from
+     * the tapped cover thumbnail. Nothing travels a full screen height, so there is no blank
+     * frame and no hard cut while the book text is still being parsed in the background.
      */
     fun readerOpenIn(): EnterTransition =
         fadeIn(tween(ReaderOpen, easing = ReaderOpenEasing)) +
-            scaleIn(tween(ReaderOpen, easing = ReaderOpenEasing), initialScale = 0.94f)
+            scaleIn(tween(ReaderOpen, easing = ReaderOpenEasing), initialScale = 0.88f)
 
     /** The library settles back and dims instead of vanishing under an abrupt cut. */
     fun libraryRecedeOut(): ExitTransition =
         fadeOut(tween(ReaderOpen - 80, easing = ReaderCloseEasing)) +
-            scaleOut(tween(ReaderOpen, easing = ReaderOpenEasing), targetScale = 0.985f)
+            scaleOut(tween(ReaderOpen, easing = ReaderOpenEasing), targetScale = 0.96f)
 
     /** Reverse of [libraryRecedeOut] when the reader is closed. */
     fun libraryReturnIn(): EnterTransition =
         fadeIn(tween(ReaderClose, easing = ReaderOpenEasing)) +
-            scaleIn(tween(ReaderClose, easing = ReaderOpenEasing), initialScale = 0.985f)
+            scaleIn(tween(ReaderClose, easing = ReaderOpenEasing), initialScale = 0.96f)
 
     fun readerCloseOut(): ExitTransition =
         fadeOut(tween(ReaderClose, easing = ReaderCloseEasing)) +
-            scaleOut(tween(ReaderClose, easing = ReaderCloseEasing), targetScale = 0.94f)
+            scaleOut(tween(ReaderClose, easing = ReaderCloseEasing), targetScale = 0.88f)
 
     fun verticalIn(fromTop: Boolean): EnterTransition =
         slideInVertically(standard()) { if (fromTop) -it / 8 else it / 8 } + fadeIn()

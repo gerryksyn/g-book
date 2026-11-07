@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.BitmapFactory
 import android.os.IBinder
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
@@ -15,6 +16,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,10 +31,12 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -43,6 +47,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,9 +89,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -201,6 +209,12 @@ internal fun ReaderScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showChapters by remember { mutableStateOf(false) }
 
+    // Quote selection mode (Feature 3): when active, tapping a sentence sets/extends
+    // a selection range instead of toggling chrome or starting TTS. null = inactive.
+    var quoteSelectionMode by remember { mutableStateOf(false) }
+    var selectionStart by remember { mutableStateOf(-1) } // global sentence index
+    var selectionEnd by remember { mutableStateOf(-1) }   // global sentence index
+
     var voices by remember { mutableStateOf<List<android.speech.tts.Voice?>>(emptyList()) }
     var voicesLoading by remember { mutableStateOf(false) }
     var service by remember { mutableStateOf<ReaderPlaybackService?>(null) }
@@ -218,6 +232,10 @@ internal fun ReaderScreen(
     var scrollJob by remember { mutableStateOf<Job?>(null) }
     var readerViewport by remember { mutableStateOf(0f to 0f) }
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
+
+    // Active sentence's pixel bounds in root coordinates. Updated continuously by
+    // onActiveSentenceLayout while TTS is speaking so auto-scroll can center it.
+    var activeSentenceBounds by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     DisposableEffect(book.id) {
         val connection = object : ServiceConnection {
@@ -304,6 +322,72 @@ internal fun ReaderScreen(
         startSentence(target)
     }
 
+    // ---- Quote selection (Feature 3) --------------------------------------------------
+    // Compute the selected text from the sentence index range.
+    val selectedQuoteText by remember(selectionStart, selectionEnd, sentenceIndex) {
+        derivedStateOf {
+            if (selectionStart < 0 || selectionEnd < 0) ""
+            else {
+                val lo = minOf(selectionStart, selectionEnd)
+                val hi = maxOf(selectionStart, selectionEnd)
+                sentenceIndex.sentences
+                    .subList(lo.coerceIn(0, sentenceIndex.size), (hi + 1).coerceIn(0, sentenceIndex.size))
+                    .joinToString(" ") { it.text }
+            }
+        }
+    }
+
+    // Determine if a given global sentence index is inside the selection range.
+    fun isSentenceSelected(global: Int): Boolean {
+        if (selectionStart < 0 || selectionEnd < 0) return false
+        val lo = minOf(selectionStart, selectionEnd)
+        val hi = maxOf(selectionStart, selectionEnd)
+        return global in lo..hi
+    }
+
+    fun handleSentenceTap(global: Int) {
+        if (!quoteSelectionMode) return
+        if (selectionStart < 0) {
+            selectionStart = global
+            selectionEnd = global
+        } else if (selectionEnd == selectionStart && global == selectionStart) {
+            // Tapping the same sentence again exits selection mode.
+            quoteSelectionMode = false
+            selectionStart = -1
+            selectionEnd = -1
+        } else {
+            // Extend selection to the tapped sentence.
+            selectionEnd = global
+        }
+    }
+
+    fun enterQuoteSelectionMode() {
+        // Seed selection with the current TTS sentence if one is active.
+        val seed = playback.activeSentence.takeIf {
+            playback.bookId == book.id && it >= 0
+        } ?: sentenceIndex.firstSentenceOf(listState.firstVisibleItemIndex.coerceAtLeast(0)).takeIf { it >= 0 } ?: 0
+        quoteSelectionMode = true
+        selectionStart = seed
+        selectionEnd = seed
+    }
+
+    fun shareSelectedQuote() {
+        val quote = selectedQuoteText
+        if (quote.isBlank()) return
+        val para = sentenceIndex.sentences.getOrNull(minOf(selectionStart, selectionEnd))?.paraIndex ?: book.currentParagraph
+        shareQuote(
+            context = context,
+            book = book,
+            quote = quote,
+            paragraph = para,
+            paragraphCount = bookParagraphs.size
+        )
+        // Exit selection mode after sharing.
+        quoteSelectionMode = false
+        selectionStart = -1
+        selectionEnd = -1
+    }
+
     fun gotoChapter(i: Int) {
         val p = chapterSpan.start(i)
         if (p >= 0) {
@@ -355,8 +439,41 @@ internal fun ReaderScreen(
         // Loading the saved, paused sentence must not recenter and destroy the exact viewport.
         // Once speech is active, continue following each sentence normally.
         if (playback.bookId == book.id && playback.activeParagraph >= 0 && playback.speaking) {
-            scrollToParagraph(playback.activeParagraph, smooth = true, center = true)
+            scrollToParagraph(playback.activeParagraph, smooth = true, center = false)
         }
+    }
+
+    // Auto-scroll: center the highlighted sentence vertically while TTS is playing.
+    // This fires whenever the active sentence's pixel bounds change (new sentence laid out,
+    // scroll position shifted, etc.) and gently scrolls to keep it centered.
+    LaunchedEffect(activeSentenceBounds, readerViewport, playback.speaking, playback.bookId, playback.activeSentence) {
+        if (!playback.speaking || playback.bookId != book.id || activeSentenceBounds == null) return@LaunchedEffect
+        val (sentenceTop, sentenceBottom) = activeSentenceBounds!!
+        val viewportHeight = readerViewport.second - readerViewport.first
+        if (viewportHeight <= 0f) return@LaunchedEffect
+        val sentenceCenter = (sentenceTop + sentenceBottom) / 2f
+        val viewportCenter = (readerViewport.first + readerViewport.second) / 2f
+        val delta = sentenceCenter - viewportCenter
+        // Only scroll if the sentence is more than ~10% off-center. This prevents
+        // jitter from micro-layout changes while keeping the sentence comfortably centered.
+        val threshold = viewportHeight * 0.10f
+        if (kotlin.math.abs(delta) > threshold) {
+            scrollJob?.cancel()
+            scrollJob = scope.launch {
+                runCatching {
+                    // Smooth-scroll by the delta, clamped to a reasonable step so
+                    // long-distance jumps don't whip past intermediate content.
+                    val clampedDelta = delta.coerceIn(-viewportHeight * 0.6f, viewportHeight * 0.6f)
+                    listState.scrollBy(clampedDelta)
+                }
+            }
+        }
+    }
+
+    // Clear stale bounds when the active paragraph changes so a new paragraph's
+    // old bounds don't trigger a premature scroll before its layout is published.
+    LaunchedEffect(playback.activeParagraph, playback.bookId) {
+        activeSentenceBounds = null
     }
 
     fun exitToLibrary() {
@@ -504,6 +621,9 @@ internal fun ReaderScreen(
                     sentenceIndex = sentenceIndex,
                     paraLower = paragraphLower(i, bookParagraphs, sentenceIndex),
                     onActiveSentenceLayout = { top, bottom ->
+                        // Always update the bounds so the auto-scroll LaunchedEffect can
+                        // center the active sentence during TTS playback.
+                        activeSentenceBounds = top to bottom
                         if (!restoredSentenceRevealed && playback.bookId == book.id) {
                             restoredSentenceRevealed = true
                             scope.launch {
@@ -512,10 +632,23 @@ internal fun ReaderScreen(
                         }
                     },
                     onSingleTap = {
-                        chrome = !chrome
-                        onSystemUi(chrome)
+                        if (quoteSelectionMode) {
+                            // In selection mode, single tap doesn't toggle chrome.
+                        } else {
+                            chrome = !chrome
+                            onSystemUi(chrome)
+                        }
                     },
-                    onDoubleTapSentence = { g -> startSentence(g) }
+                    onDoubleTapSentence = { g ->
+                        if (quoteSelectionMode) {
+                            handleSentenceTap(g)
+                        } else {
+                            startSentence(g)
+                        }
+                    },
+                    quoteSelectionMode = quoteSelectionMode,
+                    isSentenceSelected = ::isSentenceSelected,
+                    onSentenceTap = ::handleSentenceTap
                 )
             }
         }
@@ -541,28 +674,16 @@ internal fun ReaderScreen(
                 onBack = { exitToLibrary() },
                 onOpenChapters = { showChapters = true },
                 onShare = {
-                    val activeQuote = playback.activeSentenceText
-                        ?.takeIf {
-                            playback.bookId == book.id &&
-                                playback.activeParagraph >= 0 &&
-                                listState.layoutInfo.visibleItemsInfo.any { item ->
-                                    item.index == playback.activeParagraph
-                                }
+                    if (quoteSelectionMode) {
+                        // Already in selection mode — share the selected text.
+                        if (selectedQuoteText.isNotBlank()) {
+                            shareSelectedQuote()
+                        } else {
+                            Toast.makeText(context, "Tap sentences to select text first.", Toast.LENGTH_SHORT).show()
                         }
-                    if (activeQuote != null) {
-                        shareQuote(
-                            context = context,
-                            book = book,
-                            quote = activeQuote,
-                            paragraph = playback.activeParagraph,
-                            paragraphCount = bookParagraphs.size
-                        )
                     } else {
-                        Toast.makeText(
-                            context,
-                            "Keep a highlighted sentence visible before sharing.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        // Enter selection mode, seeded with the current TTS sentence.
+                        enterQuoteSelectionMode()
                     }
                 },
                 onOpenSettings = { showSettings = true }
@@ -583,6 +704,28 @@ internal fun ReaderScreen(
                 onPrev = { skipSentence(-1) },
                 onNext = { skipSentence(+1) },
                 onPlayPause = { playPause() }
+            )
+        }
+
+        // Selection mode toolbar: appears at the bottom when the user is selecting text.
+        AnimatedVisibility(
+            visible = quoteSelectionMode,
+            enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            SelectionToolbar(
+                accent = accent,
+                chromeBg = chromeBg,
+                chromeInsets = chromeInsets,
+                selectionCount = if (selectionStart >= 0 && selectionEnd >= 0)
+                    (maxOf(selectionStart, selectionEnd) - minOf(selectionStart, selectionEnd) + 1) else 0,
+                onShare = { shareSelectedQuote() },
+                onCancel = {
+                    quoteSelectionMode = false
+                    selectionStart = -1
+                    selectionEnd = -1
+                }
             )
         }
     }
@@ -662,8 +805,43 @@ private fun LoadingPage(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // Show the book cover prominently during loading — this creates the
+            // cover-expanding effect: the tapped cover appears to grow and fill
+            // the screen, then cross-fades into the text when parsing completes.
+            val coverBmp = remember(book.coverPath) {
+                book.coverPath?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+            }
+            if (coverBmp != null) {
+                Image(
+                    bitmap = coverBmp.asImageBitmap(),
+                    contentDescription = book.title,
+                    modifier = Modifier
+                        .width(180.dp)
+                        .aspectRatio(0.7f)
+                        .clip(RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                // No cover file — show a styled placeholder card.
+                Box(
+                    Modifier
+                        .width(180.dp)
+                        .aspectRatio(0.7f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF241A2E)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoStories,
+                        contentDescription = null,
+                        tint = indicator,
+                        modifier = Modifier.size(48.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
             CircularProgressIndicator(color = indicator)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 text = book.title,
                 color = fg,
@@ -673,8 +851,16 @@ private fun LoadingPage(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(10.dp))
-            Text("Opening book…", color = sub, style = MaterialTheme.typography.bodyMedium)
+            if (book.author.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = book.author,
+                    color = sub,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -773,7 +959,10 @@ private fun ParagraphItem(
     paraLower: Int,
     onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
     onSingleTap: () -> Unit,
-    onDoubleTapSentence: (Int) -> Unit
+    onDoubleTapSentence: (Int) -> Unit,
+    quoteSelectionMode: Boolean = false,
+    isSentenceSelected: (Int) -> Boolean = { false },
+    onSentenceTap: (Int) -> Unit = {}
 ) {
     if (text.isBlank()) {
         // Blank/structural paragraph -> visual gap; single tap still toggles chrome.
@@ -830,15 +1019,30 @@ private fun ParagraphItem(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
-            .pointerInput(speakFrom) {
+            .pointerInput(speakFrom, quoteSelectionMode) {
                 // Stable pointer input avoids restarting every visible paragraph's gesture
                 // detector when unrelated reader state changes during a fling.
                 detectTapGestures(
-                    onTap = {
+                    onTap = { position ->
                         hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        latestSingleTap()
+                        if (quoteSelectionMode) {
+                            // In selection mode, single tap selects the sentence at the tap position.
+                            val characterOffset = textLayout?.getOffsetForPosition(position) ?: 0
+                            val tappedSentence = paragraphSentences.firstOrNull { (_, range) ->
+                                characterOffset in range
+                            }?.first ?: paragraphSentences.lastOrNull { (_, range) ->
+                                range.first <= characterOffset
+                            }?.first ?: speakFrom
+                            onSentenceTap(tappedSentence)
+                        } else {
+                            latestSingleTap()
+                        }
                     },
                     onDoubleTap = { position ->
+                        if (quoteSelectionMode) {
+                            // Double tap does nothing extra in selection mode.
+                            return@detectTapGestures
+                        }
                         hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         val characterOffset = textLayout?.getOffsetForPosition(position) ?: 0
                         val tappedSentence = paragraphSentences.firstOrNull { (_, range) ->
@@ -851,8 +1055,16 @@ private fun ParagraphItem(
                 )
             }
     ) {
-        val displayText = remember(text, activeSentenceText, activeRangeStart, activeRangeEnd, highlightColor) {
-            buildHighlightedParagraph(text, activeSentenceText, activeRangeStart, activeRangeEnd, ink, highlightColor)
+        // In selection mode, build highlighted text that also shows selected sentences.
+        val displayText = remember(
+            text, activeSentenceText, activeRangeStart, activeRangeEnd, highlightColor,
+            quoteSelectionMode, paragraphSentences, isSentenceSelected
+        ) {
+            if (quoteSelectionMode) {
+                buildSelectionParagraph(text, paragraphSentences, isSentenceSelected, ink, highlightColor)
+            } else {
+                buildHighlightedParagraph(text, activeSentenceText, activeRangeStart, activeRangeEnd, ink, highlightColor)
+            }
         }
         Text(
             displayText,
@@ -892,6 +1104,42 @@ private suspend fun revealSentence(
         else -> 0f
     }
     if (delta != 0f) listState.scrollBy(delta)
+}
+
+/**
+ * Builds an annotated string for quote selection mode: all sentences in the
+ * selection range are highlighted with the accent color, unselected sentences
+ * use a dimmed ink so the selection stands out.
+ */
+private fun buildSelectionParagraph(
+    paragraph: String,
+    paragraphSentences: List<Pair<Int, IntRange>>,
+    isSelected: (Int) -> Boolean,
+    ink: Color,
+    highlightColor: Color
+) = buildAnnotatedString {
+    append(paragraph)
+    paragraphSentences.forEach { (globalIndex, range) ->
+        if (range.first in 0..range.last && range.last <= paragraph.length) {
+            if (isSelected(globalIndex)) {
+                addStyle(
+                    SpanStyle(
+                        color = Color(0xFF1B1022),
+                        background = highlightColor
+                    ),
+                    range.first,
+                    range.last + 1
+                )
+            } else {
+                // Dim unselected sentences so the selection is clearly visible.
+                addStyle(
+                    SpanStyle(color = ink.copy(alpha = 0.35f)),
+                    range.first,
+                    range.last + 1
+                )
+            }
+        }
+    }
 }
 
 private fun buildHighlightedParagraph(
@@ -998,7 +1246,7 @@ private fun TopBar(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = rememberLightHapticAction(onShare)) {
-                    Icon(Icons.Filled.Share, "Share highlighted sentence", tint = accent)
+                    Icon(Icons.Filled.Share, "Select and share text", tint = accent)
                 }
                 IconButton(onClick = rememberLightHapticAction(onOpenSettings)) {
                     Icon(Icons.Filled.Settings, "Reading settings", tint = accent)
@@ -1009,6 +1257,56 @@ private fun TopBar(
 }
 
 // ---- Bottom TTS player bar ------------------------------------------------------
+
+/**
+ * Bottom toolbar shown during quote selection mode. Shows how many sentences are
+ * selected and offers Share / Cancel actions.
+ */
+@Composable
+private fun SelectionToolbar(
+    accent: Color,
+    chromeBg: Color,
+    chromeInsets: ChromeSafeInsets,
+    selectionCount: Int,
+    onShare: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = chromeBg
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = chromeInsets.start + 16.dp,
+                    end = chromeInsets.end + 16.dp,
+                    top = 12.dp,
+                    bottom = chromeInsets.bottom + 12.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TextButton(onClick = rememberLightHapticAction(onCancel)) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                text = if (selectionCount > 0) "$selectionCount sentence${if (selectionCount == 1) "" else "s"} selected" else "Tap sentences to select",
+                color = accent,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            TextButton(
+                onClick = rememberLightHapticAction(onShare),
+                enabled = selectionCount > 0
+            ) {
+                Text("Share", color = if (selectionCount > 0) accent else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlayerBar(
     speaking: Boolean,

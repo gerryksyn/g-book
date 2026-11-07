@@ -7,6 +7,22 @@ package id.gerry.gbook
  * @property chapters Optional list of chapter titles mapped to paragraph indexes, used for
  *   reader chapter navigation. When non-empty, [currentChapterIndex] can be derived.
  */
+/**
+ * Library category for organisational grouping. Existing books imported before v0.7.0 are
+ * migrated: finished books become [Finished], any book with reading progress becomes
+ * [CurrentlyReading], and the rest become [WantToRead].
+ */
+enum class BookCategory(val label: String) {
+    CurrentlyReading("Currently Reading"),
+    WantToRead("Want to Read"),
+    Finished("Finished");
+
+    companion object {
+        fun fromName(name: String?): BookCategory =
+            entries.firstOrNull { it.name == name || it.label == name } ?: CurrentlyReading
+    }
+}
+
 data class Book(
     val id: String,
     val title: String,
@@ -25,7 +41,9 @@ data class Book(
     val lastReadAt: Long = 0L,
     val chapters: List<Chapter> = emptyList(),
     /** Last explicitly selected authored TOC entry; disambiguates shared parent/child anchors. */
-    val currentChapterId: String? = null
+    val currentChapterId: String? = null,
+    /** Library tab this book lives in. Defaults to CurrentlyReading for legacy saves. */
+    val category: BookCategory = BookCategory.CurrentlyReading
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float

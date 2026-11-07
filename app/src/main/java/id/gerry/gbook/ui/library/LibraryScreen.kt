@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,14 +55,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,19 +85,26 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookCategory
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookMotion
+import kotlinx.coroutines.launch
 
 /**
- * Library content surface (chunk 2). Book list only — the screen title row + view/sort toggle
- * live in [LibraryTopBar], which the host places directly above this.
+ * Library content surface with swipeable category tabs.
  *
- * Requirements covered:
- *  - 2x2 scrolling grid (default) and a list layout, driven by [listView]
- *  - Pinterest-style masonry when [recentSort] true: freshest book largest, tiles shrink with rank
- *  - long-press on a tile opens the SAME 3-dot options menu
- *  - "Remove from library" asks for confirmation before deleting
- *  - a "Share reading progress" entry in the options menu
+ * Three tabs (Currently Reading / Want to Read / Finished) implemented as a
+ * [HorizontalPager]. Swiping between tabs or tapping a tab header scrolls to
+ * the corresponding category page. A light haptic fires when a page lands.
+ *
+ * Each tab reuses the existing [GridBook] / [ListBook] / [Cover] composables,
+ * showing only the books whose [Book.category] matches that tab. The
+ * long-press / 3-dot menu replaces the old "Mark as finished" toggle with a
+ * "Move to category" submenu that moves the book between the three tabs, and
+ * moving a book to Finished automatically sets its [Book.finished] flag.
+ *
+ * The caller ([MainActivity].AppHost) supplies all books and receives
+ * category-change callbacks; [LibraryScreen] itself owns no persistence.
  */
 @Composable
 internal fun LibraryScreen(
@@ -99,19 +113,29 @@ internal fun LibraryScreen(
     recentSort: Boolean,
     onImport: () -> Unit,
     onOpen: (Book) -> Unit,
-    onToggleFinished: (Book) -> Unit,
+    onMoveCategory: (Book, BookCategory) -> Unit,
     onRemove: (Book) -> Unit,
     onShare: (Book) -> Unit
 ) {
     var detailBook by remember { mutableStateOf<Book?>(null) }
     var removeTarget by remember { mutableStateOf<Book?>(null) }
 
-    // A responsive sheet keeps long metadata bounded and remains stable at every system font size.
+    val categories = remember { BookCategory.entries.toList() }
+    val pagerState = rememberPagerState(initialPage = 0) { categories.size }
+    val scope = rememberCoroutineScope()
+    val hapticView = LocalView.current
+
+    // Haptic pulse when a page settles after swipe or tap.
+    LaunchedEffect(pagerState.currentPage) {
+        hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    // Book details bottom sheet.
     detailBook?.let { target ->
         BookDetailsSheet(book = target, onDismiss = { detailBook = null })
     }
 
-    // Requirement 8: confirm before deleting.
+    // Confirm-before-delete dialog.
     removeTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
@@ -127,53 +151,62 @@ internal fun LibraryScreen(
         )
     }
 
+    // Shared options-menu builder: each book tile gets one of these.
     val options: @Composable (Book, () -> Unit) -> Unit = { book, dismiss ->
         BookOptionsMenu(
             book,
             onDismiss = dismiss,
             onDetails = { detailBook = book },
-            onToggleFinished = onToggleFinished,
+            onMoveCategory = onMoveCategory,
             onShare = onShare,
             onRemoveClick = { removeTarget = book }
         )
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (books.isEmpty()) {
-            EmptyLibrary(onImport)
-        } else if (listView) {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 96.dp)
+        Column(Modifier.fillMaxSize()) {
+            // Tab row synced with the pager.
+            TabRow(
+                selectedTabIndex = pagerState.currentPage,
+                containerColor = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.primary
             ) {
-                items(books, key = { it.id }) { book ->
-                    ListBook(
-                        book,
-                        onOpen,
-                        options,
-                        Modifier.animateItemPlacement(GBookMotion.standard())
+                categories.forEachIndexed { index, category ->
+                    val count = books.count { it.category == category }
+                    Tab(
+                        selected = pagerState.currentPage == index,
+                        onClick = rememberLightHapticAction {
+                            scope.launch { pagerState.animateScrollToPage(index) }
+                        },
+                        text = {
+                            Text(
+                                text = "${category.label}\n$count",
+                                maxLines = 2,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (pagerState.currentPage == index) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     )
                 }
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 96.dp)
-            ) {
-                itemsIndexed(books, key = { _, b -> b.id }) { index, book ->
-                    val aspect = if (recentSort) recencyAspect(index) else FIXED_ASPECT
-                    GridBook(
-                        book,
-                        aspect,
-                        onOpen,
-                        options,
-                        Modifier.animateItemPlacement(GBookMotion.standard())
-                    )
+
+            // Swipeable pages.
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val category = categories[page]
+                val filtered = remember(books, category) {
+                    books.filter { it.category == category }
                 }
+                CategoryPage(
+                    books = filtered,
+                    listView = listView,
+                    recentSort = recentSort,
+                    onOpen = onOpen,
+                    options = options
+                )
             }
         }
 
@@ -186,6 +219,55 @@ internal fun LibraryScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 90.dp)
         )
+    }
+}
+
+// ---- Per-category page -------------------------------------------------------
+
+@Composable
+private fun CategoryPage(
+    books: List<Book>,
+    listView: Boolean,
+    recentSort: Boolean,
+    onOpen: (Book) -> Unit,
+    options: @Composable (Book, () -> Unit) -> Unit
+) {
+    if (books.isEmpty()) {
+        EmptyCategory()
+    } else if (listView) {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 96.dp)
+        ) {
+            items(books, key = { it.id }) { book ->
+                ListBook(
+                    book,
+                    onOpen,
+                    options,
+                    Modifier.animateItemPlacement(GBookMotion.standard())
+                )
+            }
+        }
+    } else {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 96.dp)
+        ) {
+            itemsIndexed(books, key = { _, b -> b.id }) { index, book ->
+                val aspect = if (recentSort) recencyAspect(index) else FIXED_ASPECT
+                GridBook(
+                    book,
+                    aspect,
+                    onOpen,
+                    options,
+                    Modifier.animateItemPlacement(GBookMotion.standard())
+                )
+            }
+        }
     }
 }
 
@@ -364,6 +446,7 @@ private fun BookDetailsSheet(
                         }
                     }
 
+                    DetailRow("Category", book.category.label)
                     DetailRow("Format", book.format.ifBlank { "Unknown" })
                     DetailRow(
                         "Progress",
@@ -463,19 +546,26 @@ private fun AutoSizeText(
 
 // ---- Options menu (shared by long-press + 3-dots) ----------------------------
 
+/**
+ * Per-book menu: Details, Share, Move to (each category), Remove.
+ *
+ * "Move to" replaces the old "Mark as finished" toggle. Moving a book to
+ * [BookCategory.Finished] automatically sets its [Book.finished] flag — the
+ * caller ([MainActivity]) handles that linking.
+ */
 @Composable
 private fun BookOptionsMenu(
     book: Book,
     onDismiss: () -> Unit,
     onDetails: (Book) -> Unit,
-    onToggleFinished: (Book) -> Unit,
+    onMoveCategory: (Book, BookCategory) -> Unit,
     onShare: (Book) -> Unit,
     onRemoveClick: (Book) -> Unit
 ) {
     val details = rememberLightHapticAction { onDismiss(); onDetails(book) }
     val share = rememberLightHapticAction { onDismiss(); onShare(book) }
-    val toggleFinished = rememberLightHapticAction { onDismiss(); onToggleFinished(book) }
     val remove = rememberLightHapticAction { onDismiss(); onRemoveClick(book) }
+
     DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
         DropdownMenuItem(
             { Text("Details") },
@@ -487,11 +577,19 @@ private fun BookOptionsMenu(
             onClick = share,
             leadingIcon = { Icon(Icons.Default.Share, null) }
         )
-        DropdownMenuItem(
-            { Text(if (book.finished) "Mark as unfinished" else "Mark as finished") },
-            onClick = toggleFinished,
-            leadingIcon = { Icon(Icons.Default.CheckCircle, null) }
-        )
+        // Move-to-category: show all three categories, skip the current one.
+        BookCategory.entries.forEach { targetCategory ->
+            if (targetCategory != book.category) {
+                DropdownMenuItem(
+                    { Text("Move to ${targetCategory.label}") },
+                    onClick = rememberLightHapticAction {
+                        onDismiss()
+                        onMoveCategory(book, targetCategory)
+                    },
+                    leadingIcon = { Icon(Icons.Default.SwapHoriz, null) }
+                )
+            }
+        }
         DropdownMenuItem(
             { Text("Remove from library") },
             onClick = remove,
@@ -519,12 +617,29 @@ internal fun Cover(book: Book, modifier: Modifier) {
     }
 }
 
+// ---- Empty states -----------------------------------------------------------
+
 @Composable
-private fun EmptyLibrary(onImport: () -> Unit) {
+private fun EmptyLibrary() {
     Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(84.dp))
         Spacer(Modifier.height(24.dp))
         Text("Your library is empty", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text("Tap + below to add an EPUB, PDF, TXT or HTML book", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun EmptyCategory() {
+    Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(56.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("Nothing here yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(
+            "Move books here from another tab or import a new book",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 }

@@ -27,15 +27,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +74,7 @@ import id.gerry.gbook.ui.stats.StatsScreen
 import id.gerry.gbook.ui.theme.GBookTheme
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
+import id.gerry.gbook.BookCategory
 import java.time.LocalDate
 
 /**
@@ -213,8 +218,11 @@ private fun AppHost(
     var listView by remember { mutableStateOf(store.viewIsList()) }
     var recentSort by remember { mutableStateOf(store.sortIsRecent()) }
     var importBusy by remember { mutableStateOf(false) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
+    // Book pending a review dialog for progress sharing (Feature 5).
+    var reviewShareTarget by remember { mutableStateOf<Book?>(null) }
     // House-level destination (Library | Stats). Reader is pushed full-screen and never a tab.
     var houseTab by remember { mutableStateOf(Tab.Library) }
 
@@ -241,15 +249,53 @@ private fun AppHost(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            store.importBookFrom(uri) { updated ->
-                books = books.map { if (it.id == updated.id) updated else it }
-                store.saveBooks(books)
-            }?.let { imported ->
-                books = (books + imported).distinctBy { it.id }
-                store.saveBooks(books)
-            }
+            // Capture the URI and ask the user which category the new book belongs to.
+            pendingImportUri = uri
         }
         importBusy = false
+    }
+
+    // Category picker shown after a file is picked for import. The user chooses which
+    // library tab the new book lives in, then the actual import runs on a background
+    // thread and the book appears in the selected tab.
+    pendingImportUri?.let { uri ->
+        ImportCategoryDialog(
+            onDismiss = { pendingImportUri = null },
+            onSelect = { category ->
+                pendingImportUri = null
+                importBusy = true
+                Thread {
+                    val imported = store.importBookFrom(uri, category) { updated ->
+                        // Cover download callback — post to main thread.
+                        activity.runOnUiThread {
+                            books = books.map { if (it.id == updated.id) updated else it }
+                            store.saveBooks(books)
+                        }
+                    }
+                    // Post the result back to the main thread for safe Compose state updates.
+                    activity.runOnUiThread {
+                        if (imported != null) {
+                            books = (books + imported).distinctBy { it.id }
+                            store.saveBooks(books)
+                        }
+                        importBusy = false
+                    }
+                }.start()
+            }
+        )
+    }
+
+    // Review dialog (Feature 5): when sharing a Finished book, let the user write
+    // a short review that gets baked into the share graphic.
+    reviewShareTarget?.let { target ->
+        ReviewDialog(
+            book = target,
+            onDismiss = { reviewShareTarget = null },
+            onShare = { review ->
+                reviewShareTarget = null
+                shareProgress(activity, target, review)
+            }
+        )
     }
 
     val backupLauncher = rememberLauncherForActivityResult(
@@ -383,14 +429,30 @@ private fun AppHost(
                                             onSetOpenBook(book.id)
                                             openId = book.id
                                         },
-                                        onToggleFinished = { book ->
-                                            updateBook(book.id) { it.copy(finished = !it.finished, lastReadAt = System.currentTimeMillis()) }
+                                        onMoveCategory = { book, targetCategory ->
+                                            updateBook(book.id) {
+                                                // Auto-status linking: moving to Finished marks the
+                                                // book as finished; moving away unmarks it.
+                                                val nowFinished = targetCategory == BookCategory.Finished
+                                                it.copy(
+                                                    category = targetCategory,
+                                                    finished = nowFinished,
+                                                    lastReadAt = if (nowFinished) it.lastReadAt else System.currentTimeMillis()
+                                                )
+                                            }
                                         },
                                         onRemove = { book ->
                                             store.remove(book)
                                             persist(books.filterNot { it.id == book.id })
                                         },
-                                        onShare = { shareProgress(activity, it) }
+                                        onShare = { book ->
+                                            if (book.finished || book.category == BookCategory.Finished) {
+                                                // Finished books: show the review dialog before sharing.
+                                                reviewShareTarget = book
+                                            } else {
+                                                shareProgress(activity, book)
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -580,4 +642,126 @@ private fun HouseBrandRow() {
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+/**
+ * Dialog shown after a file is picked for import. The user chooses which
+ * library category the new book belongs to before parsing begins.
+ * Defaults to Currently Reading, which is the most common destination.
+ */
+@Composable
+private fun ImportCategoryDialog(
+    onDismiss: () -> Unit,
+    onSelect: (BookCategory) -> Unit
+) {
+    var selected by remember { mutableStateOf(BookCategory.CurrentlyReading) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Where should this book go?") },
+        text = {
+            Column {
+                BookCategory.entries.forEach { category ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected == category)
+                                    MaterialTheme.colorScheme.primaryContainer
+                                else Color.Transparent
+                            )
+                            .clickable {
+                                selected = category
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = when (category) {
+                                BookCategory.CurrentlyReading -> ReadGlyph
+                                BookCategory.WantToRead -> LibraryGlyph
+                                BookCategory.Finished -> StatsGlyph
+                            },
+                            contentDescription = null,
+                            tint = if (selected == category)
+                                MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            category.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected == category) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = rememberLightHapticAction { onSelect(selected) }) {
+                Text("Import")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = rememberLightHapticAction(onDismiss)) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/**
+ * Dialog for writing a custom review when sharing a finished book (Feature 5).
+ * The review text is baked into the share graphic alongside the completion stats.
+ */
+@Composable
+private fun ReviewDialog(
+    book: Book,
+    onDismiss: () -> Unit,
+    onShare: (String?) -> Unit
+) {
+    var reviewText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Share your review") },
+        text = {
+            Column {
+                Text(
+                    "Write a short review of \"${book.title}\" to include in your share image.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(16.dp))
+                TextField(
+                    value = reviewText,
+                    onValueChange = { reviewText = it },
+                    placeholder = { Text("What did you think of this book?") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 6
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = rememberLightHapticAction {
+                onShare(reviewText.takeIf { it.isNotBlank() })
+            }) {
+                Text("Share")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = rememberLightHapticAction(onDismiss)) {
+                    Text("Cancel")
+                }
+                TextButton(onClick = rememberLightHapticAction {
+                    onShare(null)
+                }) {
+                    Text("Skip review")
+                }
+            }
+        }
+    )
 }
