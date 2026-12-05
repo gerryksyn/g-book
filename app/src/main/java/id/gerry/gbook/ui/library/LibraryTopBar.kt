@@ -34,7 +34,10 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.gerry.gbook.ui.HapticStyle
+import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
+import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookMotion
 
 /**
@@ -78,7 +81,7 @@ internal fun LibraryTopBar(
 
             // Search: a magnifier that toggles the inline field. Beacon to the active sort.
             val searching = searchOpen || query.isNotEmpty()
-            IconButton(onClick = rememberLightHapticAction { onSearchOpenChange(!searchOpen) }) {
+            IconButton(onClick = rememberHapticAction(HapticStyle.Light) { onSearchOpenChange(!searchOpen) }) {
                 Icon(
                     imageVector = if (searching) CloseGlyph else SearchGlyph,
                     contentDescription = if (searching) "Close search" else "Search books",
@@ -88,7 +91,7 @@ internal fun LibraryTopBar(
 
             // Sort: chevrons glyph; opens a picker menu, active order marked with a check.
             Box {
-                IconButton(onClick = rememberLightHapticAction { sortMenuOpen = true }) {
+                IconButton(onClick = rememberHapticAction(HapticStyle.Light) { sortMenuOpen = true }) {
                     Icon(
                         imageVector = SortGlyph,
                         contentDescription = "Sort books",
@@ -120,7 +123,7 @@ internal fun LibraryTopBar(
             }
 
             // View toggle (grid <-> list).
-            IconButton(onClick = rememberLightHapticAction(onToggleView)) {
+            IconButton(onClick = rememberHapticAction(HapticStyle.Toggle, onToggleView)) {
                 Icon(
                     imageVector = if (listView) GridGlyph else ListGlyph,
                     contentDescription = if (listView) "Switch to grid view" else "Switch to list view",
@@ -140,13 +143,14 @@ internal fun LibraryTopBar(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF141014))
+                    // Layered surface above the gradient backdrop rather than a flat black slab.
+                    .background(GBookColors.SurfaceHigh)
             ) {
                 TextField(
                     value = query,
                     onValueChange = onQueryChange,
                     placeholder = {
-                        Text("Search by title", color = Color(0xFF8A7D90), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Search by title", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     leadingIcon = {
                         Icon(SearchGlyph, null, tint = accent, modifier = Modifier.size(22.dp))
@@ -162,7 +166,7 @@ internal fun LibraryTopBar(
                                 Icon(
                                     CloseGlyph,
                                     contentDescription = "Clear search",
-                                    tint = Color(0xFF8A7D90),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }

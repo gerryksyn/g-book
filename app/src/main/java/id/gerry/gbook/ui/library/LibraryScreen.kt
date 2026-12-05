@@ -86,6 +86,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
+import id.gerry.gbook.ui.HapticStyle
+import id.gerry.gbook.ui.performHaptic
+import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookMotion
 import kotlinx.coroutines.launch
@@ -127,7 +130,7 @@ internal fun LibraryScreen(
 
     // Haptic pulse when a page settles after swipe or tap.
     LaunchedEffect(pagerState.currentPage) {
-        hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        hapticView.performHaptic(HapticStyle.Toggle)
     }
 
     // Book details bottom sheet.
@@ -142,7 +145,7 @@ internal fun LibraryScreen(
             title = { Text("Remove from library?") },
             text = { Text("This deletes \"${target.title}\" and its cover from this device. This can't be undone.") },
             confirmButton = {
-                TextButton(onClick = rememberLightHapticAction {
+                TextButton(onClick = rememberHapticAction(HapticStyle.Warning) {
                     onRemove(target)
                     removeTarget = null
                 }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
@@ -175,7 +178,7 @@ internal fun LibraryScreen(
                     val count = books.count { it.category == category }
                     Tab(
                         selected = pagerState.currentPage == index,
-                        onClick = rememberLightHapticAction {
+                        onClick = rememberHapticAction(HapticStyle.Toggle) {
                             scope.launch { pagerState.animateScrollToPage(index) }
                         },
                         text = {
@@ -213,12 +216,12 @@ internal fun LibraryScreen(
 
         // Persistent import FAB pinned bottom-right, above the house tab bar.
         ExtendedFloatingActionButton(
-            onClick = rememberLightHapticAction(onImport),
+            onClick = rememberHapticAction(HapticStyle.Medium, onImport),
             icon = { Icon(Icons.Default.Add, null) },
             text = { Text("Import") },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 90.dp)
+                .padding(end = 16.dp, bottom = 118.dp)
         )
     }
 }
@@ -239,7 +242,7 @@ private fun CategoryPage(
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = 128.dp)
         ) {
             items(books, key = { it.id }) { book ->
                 ListBook(
@@ -256,7 +259,7 @@ private fun CategoryPage(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = 128.dp)
         ) {
             itemsIndexed(books, key = { _, b -> b.id }) { index, book ->
                 val aspect = if (recentSort) recencyAspect(index) else FIXED_ASPECT
@@ -294,8 +297,8 @@ private fun GridBook(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val hapticView = LocalView.current
-    val hapticOpen = rememberLightHapticAction { onOpen(book) }
-    val hapticMenu = rememberLightHapticAction { menuOpen = true }
+    val hapticOpen = rememberHapticAction(HapticStyle.Medium) { onOpen(book) }
+    val hapticMenu = rememberHapticAction(HapticStyle.Light) { menuOpen = true }
     Box(
         modifier
             .fillMaxWidth()
@@ -305,7 +308,7 @@ private fun GridBook(
             .combinedClickable(
                 onClick = hapticOpen,
                 onLongClick = {
-                    hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    hapticView.performHaptic(HapticStyle.Toggle)
                     menuOpen = true
                 }
             )
@@ -336,15 +339,15 @@ private fun ListBook(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val hapticView = LocalView.current
-    val hapticOpen = rememberLightHapticAction { onOpen(book) }
-    val hapticMenu = rememberLightHapticAction { menuOpen = true }
+    val hapticOpen = rememberHapticAction(HapticStyle.Medium) { onOpen(book) }
+    val hapticMenu = rememberHapticAction(HapticStyle.Light) { menuOpen = true }
     Card(
         modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = hapticOpen,
                 onLongClick = {
-                    hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    hapticView.performHaptic(HapticStyle.Toggle)
                     menuOpen = true
                 }
             ),
@@ -563,9 +566,9 @@ private fun BookOptionsMenu(
     onShare: (Book) -> Unit,
     onRemoveClick: (Book) -> Unit
 ) {
-    val details = rememberLightHapticAction { onDismiss(); onDetails(book) }
-    val share = rememberLightHapticAction { onDismiss(); onShare(book) }
-    val remove = rememberLightHapticAction { onDismiss(); onRemoveClick(book) }
+    val details = rememberHapticAction(HapticStyle.Light) { onDismiss(); onDetails(book) }
+    val share = rememberHapticAction(HapticStyle.Medium) { onDismiss(); onShare(book) }
+    val remove = rememberHapticAction(HapticStyle.Warning) { onDismiss(); onRemoveClick(book) }
 
     DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
         DropdownMenuItem(

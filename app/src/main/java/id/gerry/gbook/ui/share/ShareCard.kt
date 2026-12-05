@@ -35,37 +35,41 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookCategory
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
+import id.gerry.gbook.ui.theme.GBookColors
 
 /**
- * Social-media share graphic preview. Mirrors the real story PNG produced by
- * [ShareUtils.renderShareImage]: a dreamy full-bleed cover/space backdrop, large G-Book header,
- * and a black rounded progress card with book art on the left and progress/chapter data on the
- * right, matching Luke's supplied concept.
+ * In-app preview of the story graphic produced by [renderShareImage].
+ *
+ * This is a *proportional* mirror of the 1080x1920 PNG, not a pixel-exact one: every offset
+ * below is the PNG's coordinate multiplied by [PREVIEW_SCALE], so the composition (and therefore
+ * the thing the reader is judging) matches. Keep the two in step when either changes.
  */
 internal const val SHARE_ASPECT = 0.5625f // 1080x1920 story
 
+private const val PREVIEW_SCALE = 0.3125f // 600dp preview of a 1920px canvas
+
+private fun p(value: Float) = (value * PREVIEW_SCALE).dp
+private fun fs(value: Float) = (value * PREVIEW_SCALE).sp
+
 @Composable
-internal fun ShareProgressCard(book: Book) {
-    val accent = Color(0xFFCDB7FF)
+internal fun ShareProgressCard(book: Book, review: String? = null) {
+    val accent = GBookColors.Accent
     val bmp = book.coverPath?.let { BitmapFactory.decodeFile(it) }
     val progress = readingProgress(book)
-    val frac = progress.fraction
-    val percent = progress.percent
-    val chapter = progress.chapterNumber
-    val totalChapters = progress.chapterCount
-    // Completed and in-progress books share one compact social-card layout.
-    val cardHeight = 282.dp
+    val finished = book.finished || book.category == BookCategory.Finished
+    val hasReview = !review.isNullOrBlank()
 
     Box(
         Modifier
             .fillMaxWidth()
-            .height(620.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .height(p(1920f))
+            .clip(RoundedCornerShape(p(56f)))
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF070812), Color(0xFF27153E), Color(0xFF12364A), Color(0xFF080711))
+                    listOf(GBookColors.BackdropTop, Color(0xFF1A1226), GBookColors.BackdropBottom)
                 )
             )
     ) {
@@ -75,62 +79,52 @@ internal fun ShareProgressCard(book: Book) {
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = 0.44f; scaleX = 1.08f; scaleY = 1.08f },
+                    .graphicsLayer { alpha = 0.34f },
                 contentScale = ContentScale.Crop
             )
         }
-        // Only a readability scrim: the design background remains the selected book's cover art.
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.46f), Color.Black.copy(alpha = 0.18f), Color.Black.copy(alpha = 0.66f))
+                    listOf(
+                        Color.Black.copy(alpha = 0.70f),
+                        Color.Black.copy(alpha = 0.30f),
+                        Color.Black.copy(alpha = 0.62f),
+                        Color.Black.copy(alpha = 0.92f)
+                    )
                 )
             )
         )
 
-        // Header: logo + G-Book, large and centered like the concept.
+        // Header lockup.
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 78.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+                .padding(top = p(206f)),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            BookLogoBadge(52.dp)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                "G-Book",
-                color = accent,
-                fontSize = 36.sp,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Normal
-            )
+            BookLogoBadge(p(62f))
+            Spacer(Modifier.width(p(22f)))
+            Text("G-Book", color = accent, fontSize = fs(72f), fontFamily = FontFamily.Serif)
         }
 
-        // Main black stat card. Finished and in-progress books intentionally use the same shell.
-        Box(
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 164.dp)
-                .fillMaxWidth(0.92f)
-                .height(cardHeight)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color.Black.copy(alpha = 0.96f))
-                .border(1.4.dp, accent, RoundedCornerShape(24.dp))
+                .padding(top = p(384f))
+                .fillMaxWidth(0.867f)
+                .clip(RoundedCornerShape(p(56f)))
+                .background(Color(0xF20B0910))
+                .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(p(56f)))
+                .padding(p(56f))
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(if (book.finished) 220.dp else 210.dp)
-                    .padding(start = 24.dp, end = 22.dp, top = 28.dp, bottom = 0.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .width(126.dp)
-                        .height(186.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF21132E)),
+                        .width(p(296f))
+                        .height(p(424f))
+                        .clip(RoundedCornerShape(p(14f)))
+                        .background(Color(0xFF3A2B55)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (bmp != null) {
@@ -141,65 +135,98 @@ internal fun ShareProgressCard(book: Book) {
                             contentScale = ContentScale.Crop
                         )
                     } else {
-                        Image(
-                            painterResource(R.drawable.ic_logo),
-                            contentDescription = "G-Book logo",
-                            modifier = Modifier.size(44.dp)
-                        )
+                        Text("G", color = accent, fontSize = fs(90f), fontFamily = FontFamily.Serif)
                     }
                 }
-
-                Spacer(Modifier.width(18.dp))
-
+                Spacer(Modifier.width(p(46f)))
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        if (book.finished) "100%" else "$percent%",
+                        if (finished) "100%" else "${progress.percent}%",
                         color = accent,
-                        fontSize = if (book.finished) 56.sp else 58.sp,
+                        fontSize = fs(116f),
                         fontFamily = FontFamily.Serif,
-                        lineHeight = 60.sp
+                        lineHeight = fs(126f)
                     )
                     Text(
-                        "COMPLETE",
-                        color = Color(0xFFF2E5FF),
-                        fontSize = 24.sp,
-                        fontFamily = FontFamily.Serif,
-                        letterSpacing = 1.2.sp
+                        if (finished) "COMPLETE" else "READ",
+                        color = Color(0xFFE9DCFF),
+                        fontSize = fs(30f),
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
                     )
-                    Spacer(Modifier.height(14.dp))
-                    ConceptProgressBar(frac, accent, showBookmark = !book.finished)
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(p(36f)))
+                    ConceptProgressBar(if (finished) 1f else progress.fraction, accent, showBookmark = !finished)
+                    Spacer(Modifier.height(p(62f)))
                     Text(
-                        if (book.finished) {
-                            "All Chapters Read\nCompleted ($totalChapters of $totalChapters)"
-                        } else {
-                            "Chapter $chapter of $totalChapters"
-                        },
+                        if (finished) "All chapters read"
+                        else "Chapter ${progress.chapterNumber} of ${progress.chapterCount}",
                         color = Color(0xFFF7EBDD),
-                        fontSize = if (book.finished) 18.sp else 17.sp,
+                        fontSize = fs(32f),
                         fontFamily = FontFamily.Serif,
                         textAlign = TextAlign.Center,
-                        maxLines = if (book.finished) 2 else 1,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .border(1.dp, accent, RoundedCornerShape(0.dp, 0.dp, 24.dp, 24.dp))
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(book.title, color = Color.White.copy(alpha = 0.84f), fontSize = 13.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(3.dp))
-                Text(book.author.ifBlank { "Unknown author" }, color = Color(0xFFF7EBDD).copy(alpha = 0.78f), fontSize = 11.sp, fontFamily = FontFamily.Serif, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(p(46f)))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(accent.copy(alpha = 0.20f)))
+            Spacer(Modifier.height(p(64f)))
+
+            Text(
+                book.title.ifBlank { "Untitled" },
+                color = Color.White,
+                fontSize = fs(46f),
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Serif,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(p(34f)))
+            Text(
+                book.author.ifBlank { "Unknown author" },
+                color = accent.copy(alpha = 0.80f),
+                fontSize = fs(34f),
+                fontFamily = FontFamily.Serif,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (hasReview) {
+                Spacer(Modifier.height(p(40f)))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(accent.copy(alpha = 0.20f)))
+                Spacer(Modifier.height(p(48f)))
+                Text(
+                    "MY REVIEW",
+                    color = accent,
+                    fontSize = fs(26f),
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
+                Spacer(Modifier.height(p(34f)))
+                Row {
+                    Box(
+                        Modifier
+                            .width(p(6f))
+                            .height(p(110f))
+                            .background(accent, RoundedCornerShape(p(3f)))
+                    )
+                    Spacer(Modifier.width(p(26f)))
+                    Text(
+                        review.orEmpty().trim(),
+                        color = Color(0xFFF3EDF7),
+                        fontSize = fs(40f),
+                        lineHeight = fs(56f),
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -209,35 +236,26 @@ internal fun ShareProgressCard(book: Book) {
 private fun ConceptProgressBar(frac: Float, accent: Color, showBookmark: Boolean) {
     Box(
         Modifier
-            .fillMaxWidth(0.94f)
-            .height(26.dp)
+            .fillMaxWidth()
+            .height(p(36f))
             .clip(RoundedCornerShape(50))
-            .border(1.dp, accent, RoundedCornerShape(50))
-            .padding(3.dp)
+            .background(Color(0xFF221A2E))
     ) {
         Box(
             Modifier
-                .fillMaxWidth(if (showBookmark) 0.86f else 1f)
-                .height(20.dp)
+                .fillMaxWidth(frac.coerceIn(0f, 1f))
+                .height(p(36f))
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xFF1B1022))
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(frac.coerceIn(0f, 1f))
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Brush.horizontalGradient(listOf(accent, Color(0xFFE7B8FF))))
-            )
-        }
+                .background(Brush.horizontalGradient(listOf(accent, GBookColors.AccentGlow)))
+        )
         if (showBookmark) {
-            // Tiny bookmark marker only for currently-reading progress shares.
             Box(
                 Modifier
                     .align(Alignment.CenterEnd)
-                    .width(10.dp)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .padding(end = p(14f))
+                    .width(p(14f))
+                    .height(p(20f))
+                    .clip(RoundedCornerShape(p(3f)))
                     .background(accent)
             )
         }

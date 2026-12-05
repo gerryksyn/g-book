@@ -16,9 +16,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -51,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -65,12 +70,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import id.gerry.gbook.ui.library.LibraryScreen
 import id.gerry.gbook.ui.library.LibraryTopBar
+import id.gerry.gbook.ui.HapticStyle
+import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.ReaderBridge
 import id.gerry.gbook.ui.reader.ReaderPlaybackService
 import id.gerry.gbook.ui.reader.ReaderScreen
 import id.gerry.gbook.ui.share.shareProgress
 import id.gerry.gbook.ui.stats.StatsScreen
+import id.gerry.gbook.ui.theme.GBookBackdropSurface
+import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookTheme
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
@@ -172,8 +181,10 @@ class MainActivity : ComponentActivity() {
         requestedReaderBookId.value = null
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.statusBarColor = AndroidColor.BLACK
-        window.navigationBarColor = AndroidColor.BLACK
+        // Match the system bars to the new backdrop instead of hard black, so the gradient runs
+        // edge to edge without a visible seam. The reading page still paints pure #000000 itself.
+        window.statusBarColor = AndroidColor.parseColor("#0D0B14")
+        window.navigationBarColor = AndroidColor.parseColor("#09080E")
         setContent {
             GBookTheme {
                 val density = LocalDensity.current
@@ -386,7 +397,8 @@ private fun AppHost(
                 it.title.contains(query, ignoreCase = true) || it.author.contains(query, ignoreCase = true)
             }
 
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.fillMaxSize()) {
+                GBookBackdropSurface()
                 Column(Modifier.fillMaxSize()) {
                     HouseBrandRow()
                     AnimatedContent(
@@ -537,6 +549,12 @@ private val ReadGlyph: ImageVector by lazy {
  * Bottom house bar: Library (left) · Read (center) · Stats (right). The Read tab is a jump
  * action — it re-opens the last book the user was reading (see [onOpenLastRead]) rather than
  * acting as a persistent destination.
+ *
+ * v0.7.5: floating capsule instead of a full-bleed strip. The bar is inset from every screen
+ * edge, sits on a raised gradient surface with a violet-tinted shadow, and gives the active tab
+ * its own accent pill so the current location is obvious at a glance (colour alone would be too
+ * subtle for a low-vision reader). Labels stay visible at all times rather than collapsing to
+ * icons when unselected.
  */
 @Composable
 private fun HouseTabBar(
@@ -546,27 +564,50 @@ private fun HouseTabBar(
     onOpenLastRead: (Book) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    val accent = MaterialTheme.colorScheme.primary
+    val capsule = RoundedCornerShape(50)
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF0A080B))
+            // Clear the gesture/navigation bar, then float above the screen edge.
             .navigationBarsPadding()
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 22.dp, vertical = 10.dp)
     ) {
-        HouseItem("Library", LibraryGlyph, current == Tab.Library) { onSelect(Tab.Library) }
-        // Center “Read” action: no tab highlight, just re-opens the last book when present.
-        HouseItem(
-            label = "Read",
-            glyph = ReadGlyph,
-            active = false,
-            enabled = lastReadBook != null,
-            contentDescription = lastReadBook?.let { "Continue ${it.title}" } ?: "Read"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 20.dp,
+                    shape = capsule,
+                    clip = false,
+                    ambientColor = Color.Black,
+                    spotColor = accent.copy(alpha = 0.30f)
+                )
+                .clip(capsule)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(GBookColors.SurfaceHigh, GBookColors.SurfaceLow)
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.08f), capsule)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            lastReadBook?.let(onOpenLastRead)
+            HouseItem("Library", LibraryGlyph, current == Tab.Library) { onSelect(Tab.Library) }
+            // Center “Read” action: no tab highlight, just re-opens the last book when present.
+            HouseItem(
+                label = "Read",
+                glyph = ReadGlyph,
+                active = false,
+                primary = true,
+                enabled = lastReadBook != null,
+                contentDescription = lastReadBook?.let { "Continue ${it.title}" } ?: "Read"
+            ) {
+                lastReadBook?.let(onOpenLastRead)
+            }
+            HouseItem("Stats", StatsGlyph, current == Tab.Stats) { onSelect(Tab.Stats) }
         }
-        HouseItem("Stats", StatsGlyph, current == Tab.Stats) { onSelect(Tab.Stats) }
     }
 }
 
@@ -577,28 +618,59 @@ private fun HouseItem(
     glyph: ImageVector,
     active: Boolean,
     enabled: Boolean = true,
+    primary: Boolean = false,
     contentDescription: String? = null,
     onClick: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    val hapticClick = rememberLightHapticAction(onClick)
+    val muted = Color(0xFF8A7D90)
+    // Tab switches get the firmer "toggle" click; the primary Read action gets a medium knock.
+    val hapticClick = rememberHapticAction(
+        if (primary) HapticStyle.Medium else HapticStyle.Toggle,
+        onClick
+    )
+    val pillColor by animateColorAsState(
+        targetValue = if (active) accent.copy(alpha = 0.18f) else Color.Transparent,
+        animationSpec = GBookMotion.quick(),
+        label = "navPill"
+    )
+    val contentColor = when {
+        !enabled -> muted.copy(alpha = 0.45f)
+        active || primary -> accent
+        else -> muted
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(pillColor)
             .clickable(enabled = enabled, onClick = hapticClick)
-            .padding(horizontal = 28.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 7.dp)
     ) {
-        Icon(
-            imageVector = glyph,
-            contentDescription = contentDescription ?: label,
-            tint = if (active) accent else Color(0xFF8A7D90)
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .then(
+                    if (primary) {
+                        Modifier.background(accent.copy(alpha = if (enabled) 0.16f else 0.07f), CircleShape)
+                    } else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = glyph,
+                contentDescription = contentDescription ?: label,
+                tint = contentColor,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+        Spacer(Modifier.height(2.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = if (active) accent else Color(0xFF8A7D90)
+            color = contentColor
         )
     }
 }
@@ -615,20 +687,19 @@ private fun HouseBrandRow() {
             // Keep the brand clear of the status bar: this is the topmost element under
             // edge-to-edge insets, so it needs top system-bar padding or the logo gets clipped.
             .statusBarsPadding()
-            .background(Color(0x0DFFFFFF))
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .size(26.dp)
+                .clip(RoundedCornerShape(7.dp))
         ) {
             Image(
                 painter = painterResource(id.gerry.gbook.R.drawable.ic_logo),
                 contentDescription = null,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(26.dp)
             )
         }
         Spacer(Modifier.width(8.dp))
@@ -636,7 +707,7 @@ private fun HouseBrandRow() {
             "-Book",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFCDB7FF),
+            color = GBookColors.Accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -670,9 +741,9 @@ private fun ImportCategoryDialog(
                                     MaterialTheme.colorScheme.primaryContainer
                                 else Color.Transparent
                             )
-                            .clickable {
+                            .clickable(onClick = rememberHapticAction(HapticStyle.Toggle) {
                                 selected = category
-                            }
+                            })
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -699,7 +770,7 @@ private fun ImportCategoryDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = rememberLightHapticAction { onSelect(selected) }) {
+            TextButton(onClick = rememberHapticAction(HapticStyle.Medium) { onSelect(selected) }) {
                 Text("Import")
             }
         },
@@ -744,7 +815,7 @@ private fun ReviewDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = rememberLightHapticAction {
+            TextButton(onClick = rememberHapticAction(HapticStyle.Medium) {
                 onShare(reviewText.takeIf { it.isNotBlank() })
             }) {
                 Text("Share")

@@ -12,12 +12,14 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.content.FileProvider
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookCategory
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
@@ -59,8 +61,13 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     // books state synchronously before any share action can be triggered.
     val source = book
     val progress = readingProgress(source)
-    val readPercent = progress.percent
-    val finished = source.finished || readPercent >= 100
+    // "Complete" means any of: the finished flag is set, the book lives in the Finished
+    // category, or it has genuinely reached the end. The category check is the fix for the
+    // missing-review bug: books imported straight into Finished never get the flag set, so the
+    // old flag-only test took the in-progress branch and silently dropped the review text.
+    val finished = source.finished ||
+        source.category == BookCategory.Finished ||
+        progress.percent >= 100
 
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -170,77 +177,99 @@ internal fun shareQuote(
 // ---- drawing ---------------------------------------------------------------------------
 
 private fun drawBackdrop(canvas: Canvas, cover: Bitmap?) {
+    // Base wash: deep charcoal into violet-black. This is the colour the whole card system is
+    // built on, so a book without a cover still looks deliberate rather than broken.
+    canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, 0f, HEIGHT.toFloat(),
+            intArrayOf(0xFF0D0B14.toInt(), 0xFF1A1226.toInt(), 0xFF0B0810.toInt()),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    })
+
     if (cover != null) {
-        // Luke's concept rule: the story background is the shared book cover itself.
-        // Every shared book therefore gets a different full-screen cover-art backdrop.
+        // The book's own art is still the scene, but pushed right down in contrast: it should
+        // read as atmosphere behind the card, never as a second focal point competing with it.
         val bgSrc = centerCropRect(cover.width, cover.height, WIDTH, HEIGHT)
         canvas.drawBitmap(
             cover,
             bgSrc,
-            Rect(0, 0, WIDTH, HEIGHT),
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 146 }
+            Rect(-80, -120, WIDTH + 80, HEIGHT / 2 + 260),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 84 }
         )
-
-        // A large soft echo of the lower cover keeps the Instagram-story feel without replacing
-        // the cover-art concept with a fixed decorative background.
         canvas.drawBitmap(
             cover,
             bgSrc,
-            Rect(-110, 1080, WIDTH + 110, HEIGHT + 170),
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 64 }
+            Rect(-120, HEIGHT - 760, WIDTH + 120, HEIGHT + 140),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 62 }
         )
-    } else {
-        val fallback = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(),
-                intArrayOf(0xFF0A1021.toInt(), 0xFF26113B.toInt(), 0xFF3E254D.toInt(), 0xFF081220.toInt()),
-                floatArrayOf(0f, 0.32f, 0.70f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), fallback)
-        val rng = Random(41)
-        val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFFFFF.toInt() }
-        repeat(34) {
-            val x = rng.nextInt(42, WIDTH - 42).toFloat()
-            val y = rng.nextInt(42, HEIGHT - 220).toFloat()
-            val r = rng.nextInt(2, 7).toFloat()
-            starPaint.alpha = rng.nextInt(70, 180)
-            canvas.drawCircle(x, y, r, starPaint)
-            if (it % 6 == 0) drawSpark(canvas, x, y, r * 5f)
-        }
     }
 
-    // Legibility scrim only; do not introduce a fixed concept background over the book art.
+    // Violet bloom behind the header ties the card to the app's accent.
+    canvas.drawRect(0f, 0f, WIDTH.toFloat(), 900f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            WIDTH / 2f, 150f, 980f,
+            intArrayOf(0x59CDB7FF, 0x1ACDB7FF, 0x00CDB7FF),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    })
+
+    // Legibility scrim: darkens top and bottom so white text and the card edges stay crisp.
     canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
             0f, 0f, 0f, HEIGHT.toFloat(),
-            intArrayOf(0x77000000, 0x33000000, 0x66000000, 0xAA000000.toInt()),
-            floatArrayOf(0f, 0.28f, 0.62f, 1f),
+            intArrayOf(0xB3000000.toInt(), 0x4D000000, 0x8A000000.toInt(), 0xE6000000.toInt()),
+            floatArrayOf(0f, 0.30f, 0.62f, 1f),
             Shader.TileMode.CLAMP
         )
     })
 }
 
+/** Centred G-Book lockup: app icon plus wordmark, sitting above the card. */
 private fun drawBrandHeader(context: Context, canvas: Canvas) {
-    val logo = decodeResourceSampled(context, R.drawable.ic_logo, 240, 240)
-    val icon = Rect(274, 292, 430, 448)
-    if (logo != null) {
-        canvas.drawBitmap(logo, null, icon, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        logo.recycle()
-    } else {
-        canvas.drawRoundRect(RectF(icon), 30f, 30f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x221A1026 })
-    }
-
     val word = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ACCENT
-        textSize = 86f
+        textSize = 72f
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        setShadowLayer(10f, 0f, 3f, 0x70000000)
+        setShadowLayer(14f, 0f, 4f, 0x80000000.toInt())
     }
-    canvas.drawText("G-Book", 462f, 404f, word)
+    val wordWidth = word.measureText("G-Book")
+    val iconSize = 62f
+    val gap = 22f
+    val totalWidth = iconSize + gap + wordWidth
+    val startX = (WIDTH - totalWidth) / 2f
+    val baseline = 268f
+
+    val logo = decodeResourceSampled(context, R.drawable.ic_logo, 240, 240)
+    val iconTop = baseline - iconSize + 12f
+    val icon = RectF(startX, iconTop, startX + iconSize, iconTop + iconSize)
+    if (logo != null) {
+        canvas.drawBitmap(
+            logo,
+            null,
+            Rect(icon.left.toInt(), icon.top.toInt(), icon.right.toInt(), icon.bottom.toInt()),
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        )
+        logo.recycle()
+    }
+    canvas.drawText("G-Book", startX + iconSize + gap, baseline, word)
 }
 
+/**
+ * The main story card.
+ *
+ * The layout is *measured before it is drawn*: the title, author and review are wrapped first,
+ * their heights summed, and only then is the card rectangle sized and painted. That is what
+ * makes it impossible for the review to be clipped by, or overlap, the book identity block —
+ * the failure the old fixed-height card had.
+ *
+ * The review is drawn whenever one exists, independently of whether the book is flagged
+ * finished. Previously the review block was nested inside the "finished" branch, so any book
+ * sitting in the Finished category without the finished flag silently lost the text the user
+ * had just typed.
+ */
 private fun drawProgressPanel(
     canvas: Canvas,
     cover: Bitmap?,
@@ -249,136 +278,233 @@ private fun drawProgressPanel(
     finished: Boolean,
     review: String? = null
 ) {
-    val percent = progress.percent
-    val hasReview = review != null && review.isNotBlank()
+    val pad = 56f
+    val cardLeft = 72f
+    val cardRight = WIDTH - 72f
+    val cardTop = 384f
+    val contentLeft = cardLeft + pad
+    val contentRight = cardRight - pad
+    val contentWidth = contentRight - contentLeft
 
-    // When a review is present, extend the card downward to give the review its own
-    // dedicated section below the book identity band — no overlap.
-    val cardBottom = if (hasReview) 1620f else 1298f
-    val card = RectF(60f, 520f, WIDTH - 60f, cardBottom)
-    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF5000000.toInt() }
-    canvas.drawRoundRect(card, 58f, 58f, cardPaint)
-    canvas.drawRoundRect(card, 58f, 58f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 5f
-        color = ACCENT
-    })
+    val coverWidth = 296f
+    val coverHeight = 424f
+    val coverRect = RectF(contentLeft, cardTop + pad, contentLeft + coverWidth, cardTop + pad + coverHeight)
+    val metaLeft = coverRect.right + 46f
+    val metaRight = contentRight
 
-    // Top band holds cover + stats. Bottom band holds title/author (and review if present).
-    val topBandBottom = 1128f
-    canvas.drawLine(card.left, topBandBottom, card.right, topBandBottom, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ACCENT
-        strokeWidth = 3f
-    })
-
-    val coverRect = RectF(118f, 616f, 492f, 1096f)
-    if (cover != null) drawRoundedBitmap(canvas, cover, coverRect, 9f) else drawNoCover(canvas, coverRect)
-
-    // Book identity band sits right below the top divider — always in the same position
-    // so the cover and stats above are never disturbed.
-    val identityBand = RectF(card.left + 44f, topBandBottom + 24f, card.right - 44f, topBandBottom + 130f)
-    drawBookIdentity(canvas, book, identityBand, finished)
-
-    val rightCenter = 746f
-    if (finished) {
-        drawCenteredText(canvas, "100%", ACCENT, 136f, 792f, Typeface.NORMAL, rightCenter)
-        drawCenteredText(canvas, "COMPLETE", 0xFFF3E6FF.toInt(), 60f, 878f, Typeface.NORMAL, rightCenter)
-        drawConceptProgressBar(canvas, RectF(524f, 928f, 986f, 996f), 1f, showBookmark = false)
-        val info = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF7EBDD.toInt()
-            textSize = 36f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("All Chapters Read", rightCenter, 1068f, info)
-        canvas.drawText(
-            "Completed (${progress.chapterCount} of ${progress.chapterCount})",
-            rightCenter,
-            1112f,
-            info
-        )
-
-        // Review section: dedicated area below the identity band, separated by a divider.
-        if (hasReview) {
-            val reviewClean = review!!.replace(Regex("\\s+"), " ").trim()
-
-            // Divider between identity and review sections.
-            val reviewDividerY = identityBand.bottom + 20f
-            canvas.drawLine(card.left + 44f, reviewDividerY, card.right - 44f, reviewDividerY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = ACCENT
-                strokeWidth = 2f
-                alpha = 120
-            })
-
-            // Dedicated review container with its own padding.
-            val reviewArea = RectF(
-                card.left + 70f,
-                reviewDividerY + 36f,
-                card.right - 70f,
-                card.bottom - 50f
-            )
-            val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xDDF8F0FF.toInt()
-                typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-                textAlign = Paint.Align.LEFT
-                setShadowLayer(4f, 0f, 1f, 0x66000000)
-            }
-            val reviewLines = fitWrappedText(reviewClean, reviewPaint, reviewArea.width(), reviewArea.height())
-            val reviewLineHeight = reviewPaint.textSize * 1.3f
-            var ry = reviewArea.top + reviewLineHeight * 0.8f
-            // Decorative review mark
-            canvas.drawText("\u201c", reviewArea.left - 24f, ry - reviewLineHeight * 0.6f, Paint(reviewPaint).apply {
-                color = ACCENT
-                textSize = reviewPaint.textSize * 1.4f
-                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            })
-            reviewLines.forEach { line ->
-                canvas.drawText(line, reviewArea.left, ry, reviewPaint)
-                ry += reviewLineHeight
-            }
-        }
-    } else {
-        drawCenteredText(canvas, "$percent%", ACCENT, 140f, 790f, Typeface.NORMAL, rightCenter)
-        drawCenteredText(canvas, "COMPLETE", 0xFFF3E6FF.toInt(), 60f, 878f, Typeface.NORMAL, rightCenter)
-        drawConceptProgressBar(canvas, RectF(524f, 928f, 986f, 996f), percent / 100f, showBookmark = true)
-        val chapterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF7EBDD.toInt()
-            textSize = 43f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText(
-            "Chapter ${progress.chapterNumber} of ${progress.chapterCount}",
-            rightCenter,
-            1100f,
-            chapterPaint
-        )
+    // ---- measure: title ----------------------------------------------------------
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = 46f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
+    val titleLines = layoutLines(book.title.ifBlank { "Untitled" }, titlePaint, contentWidth, 2)
+    val titleLineHeight = titlePaint.textSize * 1.24f
+
+    val authorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCCCDB7FF.toInt()
+        textSize = 34f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    }
+
+    // ---- measure: review ---------------------------------------------------------
+    val hasReview = !review.isNullOrBlank()
+    val reviewBody = review.orEmpty().replace(Regex("\\s+"), " ").trim()
+    val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF3EDF7.toInt()
+        textSize = 40f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    }
+    val reviewLines = if (hasReview) layoutLines(reviewBody, reviewPaint, contentWidth - 34f, 6) else emptyList()
+    val reviewLineHeight = reviewPaint.textSize * 1.40f
+
+    // ---- vertical rhythm (all derived, nothing hard-coded twice) -----------------
+    val dividerGap = 46f
+    val titleGap = 64f
+    val authorGap = 44f
+    val reviewDividerGap = 40f
+    val reviewLabelGap = 48f
+    val reviewBlockHeight = if (hasReview) {
+        reviewDividerGap + reviewLabelGap + reviewLines.size * reviewLineHeight + 12f
+    } else 0f
+
+    val contentHeight = coverHeight + dividerGap + titleGap +
+        titleLines.size * titleLineHeight + authorGap + reviewBlockHeight
+    val cardBottom = cardTop + pad + contentHeight + pad
+    val card = RectF(cardLeft, cardTop, cardRight, cardBottom)
+    val radius = 56f
+
+    // ---- card shell --------------------------------------------------------------
+    canvas.drawRoundRect(card, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xF20B0910.toInt()
+    })
+    canvas.drawRoundRect(card, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = 0x66CDB7FF
+    })
+
+    // ---- cover -------------------------------------------------------------------
+    if (cover != null) {
+        drawRoundedBitmap(canvas, cover, coverRect, 14f)
+    } else {
+        drawNoCover(canvas, coverRect)
+    }
+    canvas.drawRoundRect(coverRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0x59CDB7FF
+    })
+
+    // ---- stats column ------------------------------------------------------------
+    // The stats block is centred against the cover rather than pinned to its top, so the column
+    // does not leave a dead gap under the chapter line on tall covers.
+    val metaBlockHeight = 302f
+    val metaTop = coverRect.top + (coverHeight - metaBlockHeight) / 2f
+    val metaCenter = (metaLeft + metaRight) / 2f
+    val percentText = if (finished) "100%" else "${progress.percent}%"
+    drawCenteredText(
+        canvas = canvas,
+        text = percentText,
+        color = ACCENT,
+        size = 116f,
+        baselineY = metaTop + 118f,
+        style = Typeface.NORMAL,
+        centerX = metaCenter
+    )
+    drawCenteredText(
+        canvas = canvas,
+        text = if (finished) "COMPLETE" else "READ",
+        color = 0xFFE9DCFF.toInt(),
+        size = 30f,
+        baselineY = metaTop + 168f,
+        style = Typeface.BOLD,
+        centerX = metaCenter
+    )
+    drawProgressBar(
+        canvas = canvas,
+        rect = RectF(metaLeft, metaTop + 204f, metaRight, metaTop + 240f),
+        fraction = if (finished) 1f else progress.fraction,
+        showBookmark = !finished
+    )
+    val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF7EBDD.toInt()
+        textSize = 32f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    val infoText = if (finished) {
+        "All chapters read"
+    } else {
+        "Chapter ${progress.chapterNumber} of ${progress.chapterCount}"
+    }
+    canvas.drawText(ellipsizeForPaint(infoText, infoPaint, metaRight - metaLeft), metaCenter, metaTop + 300f, infoPaint)
+
+    // ---- divider under the cover row ---------------------------------------------
+    var y = coverRect.bottom + dividerGap
+    canvas.drawLine(contentLeft, y, contentRight, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x33CDB7FF
+        strokeWidth = 2f
+    })
+
+    // ---- title + author ----------------------------------------------------------
+    y += titleGap
+    titleLines.forEach { line ->
+        canvas.drawText(line, contentLeft, y, titlePaint)
+        y += titleLineHeight
+    }
+    y += authorGap - titleLineHeight
+    canvas.drawText(
+        ellipsizeForPaint(book.author.ifBlank { "Unknown author" }, authorPaint, contentWidth),
+        contentLeft,
+        y,
+        authorPaint
+    )
+
+    // ---- review (drawn whenever the reader wrote one) ----------------------------
+    if (hasReview) {
+        y += reviewDividerGap
+        canvas.drawLine(contentLeft, y, contentRight, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x33CDB7FF
+            strokeWidth = 2f
+        })
+        y += reviewLabelGap
+
+        // Accent bar marking the review block, plus a small "MY REVIEW" caption.
+        canvas.drawRoundRect(
+            RectF(contentLeft, y - 30f, contentLeft + 6f, y + reviewLines.size * reviewLineHeight - 26f),
+            3f, 3f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
+        )
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ACCENT
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("MY REVIEW", contentLeft + 26f, y - 6f, labelPaint)
+
+        y += 34f
+        reviewLines.forEach { line ->
+            canvas.drawText(line, contentLeft + 26f, y, reviewPaint)
+            y += reviewLineHeight
+        }
+    }
+
+    // ---- footer under the card ---------------------------------------------------
+    drawCenteredText(
+        canvas = canvas,
+        text = "Read with G-Book",
+        color = 0x80CDB7FF.toInt(),
+        size = 30f,
+        baselineY = cardBottom + 62f,
+        style = Typeface.NORMAL,
+        centerX = WIDTH / 2f
+    )
 }
 
+/**
+ * Wraps [text] to [maxWidth] and returns at most [maxLines] lines, ellipsizing the last one.
+ * Measuring before drawing is what lets the card size itself to its content.
+ */
+private fun layoutLines(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+    val wrapped = wrapText(text, paint, maxWidth)
+    if (wrapped.size <= maxLines) return wrapped
+    val kept = wrapped.take(maxLines).toMutableList()
+    kept[kept.lastIndex] = ellipsizeForPaint(kept.last() + "…", paint, maxWidth)
+    return kept
+}
 
-private fun drawBookIdentity(canvas: Canvas, book: Book, band: RectF, finished: Boolean) {
-    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xDEFFFFFF.toInt()
-        textSize = if (finished) 39f else 36f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textAlign = Paint.Align.CENTER
-        setShadowLayer(5f, 0f, 2f, 0x88000000.toInt())
+/** Slim rounded progress bar with an optional bookmark tab at the far end. */
+private fun drawProgressBar(canvas: Canvas, rect: RectF, fraction: Float, showBookmark: Boolean) {
+    val radius = rect.height() / 2f
+    canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF221A2E.toInt()
+    })
+    val barRight = if (showBookmark) rect.right - 26f else rect.right
+    val fillRight = rect.left + (barRight - rect.left) * fraction.coerceIn(0f, 1f)
+    if (fillRight > rect.left + 1f) {
+        canvas.drawRoundRect(
+            RectF(rect.left, rect.top, fillRight, rect.bottom),
+            radius, radius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    rect.left, rect.top, barRight, rect.bottom,
+                    ACCENT, ACCENT_2, Shader.TileMode.CLAMP
+                )
+            }
+        )
     }
-    val authorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCCF7EBDD.toInt()
-        textSize = if (finished) 33f else 30f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textAlign = Paint.Align.CENTER
-        setShadowLayer(5f, 0f, 2f, 0x88000000.toInt())
+    if (showBookmark) {
+        val tab = Path().apply {
+            moveTo(rect.right - 20f, rect.top + 6f)
+            lineTo(rect.right - 2f, rect.top + 6f)
+            lineTo(rect.right - 2f, rect.bottom - 4f)
+            lineTo(rect.right - 11f, rect.bottom - 13f)
+            lineTo(rect.right - 20f, rect.bottom - 4f)
+            close()
+        }
+        canvas.drawPath(tab, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT })
     }
-    val title = ellipsizeForPaint(book.title.ifBlank { "Untitled" }, titlePaint, band.width())
-    val author = ellipsizeForPaint(book.author.ifBlank { "Unknown author" }, authorPaint, band.width() * 0.9f)
-    val centerX = band.centerX()
-    val titleY = band.top + 50f
-    val authorY = titleY + 42f
-    canvas.drawText(title, centerX, titleY, titlePaint)
-    canvas.drawText(author, centerX, authorY, authorPaint)
 }
 
 private fun drawQuotePanel(
@@ -638,16 +764,44 @@ private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> 
     if (text.isBlank()) return listOf("")
     val lines = mutableListOf<String>()
     var current = ""
-    text.split(' ').forEach { word ->
-        val candidate = if (current.isEmpty()) word else "$current $word"
-        if (paint.measureText(candidate) <= maxWidth || current.isEmpty()) current = candidate
-        else {
-            lines += current
-            current = word
+    text.split(' ').forEach { rawWord ->
+        // A single "word" can still be wider than the column (a long URL, or a script that does
+        // not separate words with spaces). Break those by character instead of letting them run
+        // off the card.
+        val pieces = if (paint.measureText(rawWord) > maxWidth) {
+            breakWord(rawWord, paint, maxWidth)
+        } else {
+            listOf(rawWord)
+        }
+        pieces.forEach { word ->
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth || current.isEmpty()) {
+                current = candidate
+            } else {
+                lines += current
+                current = word
+            }
         }
     }
     if (current.isNotEmpty()) lines += current
     return lines
+}
+
+/** Splits a word that is wider than [maxWidth] into character-sized chunks. */
+private fun breakWord(word: String, paint: Paint, maxWidth: Float): List<String> {
+    val chunks = mutableListOf<String>()
+    var current = StringBuilder()
+    word.forEach { ch ->
+        val candidate = current.toString() + ch
+        if (current.isNotEmpty() && paint.measureText(candidate) > maxWidth) {
+            chunks += current.toString()
+            current = StringBuilder().append(ch)
+        } else {
+            current.append(ch)
+        }
+    }
+    if (current.isNotEmpty()) chunks += current.toString()
+    return chunks
 }
 
 private fun grantShareTargets(context: Context, uri: android.net.Uri, intent: Intent) {

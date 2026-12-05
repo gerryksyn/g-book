@@ -39,6 +39,7 @@ import id.gerry.gbook.readingProgress
 import id.gerry.gbook.formatDuration
 import java.time.LocalDate
 import id.gerry.gbook.ui.rememberLightHapticAction
+import id.gerry.gbook.ui.theme.GBookColors
 
 /**
  * Reading-habit stats (chunk 4). Deliverable content is split into exactly three stacked
@@ -70,7 +71,8 @@ internal fun StatsScreen(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            // Bottom padding clears the floating navigation capsule.
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 122.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         StatsHeader(onBackup = onBackup, onRestore = onRestore)
@@ -168,7 +170,9 @@ private fun StatsHeader(onBackup: () -> Unit, onRestore: () -> Unit) {
 private fun StatCard(title: String, subtitle: String, content: @Composable () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF0E0C12),   // deep raised surface on AMOLED black
+            // Layered surface one step above the gradient backdrop, so cards read as raised
+            // rather than as holes punched in the background.
+            containerColor = GBookColors.SurfaceMid,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
         shape = RoundedCornerShape(16.dp),

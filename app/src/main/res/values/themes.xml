@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Base app theme: pure AMOLED black with light-purple accents. -->
+    <!-- Base app theme: the Compose backdrop paints the real surface; this window colour only
+         covers the frame or two before the first composition, so it matches the gradient top
+         instead of flashing pure black. The reading page still paints #000000 itself. -->
     <style name="Theme.GBook" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
+        <item name="android:windowBackground">#0D0B14</item>
         <item name="android:statusBarColor">#000000</item>
         <item name="android:navigationBarColor">#000000</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
