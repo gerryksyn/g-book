@@ -507,6 +507,16 @@ private fun drawProgressBar(canvas: Canvas, rect: RectF, fraction: Float, showBo
     }
 }
 
+/**
+ * Quote story card.
+ *
+ * v0.7.5 fix: the quote is *fitted*, not assumed. The old version probed a handful of fixed
+ * sizes against a fixed 1100px budget, then clamped the card to 1750px — so a long passage either
+ * overflowed the card or crammed against its edges. Here the type size is searched downward from
+ * the display size until the wrapped block genuinely fits the space the card can offer, and the
+ * card then grows to exactly that block plus fixed padding. Only if even the smallest readable
+ * size cannot fit does the text get ellipsized, and the card never exceeds the safe story area.
+ */
 private fun drawQuotePanel(
     canvas: Canvas,
     book: Book,
@@ -514,9 +524,6 @@ private fun drawQuotePanel(
     quote: String,
     progress: ReadingProgress
 ) {
-    // Dynamic card: the quote area expands or contracts based on the text length.
-    // The card always spans from 290f to at least 1400f, but can grow to 1750f for
-    // long multi-sentence selections.
     val cleanQuote = quote.replace(Regex("\\s+"), " ").trim()
     val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFF8F0FF.toInt()
@@ -524,69 +531,93 @@ private fun drawQuotePanel(
         textAlign = Paint.Align.LEFT
         setShadowLayer(6f, 0f, 2f, 0x88000000.toInt())
     }
-    // Measure the quote at a comfortable reading size to determine how much space it needs.
-    val quoteAreaWidth = WIDTH - 54f * 2 - 82f * 2
-    val probeSizes = listOf(68f, 62f, 56f, 50f, 44f, 38f, 32f)
-    var bestSize = 38f
-    var bestLines = listOf("")
-    for (size in probeSizes) {
+
+    val cardTop = 290f
+    val cardLeft = 54f
+    val cardRight = WIDTH - 54f
+    val cardRadius = 58f
+    val headerDividerY = cardTop + 502f
+    val quoteLeft = cardLeft + 78f
+    val quoteWidth = cardRight - 78f - quoteLeft
+
+    // Vertical budget: everything below the header, minus the attribution block and padding.
+    val attributionHeight = 150f
+    val quoteTopGap = 48f
+    val quoteBottomGap = 32f
+    // Keeps short one- and two-line quotes from hugging the divider: the card stays tall
+    // enough that the centred quote always has real breathing room above and below.
+    val minCardBottom = 1250f
+    val maxCardBottom = 1720f
+    val maxQuoteHeight = maxCardBottom - attributionHeight - quoteBottomGap - headerDividerY - quoteTopGap
+
+    val maxSize = 60f
+    val minSize = 30f
+    val lineFactor = 1.36f
+    // A story card is not a page: past a dozen lines the type stops reading as a quote and starts
+    // reading as a wall of text, which is exactly what "cramped" looked like. Beyond this the
+    // selection is ellipsized rather than allowed to fill the card edge to edge.
+    val maxLines = 12
+
+    var size = maxSize
+    var lines: List<String> = emptyList()
+    while (size >= minSize) {
         quotePaint.textSize = size
-        val lines = wrapText(cleanQuote, quotePaint, quoteAreaWidth)
-        if (lines.size * size * 1.28f <= 1100f) {
-            bestSize = size
-            bestLines = lines
+        val wrapped = wrapText(cleanQuote, quotePaint, quoteWidth)
+        if (wrapped.size <= maxLines && wrapped.size * size * lineFactor <= maxQuoteHeight) {
+            lines = wrapped
             break
         }
-        bestSize = size
-        bestLines = lines
+        size -= 2f
     }
-    val lineHeight = bestSize * 1.28f
-    val blockHeight = bestLines.size * lineHeight
-    val minCardBottom = 1400f
-    val maxCardBottom = 1750f
-    val neededBottom = 502f + 66f + blockHeight + 250f // header + gap + quote + attribution
-    val cardBottom = neededBottom.coerceIn(minCardBottom, maxCardBottom)
+    if (lines.isEmpty()) {
+        // Even the smallest readable size needs more room than the card can offer: hold that size
+        // and ellipsize, so the text always ends inside the card instead of running past it.
+        size = minSize
+        quotePaint.textSize = size
+        val wrapped = wrapText(cleanQuote, quotePaint, quoteWidth)
+        val fitting = (maxQuoteHeight / (size * lineFactor)).toInt().coerceAtLeast(1)
+        val keep = minOf(maxLines, fitting, wrapped.size)
+        lines = if (wrapped.size <= keep) {
+            wrapped
+        } else {
+            val kept = wrapped.take(keep).toMutableList()
+            kept[kept.lastIndex] = ellipsizeForPaint(kept.last() + "…", quotePaint, quoteWidth)
+            kept
+        }
+    }
 
-    val card = RectF(54f, 290f, WIDTH - 54f, cardBottom)
-    canvas.drawRoundRect(card, 58f, 58f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xF5000000.toInt()
+    val lineHeight = size * lineFactor
+    val blockHeight = lines.size * lineHeight
+    val cardBottom = (headerDividerY + quoteTopGap + blockHeight + quoteBottomGap + attributionHeight)
+        .coerceIn(minCardBottom, maxCardBottom)
+    val card = RectF(cardLeft, cardTop, cardRight, cardBottom)
+
+    canvas.drawRoundRect(card, cardRadius, cardRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xF50B0910.toInt()
     })
-    canvas.drawRoundRect(card, 58f, 58f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    canvas.drawRoundRect(card, cardRadius, cardRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        color = ACCENT
+        strokeWidth = 3f
+        color = 0x66CDB7FF
     })
 
-    // Cover and synchronized chapter position form a compact book-context header.
+    // ---- book context header (fixed height, so the quote area always starts at the same y) ----
     val coverRect = RectF(card.left + 58f, card.top + 64f, card.left + 318f, card.top + 454f)
     if (cover != null) {
         drawRoundedBitmap(canvas, cover, coverRect, 18f)
     } else {
         canvas.drawRoundRect(coverRect, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                coverRect.left,
-                coverRect.top,
-                coverRect.right,
-                coverRect.bottom,
-                0xFF2A173D.toInt(),
-                0xFF0B0710.toInt(),
-                Shader.TileMode.CLAMP
+                coverRect.left, coverRect.top, coverRect.right, coverRect.bottom,
+                0xFF2A173D.toInt(), 0xFF0B0710.toInt(), Shader.TileMode.CLAMP
             )
         })
-        drawCenteredText(
-            canvas = canvas,
-            text = "G",
-            color = ACCENT,
-            size = 118f,
-            baselineY = coverRect.centerY() + 40f,
-            style = Typeface.BOLD,
-            centerX = coverRect.centerX()
-        )
+        drawCenteredText(canvas, "G", ACCENT, 118f, coverRect.centerY() + 40f, Typeface.BOLD, coverRect.centerX())
     }
     canvas.drawRoundRect(coverRect, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f
-        color = ACCENT
+        strokeWidth = 2f
+        color = 0x59CDB7FF
     })
 
     val metaLeft = coverRect.right + 46f
@@ -597,76 +628,77 @@ private fun drawQuotePanel(
         canvas,
         "CHAPTER ${progress.chapterNumber} OF ${progress.chapterCount}",
         0xFFF7EBDD.toInt(),
-        30f,
-        card.top + 222f,
+        28f,
+        card.top + 218f,
         Typeface.BOLD,
         metaCenter
     )
     val chapterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xDDF8F0FF.toInt()
-        textSize = 32f
+        textSize = 30f
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
     canvas.drawText(
         ellipsizeForPaint(progress.chapterTitle, chapterPaint, metaRight - metaLeft),
         metaCenter,
-        card.top + 278f,
+        card.top + 268f,
         chapterPaint
     )
     drawConceptProgressBar(
         canvas,
-        RectF(metaLeft, card.top + 322f, metaRight, card.top + 382f),
+        RectF(metaLeft, card.top + 312f, metaRight, card.top + 372f),
         progress.fraction,
         showBookmark = !book.finished
     )
 
-    val headerDividerY = card.top + 502f
-    canvas.drawLine(card.left + 42f, headerDividerY, card.right - 42f, headerDividerY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ACCENT
-        strokeWidth = 3f
-    })
+    canvas.drawLine(
+        card.left + 42f, headerDividerY, card.right - 42f, headerDividerY,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33CDB7FF; strokeWidth = 2f }
+    )
 
-    // Quote text area: centered vertically in the available space between the header
-    // divider and the attribution section.
-    val quoteAreaTop = headerDividerY + 66f
-    val attributionTop = card.bottom - 190f
-    val quoteArea = RectF(card.left + 82f, quoteAreaTop, card.right - 82f, attributionTop)
+    // ---- the quote itself, centred in whatever room the card ended up with ----
+    val quoteAreaTop = headerDividerY + quoteTopGap
+    val attributionTop = card.bottom - attributionHeight
+    val centerY = (quoteAreaTop + attributionTop) / 2f
+    quotePaint.textSize = size
+    var y = centerY - blockHeight / 2f + lineHeight * 0.76f
 
-    // Use the already-determined best font size and lines.
-    quotePaint.textSize = bestSize
-    val centerY = quoteArea.centerY()
-    var y = centerY - blockHeight / 2f + lineHeight * 0.78f
-
-    // Decorative opening quote mark.
-    canvas.drawText("\u201c", quoteArea.left - 30f, y - lineHeight * 0.70f, Paint(quotePaint).apply {
-        color = ACCENT
-        textSize = bestSize * 1.55f
-    })
-    bestLines.forEach { line ->
-        canvas.drawText(line, quoteArea.left, y, quotePaint)
+    // Decorative opening mark, tucked into the card margin so it never touches the text.
+    canvas.drawText(
+        "\u201C",
+        quoteLeft - 40f,
+        y - lineHeight * 0.42f,
+        Paint(quotePaint).apply {
+            color = ACCENT
+            textSize = size * 1.25f
+        }
+    )
+    lines.forEach { line ->
+        canvas.drawText(line, quoteLeft, y, quotePaint)
         y += lineHeight
     }
 
-    val dividerY = card.bottom - 190f
-    canvas.drawLine(card.left + 42f, dividerY, card.right - 42f, dividerY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ACCENT
-        strokeWidth = 3f
-    })
+    // ---- attribution ----
+    val dividerY = attributionTop
+    canvas.drawLine(
+        card.left + 42f, dividerY, card.right - 42f, dividerY,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33CDB7FF; strokeWidth = 2f }
+    )
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xE6FFFFFF.toInt()
-        textSize = 37f
+        textSize = 34f
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
-    val authorPaint = Paint(titlePaint).apply { color = 0xCCF7EBDD.toInt(); textSize = 31f }
+    val authorPaint = Paint(titlePaint).apply { color = 0xCCCDB7FF.toInt(); textSize = 28f }
     canvas.drawText(
         ellipsizeForPaint(book.title.ifBlank { "Untitled" }, titlePaint, card.width() - 120f),
-        card.centerX(), dividerY + 68f, titlePaint
+        card.centerX(), dividerY + 62f, titlePaint
     )
     canvas.drawText(
         ellipsizeForPaint(book.author.ifBlank { "Unknown author" }, authorPaint, card.width() - 160f),
-        card.centerX(), dividerY + 116f, authorPaint
+        card.centerX(), dividerY + 106f, authorPaint
     )
 }
 

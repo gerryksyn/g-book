@@ -181,10 +181,20 @@ class MainActivity : ComponentActivity() {
         requestedReaderBookId.value = null
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        // Match the system bars to the new backdrop instead of hard black, so the gradient runs
-        // edge to edge without a visible seam. The reading page still paints pure #000000 itself.
-        window.statusBarColor = AndroidColor.parseColor("#0D0B14")
-        window.navigationBarColor = AndroidColor.parseColor("#09080E")
+        // v0.7.5: both system bars are fully transparent so whatever is directly beneath them —
+        // the app's gradient backdrop, or the reader's top bar — shows through unchanged. Painting
+        // a solid colour here was what made the status bar look like a mismatched strip above the
+        // header: the backdrop has a violet bloom at the top, so no single flat colour can match it.
+        window.statusBarColor = AndroidColor.TRANSPARENT
+        window.navigationBarColor = AndroidColor.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Stop Android from painting its own contrast scrim over the transparent nav bar.
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent {
             GBookTheme {
                 val density = LocalDensity.current
@@ -276,18 +286,31 @@ private fun AppHost(
                 pendingImportUri = null
                 importBusy = true
                 Thread {
-                    val imported = store.importBookFrom(uri, category) { updated ->
-                        // Cover download callback — post to main thread.
-                        activity.runOnUiThread {
-                            books = books.map { if (it.id == updated.id) updated else it }
-                            store.saveBooks(books)
+                    // A malformed EPUB/PDF used to throw inside this thread, which left importBusy
+                    // stuck on forever and made the Import button silently dead until restart.
+                    // Everything is funnelled through runCatching so the flag always clears.
+                    val outcome = runCatching {
+                        store.importBookFrom(uri, category) { updated ->
+                            // Cover download callback — post to main thread.
+                            activity.runOnUiThread {
+                                books = books.map { if (it.id == updated.id) updated else it }
+                                store.saveBooks(books)
+                            }
                         }
                     }
                     // Post the result back to the main thread for safe Compose state updates.
                     activity.runOnUiThread {
+                        val imported = outcome.getOrNull()
                         if (imported != null) {
                             books = (books + imported).distinctBy { it.id }
                             store.saveBooks(books)
+                            Toast.makeText(activity, "Added \"${imported.title}\"", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                activity,
+                                "That file could not be imported. G-Book reads EPUB, PDF, TXT and HTML.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                         importBusy = false
                     }
@@ -431,7 +454,18 @@ private fun AppHost(
                                         onImport = {
                                             if (!importBusy) {
                                                 importBusy = true
-                                                importLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "text/plain", "text/html"))
+                                                importLauncher.launch(
+                                                    arrayOf(
+                                                        "application/epub+zip",
+                                                        "application/pdf",
+                                                        "text/plain",
+                                                        "text/html",
+                                                        // Some providers report EPUB/PDF as
+                                                        // octet-stream; the extension check in
+                                                        // GBookStore is the real filter.
+                                                        "*/*"
+                                                    )
+                                                )
                                             }
                                         },
                                         onOpen = { book ->
@@ -471,7 +505,19 @@ private fun AppHost(
                                 books = books,
                                 store = store,
                                 onBackup = { backupLauncher.launch("gbook-progress-${LocalDate.now()}.csv") },
-                                onRestore = { restoreLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain")) }
+                                onRestore = {
+                                    restoreLauncher.launch(
+                                        arrayOf(
+                                            "text/csv",
+                                            "text/comma-separated-values",
+                                            "text/plain",
+                                            "application/csv",
+                                            // Excel and some file managers tag .csv this way.
+                                            "application/vnd.ms-excel",
+                                            "*/*"
+                                        )
+                                    )
+                                }
                             )
                             Tab.Reader -> Unit
                         }

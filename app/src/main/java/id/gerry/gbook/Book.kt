@@ -14,7 +14,7 @@ package id.gerry.gbook
  */
 enum class BookCategory(val label: String, val shortLabel: String) {
     CurrentlyReading("Currently Reading", "Reading"),
-    WantToRead("Want to Read", "Want to Read"),
+    WantToRead("Want to Read", "To Read"),
     Finished("Finished", "Finished");
 
     companion object {

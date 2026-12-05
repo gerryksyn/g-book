@@ -67,6 +67,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,11 +77,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,9 +132,21 @@ internal fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val hapticView = LocalView.current
 
-    // Haptic pulse when a page settles after swipe or tap.
-    LaunchedEffect(pagerState.currentPage) {
-        hapticView.performHaptic(HapticStyle.Toggle)
+    // Exactly one pulse per page change, and none when the screen first appears.
+    //
+    // v0.7.5 fix: this used to key on `currentPage`, which (a) fired once on first composition —
+    // so returning to Library from Stats buzzed a second time on top of the tab's own pulse —
+    // and (b) fired again on top of the Tab's click pulse. Watching `settledPage` and comparing
+    // against the previous value gives one pulse for a swipe and one for a tap, never two, and
+    // keeps the pulse on the click for consistency across all three tabs.
+    var lastSettledPage by remember { mutableStateOf(pagerState.settledPage) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            if (page != lastSettledPage) {
+                lastSettledPage = page
+                hapticView.performHaptic(HapticStyle.Toggle)
+            }
+        }
     }
 
     // Book details bottom sheet.
@@ -168,30 +184,36 @@ internal fun LibraryScreen(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            // Tab row synced with the pager.
-            TabRow(
-                selectedTabIndex = pagerState.currentPage,
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.primary
-            ) {
-                categories.forEachIndexed { index, category ->
-                    val count = books.count { it.category == category }
-                    Tab(
-                        selected = pagerState.currentPage == index,
-                        onClick = rememberHapticAction(HapticStyle.Toggle) {
-                            scope.launch { pagerState.animateScrollToPage(index) }
-                        },
-                        text = {
-                            // Single-line label with count: "Reading · 3"
-                            // Uses shortLabel to keep text compact enough for all 3 tabs
-                            // on one line. The full label ("Currently Reading") is still used
-                            // in the book details sheet and import dialog.
-                            TabLabel(
-                                text = "${category.shortLabel} · $count",
-                                selected = pagerState.currentPage == index
-                            )
-                        }
-                    )
+            // Tab row synced with the pager. Labels are measured once against the real tab
+            // width so a larger font can never be clipped mid-word ("readin...") — they simply
+            // pick the biggest size that fits all three, down to a readable floor.
+            val tabLabels = remember(books, categories) {
+                categories.map { category -> "${category.shortLabel} · ${books.count { it.category == category }}" }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val tabFontSize = rememberTabLabelSize(tabLabels, maxWidth, categories.size)
+                TabRow(
+                    selectedTabIndex = pagerState.currentPage,
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.primary
+                ) {
+                    categories.forEachIndexed { index, _ ->
+                        Tab(
+                            selected = pagerState.currentPage == index,
+                            // No haptic here: the settled-page effect above owns the pulse, so a
+                            // tap produces exactly one buzz instead of two.
+                            onClick = {
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            },
+                            text = {
+                                TabLabel(
+                                    text = tabLabels[index],
+                                    selected = pagerState.currentPage == index,
+                                    fontSize = tabFontSize
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -402,7 +424,7 @@ private fun BookDetailsSheet(
                     .navigationBarsPadding()
             ) {
                 val compact = maxWidth < 360.dp
-                val titleSize = if (compact) 20.sp else 24.sp
+                val titleSize = if (compact) 22.sp else 26.sp
                 val coverWidth = if (compact) 72.dp else 88.dp
 
                 Column(
@@ -435,7 +457,7 @@ private fun BookDetailsSheet(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 maxFontSize = titleSize,
-                                minFontSize = 16.sp,
+                                minFontSize = 17.sp,
                                 maxLines = 3
                             )
                             AutoSizeText(
@@ -443,8 +465,8 @@ private fun BookDetailsSheet(
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
-                                maxFontSize = if (compact) 14.sp else 16.sp,
-                                minFontSize = 11.sp,
+                                maxFontSize = if (compact) 15.sp else 17.sp,
+                                minFontSize = 12.sp,
                                 maxLines = 2
                             )
                         }
@@ -488,8 +510,8 @@ private fun DetailRow(label: String, value: String) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium
                 ),
-                maxFontSize = 14.sp,
-                minFontSize = 10.sp,
+                maxFontSize = 15.sp,
+                minFontSize = 11.sp,
                 maxLines = 1,
                 modifier = Modifier.width(if (compact) 72.dp else 84.dp)
             )
@@ -498,8 +520,8 @@ private fun DetailRow(label: String, value: String) {
                 style = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface
                 ),
-                maxFontSize = 15.sp,
-                minFontSize = 10.sp,
+                maxFontSize = 16.sp,
+                minFontSize = 11.sp,
                 maxLines = 2,
                 modifier = Modifier.weight(1f)
             )
@@ -636,17 +658,65 @@ internal fun Cover(book: Book, modifier: Modifier) {
 @Composable
 private fun TabLabel(
     text: String,
-    selected: Boolean
+    selected: Boolean,
+    fontSize: TextUnit
 ) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
+        fontSize = fontSize,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1,
         softWrap = false,
         textAlign = TextAlign.Center,
-        overflow = TextOverflow.Visible
+        overflow = TextOverflow.Clip
     )
+}
+
+/**
+ * Picks the largest font size at which every category label still fits its tab.
+ *
+ * `Tab` reserves ~16dp of horizontal padding on each side, so the usable text width is the tab
+ * width minus that. Measuring with [rememberTextMeasurer] up front (instead of letting the text
+ * overflow and be clipped) is what stops the labels from showing "readin..." or breaking a word
+ * across two lines.
+ */
+@Composable
+private fun rememberTabLabelSize(
+    labels: List<String>,
+    availableWidth: Dp,
+    tabCount: Int
+): TextUnit {
+    val measurer = rememberTextMeasurer()
+    val baseStyle = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    return remember(labels, availableWidth, tabCount, baseStyle, density) {
+        // `Tab` reserves ~16dp of padding on each side, plus a little slack for the indicator.
+        val perTab = (availableWidth / tabCount.coerceAtLeast(1)) - 34.dp
+        val perTabPx = with(density) { perTab.toPx() }
+        if (perTabPx <= 0f) {
+            11.sp
+        } else {
+            var chosen = 11f
+            var candidate = 15f
+            while (candidate >= 11f) {
+                val widest = labels.maxOfOrNull { label ->
+                    measurer.measure(
+                        text = AnnotatedString(label),
+                        style = baseStyle.copy(fontSize = candidate.sp, fontWeight = FontWeight.Bold),
+                        softWrap = false,
+                        maxLines = 1
+                    ).size.width
+                } ?: 0
+                if (widest <= perTabPx) {
+                    chosen = candidate
+                    break
+                }
+                candidate -= 0.5f
+            }
+            chosen.sp
+        }
+    }
 }
 
 // ---- Empty states -----------------------------------------------------------

@@ -300,11 +300,19 @@ class GBookStore(private val context: Context) {
             return null
         }
 
-        val parsed: ParsedBook = when (ext) {
-            "epub" -> parseEpub(source, id)
-            "pdf" -> parsePdf(source, id)
-            "html", "htm", "xhtml" -> ParsedText(stripHtml(source.readText()))
-            else -> ParsedText(source.readText())
+        // Parsing is defensive on purpose: a corrupt EPUB (bad zip, missing OPF) or an encrypted
+        // PDF throws deep inside the parsers. Returning null here lets the caller show a clear
+        // message and reset its busy flag instead of dying on a background thread.
+        val parsed: ParsedBook = runCatching {
+            when (ext) {
+                "epub" -> parseEpub(source, id)
+                "pdf" -> parsePdf(source, id)
+                "html", "htm", "xhtml" -> ParsedText(stripHtml(source.readText()))
+                else -> ParsedText(source.readText())
+            }
+        }.getOrElse {
+            runCatching { source.delete() }
+            return null
         }
 
         val text = normalizeText(parsed.rawText).ifBlank { "G-Book could not extract readable text from this file." }

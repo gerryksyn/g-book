@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -228,25 +229,30 @@ private fun CurrentBookBlock(book: Book) {
         trackColor = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth()
     )
+    // Both halves are weighted rather than left to SpaceBetween: at the larger v0.7.5 label size
+    // "Chapter 12 of 30" and a long duration would otherwise collide in the middle of the row.
     Row(
         Modifier.fillMaxWidth().padding(top = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Text("Progress", style = MaterialTheme.typography.labelSmall,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             Text("${progress.percent}%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
                 "Chapter ${progress.chapterNumber} of ${progress.chapterCount}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Column(horizontalAlignment = Alignment.End) {
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
             Text("Time read", style = MaterialTheme.typography.labelSmall,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             Text(formatDuration(book.listeningMs), style = MaterialTheme.typography.titleSmall,
-                 fontWeight = FontWeight.Bold)
+                 fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
     if (book.finished) {

@@ -118,6 +118,76 @@ class ProgressBackupTest {
         assertEquals(BookCategory.WantToRead, restored.category)
     }
 
+    // ---- v0.7.5 reliability checks -------------------------------------------------
+
+    @Test
+    fun roundTripSurvivesCommasQuotesAndNewlinesInMetadata() {
+        // A title containing a comma, a quote and a line break used to be the classic way to
+        // shift every following CSV column by one. The export must quote those cells and the
+        // parser must put the row back together with the progress columns intact.
+        val tricky = book(currentParagraph = 42).copy(
+            title = "Dune, Book One",
+            author = "Frank \"Herbert\"\nJr."
+        )
+
+        val restored = restoreProgressCsv(
+            exportProgressCsv(listOf(tricky)),
+            listOf(book(currentParagraph = 0))
+        ).books.single()
+
+        assertEquals(1, restoreProgressCsv(exportProgressCsv(listOf(tricky)), listOf(book())).restoredCount)
+        assertEquals(42, restored.currentParagraph)
+        assertEquals("1", restored.currentChapterId)
+    }
+
+    @Test
+    fun restoreAcceptsBomAndCrlfLineEndings() {
+        val csv = "\uFEFFbook_id,title,author,current_paragraph,paragraph_count," +
+            "active_chapter,active_chapter_title,finished,listening_ms,last_read_at\r\n" +
+            // Legacy chapter numbers are 1-based over the flat TOC: 3 == "Later" ("0/1").
+            "book,Book,Author,25,80,3,Later,false,400,500\r\n"
+
+        val restored = restoreProgressCsv(csv, listOf(book())).books.single()
+
+        assertEquals(25, restored.currentParagraph)
+        assertEquals("0/1", restored.currentChapterId)
+        assertEquals(400L, restored.listeningMs)
+    }
+
+    @Test
+    fun restoreReportsBooksThatAreNotInstalledInsteadOfCreatingThem() {
+        val csv = """
+            book_id,title,author,current_paragraph,paragraph_count,finished,listening_ms,last_read_at
+            missing,Book,Author,10,80,false,0,0
+        """.trimIndent()
+
+        val result = restoreProgressCsv(csv, listOf(book()))
+
+        assertEquals(0, result.restoredCount)
+        assertEquals(1, result.missingCount)
+        assertEquals(1, result.books.size)
+    }
+
+    @Test
+    fun restoreIgnoresTrailingBlankLines() {
+        val csv = """
+            book_id,title,author,current_paragraph,paragraph_count,finished,listening_ms,last_read_at
+            book,Book,Author,10,80,false,0,0
+
+
+        """.trimIndent()
+
+        val result = restoreProgressCsv(csv, listOf(book()))
+
+        assertEquals(1, result.restoredCount)
+        assertEquals(0, result.missingCount)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun restoreRejectsAFileThatIsNotAGBookBackup() {
+        restoreProgressCsv("name,value\na,b", listOf(book()))
+    }
+
     private fun book(
         id: String = "book",
         currentParagraph: Int = 0,
