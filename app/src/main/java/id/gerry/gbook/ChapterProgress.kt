@@ -57,13 +57,34 @@ internal data class ReadingProgress(
     val chapterTitle: String
 )
 
+/**
+ * Paragraph count to trust when doing progress maths.
+ *
+ * `Book.paragraphCount` was added after the first releases, so books imported by those builds
+ * carry the default of 1. Feeding 1 into the chapter map collapses the whole book to a single
+ * chapter, which is what made Stats and the share cards report "Chapter 1 of 1" for books the
+ * reader was clearly partway through. When the recorded count is unusable we fall back to the
+ * extent of the chapter map, which the EPUB parser always populated.
+ *
+ * This is a read-time repair only: nothing is persisted, and a book that genuinely has one
+ * paragraph still resolves to 1 because its chapter map is empty or degenerate.
+ */
+internal fun effectiveParagraphCount(book: Book, declared: Int = book.paragraphCount): Int {
+    val safe = declared.coerceAtLeast(1)
+    if (safe > 1) return safe
+    val fromChapters = book.chapters
+        .maxOfOrNull { it.endParagraph.coerceAtLeast(it.startParagraph) + 1 }
+        ?: 0
+    return maxOf(fromChapters, book.currentParagraph + 1, 1)
+}
+
 internal fun readingProgress(
     book: Book,
     currentParagraph: Int = book.currentParagraph,
     paragraphCount: Int = book.paragraphCount,
     finished: Boolean = book.finished
 ): ReadingProgress {
-    val safeCount = paragraphCount.coerceAtLeast(1)
+    val safeCount = effectiveParagraphCount(book, paragraphCount)
     val paragraph = currentParagraph.coerceIn(0, safeCount - 1)
     val chapters = chapterProgress(book, safeCount)
     val preferredChapter = book.currentChapterId
@@ -92,7 +113,7 @@ internal fun readingProgress(
 }
 
 internal fun chapterProgress(book: Book, paragraphCount: Int = book.paragraphCount): ChapterProgress {
-    val safeParagraphCount = paragraphCount.coerceAtLeast(1)
+    val safeParagraphCount = effectiveParagraphCount(book, paragraphCount)
     val realChapters = book.chapters
         .asSequence()
         .filter { it.startParagraph in 0 until safeParagraphCount }

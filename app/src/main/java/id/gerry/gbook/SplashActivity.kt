@@ -30,8 +30,11 @@ class SplashActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-        window.statusBarColor = AndroidColor.BLACK
-        window.navigationBarColor = AndroidColor.BLACK
+        // Matches Theme.GBook.Splash and the Library backdrop top, so the window colour, the bars
+        // and the first Compose frame are all the same surface. Pure black here used to make the
+        // app visibly "change colour" the moment the library appeared.
+        window.statusBarColor = AndroidColor.parseColor("#0D0B14")
+        window.navigationBarColor = AndroidColor.parseColor("#0D0B14")
 
         setContentView(R.layout.splash)
 

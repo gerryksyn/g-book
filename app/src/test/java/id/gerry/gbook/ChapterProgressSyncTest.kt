@@ -1,0 +1,160 @@
+package id.gerry.gbook
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Guards the one thing four separate surfaces depend on: the reader's top bar, the Stats page, the
+ * Share-to-Social progress card, the Share-Quote card and the Backup/Restore CSV must all report
+ * the same chapter number, chapter total and percentage for the same reading position.
+ *
+ * They all funnel through [readingProgress], so these tests pin the invariants that make that
+ * funnel trustworthy rather than re-testing each screen.
+ */
+class ChapterProgressSyncTest {
+
+    // Front matter is present on purpose: chapterProgress() drops it, so any surface that built
+    // its own chapter list from book.chapters would disagree by exactly two chapters here.
+    private val chapters = listOf(
+        Chapter("Cover", 0, 0, depth = 0, navigationId = "cover"),
+        Chapter("Title Page", 1, 1, depth = 0, navigationId = "title"),
+        Chapter("One", 2, 21, depth = 0, navigationId = "ch1"),
+        Chapter("Two", 22, 41, depth = 0, navigationId = "ch2"),
+        Chapter("Three", 42, 61, depth = 0, navigationId = "ch3"),
+        Chapter("Four", 62, 79, depth = 0, navigationId = "ch4")
+    )
+
+    private fun book(
+        currentParagraph: Int = 0,
+        paragraphCount: Int = 80,
+        currentChapterId: String? = null,
+        finished: Boolean = false
+    ) = Book(
+        id = "book",
+        title = "Book",
+        author = "Author",
+        format = "EPUB",
+        textPath = "unused",
+        coverPath = null,
+        currentParagraph = currentParagraph,
+        paragraphCount = paragraphCount,
+        chapters = chapters,
+        currentChapterId = currentChapterId,
+        finished = finished
+    )
+
+    @Test
+    fun frontMatterIsNotCountedAsAChapter() {
+        val map = chapterProgress(book(), 80)
+        assertEquals(listOf("One", "Two", "Three", "Four"), map.labels)
+        assertEquals(4, map.count)
+    }
+
+    /**
+     * The core sync guarantee. The reader reports live scroll state (paragraph + live paragraph
+     * count) while Stats, the progress card and the backup export read the persisted snapshot.
+     * Both spellings must produce identical numbers, or the reader and the stats page drift apart.
+     */
+    @Test
+    fun livePositionAndPersistedSnapshotAgreeForEveryParagraph() {
+        val live = book(paragraphCount = 80)
+        for (paragraph in 0 until 80) {
+            val fromLiveValues = readingProgress(
+                book = live,
+                currentParagraph = paragraph,
+                paragraphCount = 80
+            )
+            val fromSnapshot = readingProgress(
+                live.copy(currentParagraph = paragraph, paragraphCount = 80)
+            )
+            assertEquals(
+                "chapter index diverged at paragraph $paragraph",
+                fromSnapshot.chapterIndex,
+                fromLiveValues.chapterIndex
+            )
+            assertEquals(fromSnapshot.chapterNumber, fromLiveValues.chapterNumber)
+            assertEquals(fromSnapshot.chapterCount, fromLiveValues.chapterCount)
+            assertEquals(fromSnapshot.chapterTitle, fromLiveValues.chapterTitle)
+            assertEquals(fromSnapshot.percent, fromLiveValues.percent)
+        }
+    }
+
+    /**
+     * The reader now writes `currentChapterId` on every progress save, derived from the same
+     * chapter map. When that id points at the chapter the paragraph actually sits in,
+     * readingProgress() must resolve to it rather than silently picking a neighbour.
+     */
+    @Test
+    fun storedChapterIdResolvesToTheChapterContainingTheParagraph() {
+        val map = chapterProgress(book(), 80)
+        for (index in 0 until map.count) {
+            val start = map.start(index)
+            val stored = book(currentParagraph = start, currentChapterId = map.navigationId(index))
+            val progress = readingProgress(stored)
+            assertEquals(
+                "chapter ${map.title(index)} did not resolve from its stored id",
+                index,
+                progress.chapterIndex
+            )
+            assertEquals(map.title(index), progress.chapterTitle)
+        }
+    }
+
+    /**
+     * A stale id — the old bug, where a chapter jump wrote the id but scrolling never updated it —
+     * must not win over the paragraph's real position. Otherwise every surface would report
+     * whatever chapter was last jumped to, forever.
+     */
+    @Test
+    fun staleChapterIdNeverOverridesTheActualPosition() {
+        // Id points at chapter "Four", but the paragraph sits inside chapter "One".
+        val stale = book(currentParagraph = 6, currentChapterId = "ch4")
+        val progress = readingProgress(stale)
+        assertEquals(0, progress.chapterIndex)
+        assertEquals("One", progress.chapterTitle)
+    }
+
+    @Test
+    fun percentageIsMonotonicAcrossTheWholeBook() {
+        var previous = -1
+        for (paragraph in 0 until 80) {
+            val percent = readingProgress(book(), currentParagraph = paragraph, paragraphCount = 80).percent
+            assertTrue("percent went backwards at paragraph $paragraph", percent >= previous)
+            previous = percent
+        }
+        assertEquals(100, readingProgress(book(finished = true)).percent)
+    }
+
+    /**
+     * A book whose paragraph count was never recorded (older imports default it to 1) must not
+     * report a bogus chapter total to Stats and the share cards.
+     */
+    @Test
+    fun missingParagraphCountStillReportsTheRealChapterTotal() {
+        val legacy = book(paragraphCount = 1)
+        val progress = readingProgress(legacy)
+        assertEquals(4, progress.chapterCount)
+        assertEquals("One", progress.chapterTitle)
+    }
+
+    /**
+     * Backup writes the chapter from the same map, so restoring must land on the same chapter the
+     * reader was showing — including when the saved row carries a hierarchy id.
+     */
+    @Test
+    fun backupRoundTripPreservesTheChapterTheReaderWasShowing() {
+        val original = book(currentParagraph = 30, currentChapterId = "ch2")
+        val before = readingProgress(original)
+
+        val csv = exportProgressCsv(listOf(original))
+        val restored = restoreProgressCsv(csv, listOf(book())).books.single()
+        val after = readingProgress(restored)
+
+        assertEquals(before.chapterIndex, after.chapterIndex)
+        assertEquals(before.chapterNumber, after.chapterNumber)
+        assertEquals(before.chapterCount, after.chapterCount)
+        assertEquals(before.chapterTitle, after.chapterTitle)
+        assertEquals(before.percent, after.percent)
+    }
+}

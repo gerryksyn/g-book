@@ -60,6 +60,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -98,6 +99,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,11 +107,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -131,6 +135,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -154,6 +160,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -219,37 +226,25 @@ internal fun ReaderScreen(
         }
     }
 
-    // ---- opening gate ---------------------------------------------------------------
-    // Why the previous builds had "no loading screen" at all: the book's text is a plain file on
-    // internal storage, so splitParagraphs() finishes in single-digit milliseconds — usually
-    // before the first frame is even drawn. The loader composable was therefore composed and torn
-    // down between two frames and never got a chance to paint.
+    // ---- opening screen: parse phase -------------------------------------------------
+    // The book's text is a plain file on internal storage, so splitParagraphs() finishes in
+    // single-digit milliseconds — usually before the first frame is even drawn. The loader used
+    // to be gated on a timer alone, which meant it could be composed and torn down between two
+    // frames and never paint at all.
     //
-    // The fix is a deliberate floor on how long the opening screen is visible. Parsing still runs
-    // concurrently and is never delayed; we only hold the *reveal* until the animation has had
-    // time to read as an opening rather than a flicker. Then the loader fades out over its own
-    // paper background — which is pixel-identical to the reading page behind it — so the hand-off
-    // has no flash, no jump and no blank frame.
+    // It is now mounted for as long as it is needed and no longer: during this parse phase there
+    // is no reader to draw behind it, and once paragraphs exist the loader stays on top of the
+    // reader (see the hand-off further down) until the reading page has genuinely laid out.
     val openedAt = remember(book.id) { SystemClock.elapsedRealtime() }
-    var openingExit by remember(book.id) { mutableStateOf(false) }
-    var openingDone by remember(book.id) { mutableStateOf(false) }
-    LaunchedEffect(book.id, paragraphs) {
-        if (paragraphs == null) return@LaunchedEffect
-        val floor = if (reduceMotion) OpeningMinVisibleStaticMillis else OpeningMinVisibleMillis
-        val elapsed = SystemClock.elapsedRealtime() - openedAt
-        delay((floor - elapsed).coerceAtLeast(0L))
-        openingExit = true
-        delay(if (reduceMotion) 0L else OpeningFadeMillis)
-        openingDone = true
-    }
 
-    if (paragraphs == null || !openingDone) {
+    if (paragraphs == null) {
         LoadingPage(
             book = book,
             paper = paper,
             highContrast = settings.highContrast,
             chromeInsets = chromeInsets,
-            exiting = openingExit
+            fill = 0f,
+            exiting = false
         )
         return
     }
@@ -379,6 +374,33 @@ internal fun ReaderScreen(
         startSentence(target)
     }
 
+    /**
+     * Quote mode takes over the screen, so any speech in progress has to yield. Without this the
+     * TTS highlight keeps advancing and auto-scrolling behind the selection handles while the
+     * reader is trying to place them — the selection literally gets dragged out from under the
+     * finger.
+     */
+    fun stopSpeechForQuote() {
+        if (!playback.speaking) return
+        // Pause (not STOP): the cursor stays exactly where it was, so if the reader changes their
+        // mind after sharing they can press play and continue from the same sentence.
+        val svc = service
+        if (svc != null) {
+            svc.pause()
+            return
+        }
+        runCatching {
+            appContext.startService(
+                ReaderPlaybackService.intent(
+                    appContext,
+                    ReaderPlaybackService.ACTION_PLAY_PAUSE,
+                    book.id,
+                    playback.activeSentence.coerceAtLeast(0)
+                )
+            )
+        }
+    }
+
     // ---- Free-form quote selection (v0.7.5) ------------------------------------------
     val selectionText: String = remember(selection, bookParagraphs) {
         selection?.let { selectedText(it, bookParagraphs) }.orEmpty()
@@ -386,6 +408,9 @@ internal fun ReaderScreen(
 
     /** Long-press handler: select the sentence under the finger, then let handles refine it. */
     fun beginSelection(para: Int, charOffset: Int, paragraphSentences: List<IntRange>) {
+        // A long-press is also an entry into quote mode, so it has to silence TTS for the same
+        // reason the Share button does — otherwise the highlight keeps moving the page.
+        stopSpeechForQuote()
         val range = paragraphSentences.firstOrNull { charOffset in it }
             ?: paragraphSentences.minByOrNull {
                 kotlin.math.abs(it.first - charOffset)
@@ -414,6 +439,11 @@ internal fun ReaderScreen(
         return true
     }
 
+    /**
+     * Leaving quote mode. TTS is deliberately NOT resumed: the reader chose to stop listening in
+     * order to work on a quote, and restarting audio under their hands after they close the
+     * toolbar would be a surprise, not a convenience.
+     */
     fun clearSelection() {
         selection = null
     }
@@ -423,11 +453,14 @@ internal fun ReaderScreen(
         if (quote.isBlank()) return
         val sel = selection ?: return
         val start = sel.start()
-        val end = sel.end()
         shareQuote(
             context = context,
             book = book,
             quote = quote,
+            // Live paragraph + live count, not the persisted snapshot: the quote card must report
+            // the chapter the reader is actually looking at. renderQuoteImage turns these into
+            // the same readingProgress() the Stats page and the progress card use, so all four
+            // surfaces agree on chapter number, chapter total and percentage.
             paragraph = start.para,
             paragraphCount = bookParagraphs.size
         )
@@ -490,12 +523,11 @@ internal fun ReaderScreen(
                     paragraphCount = bookParagraphs.size,
                     finished = false,
                     lastReadAt = System.currentTimeMillis(),
-                    currentChapterId = book.chapters
-                        .filter { it.startParagraph in 0 until bookParagraphs.size }
-                        .sortedBy { it.startParagraph }
-                        .getOrNull(i)
-                        ?.navigationId
-                        ?.takeIf { it.isNotBlank() }
+                    // Read the id from `chapterSpan`, the same map the picker indexes and the same
+                    // one readingProgress() builds. This used to re-filter `book.chapters` inline,
+                    // which produces a different list whenever front matter is dropped — so index
+                    // `i` from the picker pointed at the wrong chapter and a bogus id was stored.
+                    currentChapterId = chapterSpan.navigationId(i).takeIf { it.isNotBlank() }
                 )
             )
         }
@@ -627,6 +659,14 @@ internal fun ReaderScreen(
                     sentence != latestBookSnapshot.currentSentence
                 ) {
                     val latestBook = store.books().firstOrNull { it.id == book.id } ?: latestBookSnapshot
+                    // Keep the stored chapter id in step with the stored paragraph. It used to be
+                    // written only by a chapter jump, so it went stale the moment the reader
+                    // scrolled out of that chapter — and since readingProgress() prefers a
+                    // matching id, Stats, the progress card and the backup export could all
+                    // disagree with the reader about which chapter was current.
+                    val liveChapterId = chapterSpan
+                        .navigationId(chapterSpan.at(paragraph))
+                        .takeIf { it.isNotBlank() }
                     latestProgressChange(
                         latestBook.copy(
                             currentParagraph = paragraph,
@@ -634,7 +674,8 @@ internal fun ReaderScreen(
                             paragraphScrollOffset = offset,
                             paragraphCount = bookParagraphs.size,
                             finished = latestBook.finished || paragraph >= bookParagraphs.lastIndex,
-                            lastReadAt = System.currentTimeMillis()
+                            lastReadAt = System.currentTimeMillis(),
+                            currentChapterId = liveChapterId
                         )
                     )
                 }
@@ -645,17 +686,59 @@ internal fun ReaderScreen(
     // controlled only by its own slider, never by Android's oversized system font setting.
     val readSize = settings.textSizeSp
 
-    // Fade the text in once the parsed paragraphs are ready. The paper behind it is already
-    // painted (and already matches the "opening" screen), so a slow book never produces a blank
-    // frame followed by a sudden block of text.
-    var revealed by remember(book.id) { mutableStateOf(false) }
-    LaunchedEffect(book.id) { revealed = true }
-    val revealAlpha by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0f,
+    // ---- opening hand-off -------------------------------------------------------------
+    // The blank black frame came from ordering: the loader used to fade out on a timer, be
+    // removed, and only then did the reader compose and start its own fade-in — leaving a stretch
+    // of empty paper in between. Now the loader is drawn ON TOP of the reader and only leaves
+    // once the reader is genuinely ready, so the two cross-fade and the paper is never empty.
+    //
+    // "Ready" means both of these, not just the first:
+    //   1. the icon fill has run its course (the animation the reader was promised), and
+    //   2. the reading list has laid out real paragraphs. A timer alone cannot know this — on a
+    //      long book the list can still be empty when the fill finishes, which is exactly how the
+    //      black page appeared.
+    var fillStart by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id) { fillStart = true }
+    val fillLevel by animateFloatAsState(
+        targetValue = if (fillStart) 1f else 0f,
         animationSpec = tween(
-            if (reduceMotion) 0 else GBookMotion.Standard,
+            if (reduceMotion) 0 else OpeningFillMillis,
             easing = FastOutSlowInEasing
-        )
+        ),
+        label = "openingFill"
+    )
+
+    var fillDone by remember(book.id) { mutableStateOf(false) }
+    var listLaidOut by remember(book.id) { mutableStateOf(false) }
+    var loaderMounted by remember(book.id) { mutableStateOf(true) }
+    val contentReady = fillDone && listLaidOut
+
+    LaunchedEffect(book.id) {
+        delay(if (reduceMotion) OpeningFillStaticMillis else OpeningFillMillis.toLong())
+        fillDone = true
+    }
+    LaunchedEffect(book.id, listState) {
+        // First non-zero layout pass means paragraphs are actually on screen. Then one more frame
+        // so the restored scroll position has been applied before we uncover it.
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        withFrameNanos { }
+        listLaidOut = true
+    }
+    LaunchedEffect(book.id, contentReady) {
+        if (!contentReady) return@LaunchedEffect
+        delay(if (reduceMotion) 0L else OpeningFadeMillis.toLong())
+        loaderMounted = false
+    }
+
+    // The page fades in over the same window the loader fades out, so there is no moment when
+    // neither is visible.
+    val revealAlpha by animateFloatAsState(
+        targetValue = if (contentReady) 1f else 0f,
+        animationSpec = tween(
+            if (reduceMotion) 0 else OpeningFadeMillis,
+            easing = FastOutSlowInEasing
+        ),
+        label = "openingReveal"
     )
 
     // ---- reading surface -------------------------------------------------------------
@@ -762,12 +845,12 @@ internal fun ReaderScreen(
         // while the system bars are changing, which is exactly what cut the title and the Share /
         // Settings buttons in half when fullscreen was toggled.
         //
-        // Gated on `revealed` as well as `chrome`: without it the bar is already visible on the
-        // reader's very first composition, so it snaps in at full opacity the instant the opening
-        // screen is removed — a hard cut immediately after a soft fade. Waiting for the reveal
-        // lets the bar fade in alongside the text, so the whole page arrives as one movement.
+        // Gated on `contentReady` as well as `chrome`: without it the bar is already visible on
+        // the reader's very first composition, so it snaps in at full opacity underneath the
+        // opening screen — a hard cut the instant that screen leaves. Waiting for the reveal lets
+        // the bar fade in alongside the text, so the whole page arrives as one movement.
         AnimatedVisibility(
-            visible = chrome && revealed,
+            visible = chrome && contentReady,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -783,16 +866,25 @@ internal fun ReaderScreen(
                 chromeBg = chromeBg,
                 onBack = { exitToLibrary() },
                 onOpenChapters = { showChapters = true },
+                quoteMode = selection != null,
+                onExitQuote = { clearSelection() },
                 onShare = {
                     when {
                         // A selection already exists — share exactly what is highlighted.
                         selection != null -> shareSelectedQuote()
                         // Otherwise pick up where TTS is, so the common case is one tap.
-                        seedSelectionFromTts() -> Toast.makeText(
-                            context,
-                            "Drag the handles to adjust, then tap Share.",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        seedSelectionFromTts() -> {
+                            // Entering quote mode takes the screen over, so speech yields first.
+                            // Otherwise the highlight keeps advancing and auto-scrolling while the
+                            // reader is placing the handles, and the selection is dragged out from
+                            // under their finger.
+                            stopSpeechForQuote()
+                            Toast.makeText(
+                                context,
+                                "Drag the handles to adjust, then tap Share.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         else -> Toast.makeText(
                             context,
                             "Long-press any word to start a selection.",
@@ -804,7 +896,7 @@ internal fun ReaderScreen(
             )
         }
         AnimatedVisibility(
-            visible = chrome && revealed && selection == null,
+            visible = chrome && contentReady && selection == null,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -839,6 +931,21 @@ internal fun ReaderScreen(
                 onShare = { shareSelectedQuote() },
                 onCopy = { copySelectedQuote() },
                 onCancel = { clearSelection() }
+            )
+        }
+
+        // The opening screen, drawn last so it sits above everything until the page is ready.
+        // It is deliberately a sibling of the reading surface rather than an early return: the
+        // reader has to be composing and laying out underneath it, otherwise there is nothing to
+        // reveal and the paper sits empty — which is the blank black page this replaces.
+        if (loaderMounted) {
+            LoadingPage(
+                book = book,
+                paper = paper,
+                highContrast = settings.highContrast,
+                chromeInsets = chromeInsets,
+                fill = if (reduceMotion) 1f else fillLevel,
+                exiting = contentReady
             )
         }
     }
@@ -890,38 +997,44 @@ private fun paragraphLower(
 
 // ---- Opening state -------------------------------------------------------------
 
-/**
- * How long the opening screen is guaranteed to stay on screen before the reading page is
- * revealed. Short enough that reopening a book never feels like waiting, long enough that the
- * wave is unmistakably *moving* rather than a frame that flashed past — the sweeping rim arc
- * covers about 130° in this window.
- */
-private const val OpeningMinVisibleMillis = 950L
+/** How long the icon takes to fill from empty to full. */
+private const val OpeningFillMillis = 900
 
 /**
- * Floor used when the reader has motion turned off. Not zero: with animations disabled the wave
- * is a still image, and a still image that appears and vanishes between two frames is
- * indistinguishable from no loading screen at all. A short, motionless beat is the honest middle
- * ground — it communicates "opening" without animating anything.
+ * How long the fully-filled icon is held when the reader has motion turned off. Not zero: with
+ * animations disabled the fill is a still frame, and a still frame that appears and vanishes
+ * between two frames is indistinguishable from no loading screen at all.
  */
-private const val OpeningMinVisibleStaticMillis = 350L
+private const val OpeningFillStaticMillis = 350L
 
-/** Duration of the cross-fade from the opening screen into the reading page. */
-private const val OpeningFadeMillis = 320L
+/** Duration of the cross-fade between the opening screen and the reading page. */
+private const val OpeningFadeMillis = 320
+
+/**
+ * The violet the opening icon fills with.
+ *
+ * Deliberately deeper than the app's accent (#CDB7FF). The accent is a pale lavender; washing
+ * the tile with it bleached the G out to near-white and the mark stopped reading as a logo. This
+ * deeper tone keeps the G's bright outline legible against a saturated tile, so the result looks
+ * like liquid rising in a container rather than a glowing square.
+ */
+private val OpeningFillViolet = Color(0xFF7B5FD6)
 
 /**
  * The book-opening screen.
  *
- * Structure: the book's cover sits above its title and author, and beneath them a circular wave
- * fills with the app's purple accent — water rising inside a bowl. A wave was chosen over a
- * spinner deliberately: it has a direction and a destination, so it reads as the book *filling*
- * rather than as the app *waiting*.
+ * The visual is the G-Book icon itself, dimmed to a ghost, with the app's purple accent filling it
+ * from the bottom up — a battery-style fill over the brand mark. That was chosen over a spinner or
+ * a wave because the icon is already the thing the reader just tapped in the launcher, so the
+ * opening screen reads as *this app coming up* rather than as an anonymous wait.
  *
- * The page paints exactly the paper colour of the reading page behind it, and it is the only
- * thing on screen until [exiting] flips. When that happens the content fades and lifts slightly
- * while the paper itself stays put, so the reading page arrives on an unchanged background —
- * no white flash, no black gap, no blank frame. See the opening gate in [ReaderScreen] for why
- * the exit is driven from outside.
+ * [fill] is driven from outside (see the hand-off in [ReaderScreen]) rather than animated here.
+ * That matters: the screen has to stay put until the reading page is genuinely ready, and a
+ * self-contained animation would have no way to know when that is.
+ *
+ * [exiting] fades the content out while the paper stays exactly as it is — and the paper is
+ * pixel-identical to the reading page behind it, so the hand-off has no flash, no gap and no
+ * blank frame.
  */
 @Composable
 private fun LoadingPage(
@@ -929,17 +1042,17 @@ private fun LoadingPage(
     paper: Color,
     highContrast: Boolean,
     chromeInsets: ChromeSafeInsets,
+    fill: Float,
     exiting: Boolean
 ) {
     val fg = if (highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
     val sub = if (highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
     val accent = if (highContrast) Color(0xFF17171A) else Color(0xFFCDB7FF)
-    val bowl = if (highContrast) Color(0xFFE7E5EC) else Color(0xFF1A1424)
     val reduceMotion = rememberReduceMotion()
 
-    // Gentle entrance so the screen does not pop in: the cover settles upward as it fades in.
+    // Gentle entrance so the screen does not pop in: the content settles upward as it fades in.
     // Kept short (220ms) on purpose — the destination transition in AppHost already fades and
-    // scales the whole reader in over 300ms, and two stacked fades would leave the wave dim for
+    // scales the whole reader in over 300ms, and two stacked fades would leave the icon dim for
     // most of the time it is on screen.
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
@@ -956,12 +1069,12 @@ private fun LoadingPage(
     // Exit: content fades out and drifts up a touch, as though the page is settling into place.
     val exitAlpha by animateFloatAsState(
         targetValue = if (exiting) 0f else 1f,
-        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis.toInt(), easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis, easing = FastOutSlowInEasing),
         label = "openingExitAlpha"
     )
     val exitRise by animateFloatAsState(
         targetValue = if (exiting) -10f else 0f,
-        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis.toInt(), easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis, easing = FastOutSlowInEasing),
         label = "openingExitRise"
     )
 
@@ -986,64 +1099,12 @@ private fun LoadingPage(
                 translationY = enterRise + exitRise
             }
         ) {
-            // Decode cover on a background thread to avoid jank on the main thread.
-            // If the cover file is missing or undecodable, show a styled placeholder.
-            val coverBmp by produceState<android.graphics.Bitmap?>(initialValue = null, book.coverPath) {
-                value = book.coverPath?.let {
-                    withContext(Dispatchers.IO) {
-                        runCatching { BitmapFactory.decodeFile(it) }.getOrNull()
-                    }
-                }
-            }
-            // A soft accent halo behind the cover: it reads as the book "glowing into view"
-            // rather than as a flat black screen with a spinner on it.
-            Box(
-                Modifier
-                    .width(200.dp)
-                    .aspectRatio(0.7f),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.06f
-                            scaleY = 1.06f
-                            shadowElevation = 26.dp.toPx()
-                            shape = RoundedCornerShape(18.dp)
-                            clip = false
-                            ambientShadowColor = accent
-                            spotShadowColor = accent
-                        }
-                        .background(accent.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
-                )
-                if (coverBmp != null) {
-                    Image(
-                        bitmap = coverBmp!!.asImageBitmap(),
-                        contentDescription = book.title,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(18.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (highContrast) Color(0xFFEDEDF0) else Color(0xFF241A2E)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoStories,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(56.dp)
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(28.dp))
+            OpeningIconFill(
+                accent = accent,
+                progress = fill,
+                side = 108.dp
+            )
+            Spacer(Modifier.height(26.dp))
             Text(
                 text = book.title,
                 color = fg,
@@ -1063,13 +1124,7 @@ private fun LoadingPage(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(26.dp))
-            CircularWaveLoader(
-                accent = accent,
-                bowlColor = bowl,
-                diameter = 104.dp
-            )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(22.dp))
             Text(
                 text = "Opening your book…",
                 color = sub,
@@ -1081,143 +1136,94 @@ private fun LoadingPage(
 }
 
 /**
- * The book-opening loader: a circular bowl filling with two overlapping purple waves, ringed by a
- * slowly sweeping accent arc.
+ * The G-Book mark filling with the accent colour from the bottom up.
  *
- * A circle rather than a bar, because the circle is the shape the rest of the app already uses for
- * "something is happening" (progress rings, the finished-book check), and because a bowl of water
- * has a natural reading: the book is filling up, and when it is full it opens. The sweeping arc
- * supplies the sense of *time passing* that a symmetric wave alone cannot give — it always has a
- * leading edge to follow.
+ * Three passes, in order, on one [Canvas]:
+ *  1. the icon at low alpha — the "dimmed" state the reader sees first,
+ *  2. the same icon at full strength inside a clip that rises with [progress], so the logo
+ *     resolves out of the dark instead of simply appearing,
+ *  3. a translucent accent wash over that clipped region, which is what makes the filled part
+ *     read as *purple liquid* rather than just a brighter logo, plus a bright waterline so the
+ *     leading edge has a definite position.
  *
- * Everything is one [Canvas] with three animated floats: no layout work per frame, no allocation
- * beyond the two wave paths, and it stops existing the instant the reading page takes over.
- * Motion-sensitive readers get a static bowl at a fixed level — still legible, never a frozen
- * "stuck" indicator, because the level itself is a meaningful picture rather than a stopped clock.
+ * The wash uses SrcAtop so it tints only the pixels the icon actually covers — the transparent
+ * corners of the rounded tile stay transparent instead of painting a purple square.
  */
 @Composable
-private fun CircularWaveLoader(
+private fun OpeningIconFill(
     accent: Color,
-    bowlColor: Color,
+    progress: Float,
     modifier: Modifier = Modifier,
-    diameter: Dp = 92.dp
+    side: Dp = 108.dp
 ) {
-    val reduceMotion = rememberReduceMotion()
-    val transition = rememberInfiniteTransition(label = "openingLoader")
-
-    // Horizontal travel of the waves. One full 2π over 2s keeps the crests moving at a calm,
-    // water-like pace; anything faster reads as agitation.
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "wavePhase"
-    )
-    // The water level breathes between two thirds full and near-full. Never empty (that would
-    // read as "nothing has started") and never brimming (that would read as "done, but stuck").
-    val level by transition.animateFloat(
-        initialValue = 0.34f,
-        targetValue = 0.60f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "waveLevel"
-    )
-    // The rim arc sweeps a full turn. A visible arc of ~85° means there is always a clear leading
-    // edge to follow, which is what turns a symmetric wave into a sense of progress.
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "waveSpin"
-    )
-
-    Canvas(modifier.size(diameter)) {
-        val d = size.minDimension
-        val center = Offset(d / 2f, d / 2f)
-        val strokeWidth = d * 0.040f
-        val radius = d / 2f - strokeWidth / 2f
-        val inner = radius * 2f
-        val top = center.y - radius
-
-        // The bowl. Slightly darker than the paper so the circle reads as a vessel, not a hole.
-        drawCircle(color = bowlColor, radius = radius, center = center)
-
-        // Water, clipped to the bowl so the crests disappear into the rim instead of poking out.
-        val clip = Path().apply {
-            addOval(
-                androidx.compose.ui.geometry.Rect(
-                    offset = Offset(center.x - radius, top),
-                    size = Size(inner, inner)
-                )
-            )
+    val resources = LocalContext.current.resources
+    // Decoded once per process; the logo is small and never changes at runtime.
+    val icon by produceState<android.graphics.Bitmap?>(initialValue = null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                BitmapFactory.decodeResource(resources, id.gerry.gbook.R.drawable.ic_logo)
+            }.getOrNull()
         }
-        clipPath(clip) {
-            val layers = listOf(
-                WaveLayer(alpha = 0.92f, amplitude = 0.070f, cycles = 1.15f, phaseShift = 0f),
-                WaveLayer(alpha = 0.40f, amplitude = 0.052f, cycles = 1.55f, phaseShift = 2.1f)
-            )
-            layers.forEach { layer ->
-                val baseY = top + inner * (1f - level)
-                val path = Path()
-                path.moveTo(center.x - radius, center.y + radius)
-                var x = 0f
-                val step = inner / 64f
-                while (x <= inner + step) {
-                    val angle = (x / inner) * (2 * PI).toFloat() * layer.cycles +
-                        (if (reduceMotion) 0f else phase) + layer.phaseShift
-                    val y = baseY + kotlin.math.sin(angle) * (inner * layer.amplitude)
-                    path.lineTo(
-                        (center.x - radius + x).coerceAtMost(center.x + radius),
-                        y.coerceIn(top, center.y + radius)
-                    )
-                    x += step
-                }
-                path.lineTo(center.x + radius, center.y + radius)
-                path.close()
-                drawPath(path = path, color = accent.copy(alpha = layer.alpha))
+    }
+
+    val bitmap = icon ?: return
+    val image = remember(bitmap) { bitmap.asImageBitmap() }
+    val level = progress.coerceIn(0f, 1f)
+
+    Canvas(modifier.size(side)) {
+        val w = size.width
+        val h = size.height
+        val srcSize = IntSize(bitmap.width, bitmap.height)
+        val dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
+
+        fun drawIcon(alpha: Float) = drawImage(
+            image = image,
+            srcOffset = IntOffset.Zero,
+            srcSize = srcSize,
+            dstOffset = IntOffset.Zero,
+            dstSize = dstSize,
+            alpha = alpha
+        )
+
+        // 1. Dimmed ghost.
+        drawIcon(0.18f)
+
+        // 2. The fill itself.
+        val waterline = h * (1f - level)
+        if (level > 0f) {
+            clipRect(top = waterline) {
+                drawIcon(1f)
+                // 3. Violet wash, confined to the icon's own pixels.
+                //
+                // The wash colour is a *deep* violet rather than the app's accent. The accent
+                // (#CDB7FF) is a pale lavender; washing the tile with it at full strength bleached
+                // the G out to near-white and the mark stopped reading as a logo. The deeper
+                // #7B5FD6 keeps the G's bright outline legible against a saturated tile, which is
+                // what makes the result look like liquid rising in a container instead of a
+                // glowing square. Alpha 0.45 was chosen by comparing renders side by side.
+                drawRect(color = OpeningFillViolet, alpha = 0.45f, blendMode = BlendMode.SrcAtop)
             }
         }
 
-        // Rim: a faint full circle so the bowl has an edge even at rest. Kept dimmer than the
-        // leading arc on purpose — two equally bright rings would compete and the sweep would
-        // read as decoration rather than motion.
-        drawCircle(
-            color = accent.copy(alpha = 0.20f),
-            radius = radius,
-            center = center,
-            style = Stroke(width = strokeWidth)
-        )
-
-        // Leading arc. Static readers skip it rather than showing a parked marker.
-        if (!reduceMotion) {
-            drawArc(
-                color = accent,
-                startAngle = spin - 90f,
-                sweepAngle = 85f,
-                useCenter = false,
-                topLeft = Offset(center.x - radius, top),
-                size = Size(inner, inner),
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        // Leading edge: a bright line plus a soft bloom, only while the fill is in motion.
+        if (level > 0.004f && level < 0.996f) {
+            val lineWidth = 1.5.dp.toPx()
+            drawLine(
+                color = accent.copy(alpha = 0.20f),
+                start = Offset(0f, waterline),
+                end = Offset(w, waterline),
+                strokeWidth = lineWidth * 4f
+            )
+            drawLine(
+                color = accent.copy(alpha = 0.95f),
+                start = Offset(0f, waterline),
+                end = Offset(w, waterline),
+                strokeWidth = lineWidth,
+                cap = StrokeCap.Round
             )
         }
     }
 }
-
-private data class WaveLayer(
-    val alpha: Float,
-    val amplitude: Float,
-    val cycles: Float,
-    val phaseShift: Float
-)
-
 // ---- Stable safe-area insets ----------------------------------------------------
 /** Safe-area padding for the reader chrome, in Dp. */
 private data class ChromeSafeInsets(
@@ -1732,6 +1738,8 @@ private fun TopBar(
     chromeInsets: ChromeSafeInsets,
     onBack: () -> Unit,
     onOpenChapters: () -> Unit,
+    quoteMode: Boolean,
+    onExitQuote: () -> Unit,
     onShare: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -1791,8 +1799,25 @@ private fun TopBar(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = rememberHapticAction(HapticStyle.Medium, onShare)) {
-                    Icon(Icons.Filled.Share, "Select and share text", tint = accent)
+                // In quote mode this same button becomes the way out. The Share glyph would be a
+                // lie once a selection exists — tapping it again would just re-share the same
+                // text — so it turns into a close button and the reader always has an obvious
+                // escape from quote mode without hunting for the toolbar's Cancel.
+                IconButton(
+                    onClick = rememberHapticAction(
+                        HapticStyle.Medium,
+                        if (quoteMode) onExitQuote else onShare
+                    )
+                ) {
+                    if (quoteMode) {
+                        Icon(
+                            Icons.Filled.Close,
+                            "Exit quote mode",
+                            tint = accent
+                        )
+                    } else {
+                        Icon(Icons.Filled.Share, "Select and share text", tint = accent)
+                    }
                 }
                 IconButton(onClick = rememberHapticAction(HapticStyle.Light, onOpenSettings)) {
                     Icon(Icons.Filled.Settings, "Reading settings", tint = accent)
