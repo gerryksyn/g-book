@@ -18,10 +18,14 @@ internal data class EpubNavigationPoint(
 internal object EpubNavigationParser {
 
     fun parseNcx(xml: String): List<EpubNavigationPoint> {
-        val document = parseXml(xml) ?: return emptyList()
+        val document = parseXml(xml)
+        if (document == null) {
+            // Unparseable even after sanitizing: read the navPoints straight out of the markup.
+            return parseRegexFallback(xml, ncx = true)
+        }
         val navMap = document.documentElement.descendants()
             .firstOrNull { it.localTagName().equals("navMap", ignoreCase = true) }
-            ?: return emptyList()
+            ?: return parseRegexFallback(xml, ncx = true)
         return buildList {
             navMap.childElements("navPoint").forEachIndexed { index, point ->
                 parseNavPoint(point, 0, index.toString(), this)
@@ -30,18 +34,40 @@ internal object EpubNavigationParser {
     }
 
     fun parseNavDocument(xhtml: String): List<EpubNavigationPoint> {
-        val document = parseXml(xhtml) ?: return emptyList()
-        val toc = document.documentElement.descendants()
+        val document = parseXml(xhtml)
+        if (document == null) {
+            // Unparseable even after sanitizing: read the anchors straight out of the markup.
+            return parseRegexFallback(xhtml, ncx = false)
+        }
+        val navs = document.documentElement.descendants()
             .filter { it.localTagName().equals("nav", ignoreCase = true) }
-            .firstOrNull { nav ->
-                nav.attributeByLocalName("type")
-                    .orEmpty()
-                    .split(Regex("\\s+"))
-                    .any { it.equals("toc", ignoreCase = true) } ||
-                    nav.getAttribute("role").equals("doc-toc", ignoreCase = true)
-            } ?: return emptyList()
-        val rootList = toc.childElements("ol").firstOrNull()
-            ?: toc.descendants().firstOrNull { it.localTagName().equals("ol", ignoreCase = true) }
+            .toList()
+        // Prefer the nav that is explicitly the table of contents. If none declares
+        // epub:type="toc" or role="doc-toc", fall back to the FIRST nav that actually contains a
+        // list of links — many EPUB 3 files use a bare <nav> with no type attribute at all, and
+        // requiring the attribute made those books come back with an empty table of contents
+        // (which is what surfaced as every chapter being called "Unknown").
+        val toc = navs.firstOrNull { nav ->
+            nav.attributeByLocalName("type")
+                .orEmpty()
+                .split(Regex("\\s+"))
+                .any { it.equals("toc", ignoreCase = true) } ||
+                nav.getAttribute("role").equals("doc-toc", ignoreCase = true)
+        } ?: navs.firstOrNull { nav -> nav.descendants().any { it.localTagName().equals("a", true) } }
+
+        // Every nav is worth trying: a file can carry several (toc, landmarks, page-list) and
+        // only one of them may be structured as a list of chapters.
+        val candidates = if (toc != null) listOf(toc) else navs
+        for (candidate in candidates) {
+            val points = parseNavElement(candidate)
+            if (points.isNotEmpty()) return points
+        }
+        return parseRegexFallback(xhtml, ncx = false)
+    }
+
+    private fun parseNavElement(nav: Element): List<EpubNavigationPoint> {
+        val rootList = nav.childElements("ol").firstOrNull()
+            ?: nav.descendants().firstOrNull { it.localTagName().equals("ol", ignoreCase = true) }
             ?: return emptyList()
         return buildList { parseOrderedList(rootList, 0, "", this) }
     }
@@ -82,7 +108,21 @@ internal object EpubNavigationParser {
             val labelElement = link ?: item.children().firstOrNull {
                 it.localTagName().equals("span", ignoreCase = true)
             }
-            val label = labelElement?.textContent?.cleanLabel()
+            // The visible text is preferred, but some publishers put the chapter name only in the
+            // anchor's title attribute, and some use <img alt="..."> inside the anchor. Falling
+            // back through those keeps the chapter name instead of dropping the entry.
+            val altText = link?.descendants()
+                ?.firstOrNull { it.localTagName().equals("img", ignoreCase = true) }
+                ?.getAttribute("alt")
+                ?.cleanLabel()
+            // An anchor that wraps an image has no text of its own — the alt attribute IS the
+            // chapter name. The raw textContent in that case is the markup, not a label.
+            val visibleText = labelElement?.textContent
+                ?.takeUnless { altText != null && it.contains("<") }
+                ?.cleanLabel()
+            val label = visibleText?.takeIf { it.isNotBlank() }
+                ?: altText?.takeIf { it.isNotBlank() }
+                ?: link?.getAttribute("title")?.cleanLabel()?.takeIf { it.isNotBlank() }
             val href = link?.getAttribute("href")?.trim()
             if (!label.isNullOrBlank() && !href.isNullOrBlank()) {
                 output += EpubNavigationPoint(label, href, depth, navigationId)
@@ -91,7 +131,26 @@ internal object EpubNavigationParser {
         }
     }
 
-    private fun parseXml(value: String) = runCatching {
+    /**
+     * Parses the navigation document, tolerating the malformed XML that real EPUBs contain.
+     *
+     * Two failures are handled here, and both used to silently produce an empty table of
+     * contents (which is what made every chapter read as "Unknown"):
+     *
+     *  1. An unbound namespace prefix. `<nav epub:type="toc">` without a matching
+     *     `xmlns:epub="..."` declaration is not well-formed XML, and the parser throws on it.
+     *  2. A DOCTYPE with an external DTD reference, which the parser also rejects when
+     *     external entities are disabled (as they must be, for safety).
+     *
+     * The document is first parsed as-is. If that fails, the offending constructs are stripped
+     * and it is parsed again — so a slightly broken file still yields its real chapter names.
+     * If even that fails, [parseRegexFallback] reads the links straight out of the markup.
+     */
+    private fun parseXml(value: String): org.w3c.dom.Document? =
+        parseStrict(value) ?: parseStrict(value.sanitizeMalformedXml())
+
+    /** Parses with namespaces on; returns null if the document is not well-formed. */
+    private fun parseStrict(value: String): org.w3c.dom.Document? = runCatching {
         DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             setFeature("http://xml.org/sax/features/external-general-entities", false)
@@ -99,6 +158,70 @@ internal object EpubNavigationParser {
             setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         }.newDocumentBuilder().parse(ByteArrayInputStream(value.toByteArray(Charsets.UTF_8)))
     }.getOrNull()
+
+    /**
+     * Removes the constructs that make an otherwise-readable navigation document unparseable.
+     *
+     * - The DOCTYPE declaration, together with any internal subset in square brackets.
+     * - Any attribute whose prefix is not bound: `epub:type`, `xlink:href` and friends are
+     *   dropped from the markup, keeping the element and its real attributes.
+     *
+     * Prefixes that ARE declared on the root element (`xmlns:epub=`, `xmlns:xlink=`, …) are
+     * left alone — stripping `xlink:href` would throw away a real link target.
+     */
+    private fun String.sanitizeMalformedXml(): String {
+        var out = replace(DOCTYPE_PATTERN, "")
+        val declared = DECLARED_PREFIX_PATTERN.findAll(out)
+            .map { it.groupValues[1] }
+            .map { it.lowercase() }
+            .toSet()
+        out = UNBOUND_PREFIXED_ATTR.replace(out) { match ->
+            val prefix = match.groupValues[1]
+            val name = match.groupValues[2]
+            val value = match.groupValues[3]
+            if (prefix.lowercase() in declared) {
+                // The prefix is properly bound; leave the attribute exactly as it was.
+                match.value
+            } else if (name.equals("type", ignoreCase = true) || name.equals("role", ignoreCase = true)) {
+                // Keep the value of epub:type as a plain attribute, so the toc detection still
+                // works even though the namespace declaration was missing.
+                " ${name.lowercase()}=\"$value\""
+            } else {
+                ""
+            }
+        }
+        return out
+    }
+
+    /**
+     * Last-resort extraction for navigation documents that are too broken to parse as XML.
+     *
+     * Reads `<li><a href="...">label</a>` pairs (EPUB 3) or
+     * `<navPoint><navLabel><text>name</text>…<content src="…"/>` (EPUB 2) straight out of the
+     * markup. It is deliberately simple — a broken document is better served by approximate
+     * chapter names than by none.
+     */
+    private fun parseRegexFallback(value: String, ncx: Boolean): List<EpubNavigationPoint> {
+        val points = mutableListOf<EpubNavigationPoint>()
+        if (!ncx) {
+            ANCHOR_PATTERN.findAll(value).forEachIndexed { index, match ->
+                val href = match.groupValues[1].trim()
+                val label = match.groupValues[2].cleanLabel()
+                if (href.isNotBlank() && label.isNotBlank()) {
+                    points += EpubNavigationPoint(label, href, 0, index.toString())
+                }
+            }
+            if (points.isNotEmpty()) return points
+        }
+        NCX_POINT_PATTERN.findAll(value).forEachIndexed { index, match ->
+            val label = match.groupValues[1].cleanLabel()
+            val href = match.groupValues[2].trim()
+            if (label.isNotBlank() && href.isNotBlank()) {
+                points += EpubNavigationPoint(label, href, 0, index.toString())
+            }
+        }
+        return points
+    }
 
     private fun Element.children(): List<Element> = buildList {
         var node: Node? = firstChild
@@ -129,4 +252,23 @@ internal object EpubNavigationParser {
     }
 
     private fun String.cleanLabel(): String = replace(Regex("\\s+"), " ").trim()
+
+    private val DOCTYPE_PATTERN =
+        Regex("<!DOCTYPE[^>]*(\\[[^]]*\\])?[^>]*>", RegexOption.IGNORE_CASE)
+
+    /** Matches `prefix:name="value"` where the prefix has no namespace declaration. */
+    private val UNBOUND_PREFIXED_ATTR =
+        Regex("\\s([A-Za-z][A-Za-z0-9_-]*):([A-Za-z][A-Za-z0-9_-]*)\\s*=\\s*\"([^\"]*)\"")
+
+    /** Matches an `xmlns:prefix="..."` declaration on any element. */
+    private val DECLARED_PREFIX_PATTERN =
+        Regex("xmlns:([A-Za-z][A-Za-z0-9_-]*)\\s*=", RegexOption.IGNORE_CASE)
+
+    private val ANCHOR_PATTERN =
+        Regex("<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+
+    private val NCX_POINT_PATTERN = Regex(
+        "<navPoint\\b[\\s\\S]*?<text>([\\s\\S]*?)</text>[\\s\\S]*?<content\\b[^>]*src\\s*=\\s*[\"']([^\"']+)[\"']",
+        RegexOption.IGNORE_CASE
+    )
 }

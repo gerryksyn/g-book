@@ -722,6 +722,12 @@ private fun BookOptionsMenu(
 /**
  * One tappable line in the book options sheet. Kept out of [DropdownMenuItem] so the sheet's
  * own spacing, icon tint and destructive colour apply without fighting menu defaults.
+ *
+ * The label is allowed to wrap to two lines. It used to be `maxLines = 1, softWrap = false`,
+ * which guaranteed the truncation the reader reported — "Share reading progress" became
+ * "Sharing Reading Pro…". Two lines is enough for every label in this sheet at the enlarged
+ * v0.7.5 type scale, and the icon column is a fixed width so the text gets the whole rest of
+ * the row.
  */
 @Composable
 private fun BookOptionRow(
@@ -739,16 +745,20 @@ private fun BookOptionRow(
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = haptic)
             .padding(horizontal = 8.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = if (destructive) tint else MaterialTheme.colorScheme.primary)
+        Icon(
+            icon,
+            null,
+            tint = if (destructive) tint else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp)
+        )
         Text(
             label,
             style = MaterialTheme.typography.bodyLarge,
             color = tint,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

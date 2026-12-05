@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
@@ -328,6 +329,37 @@ class ReaderPlaybackService : Service() {
                 .setState(state, activeSentence.toLong().coerceAtLeast(0), 1f)
                 .build()
         )
+        updateMediaMetadata()
+    }
+
+    /**
+     * Publishes the book and chapter to the media session.
+     *
+     * Without this the session carries no metadata at all, and every surface that renders the
+     * media session — the system media player, the lock screen, a car or Bluetooth display —
+     * falls back to its own placeholder. "Unknown" on the chapter line is exactly that
+     * placeholder: the session was silent about the chapter, so there was nothing to show.
+     *
+     * The subtitle is the compact chapter identifier (see [compactChapterLabel]), so those
+     * surfaces show "10" rather than a repeated "Chapter 10 of 24".
+     */
+    private fun updateMediaMetadata() {
+        val source = book ?: return
+        val playback = Companion.state.value
+        val cover = loadCoverBitmap(source.coverPath)
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, source.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, source.title)
+            .putString(
+                MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE,
+                compactChapterLabel(playback.currentChapter, playback.chapterNumber)
+            )
+            .putString(
+                MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION,
+                "Chapter ${playback.chapterNumber} of ${playback.chapterCount}"
+            )
+        if (cover != null) builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cover)
+        mediaSession.setMetadata(builder.build())
     }
 
     private fun notifyPlayback() {
@@ -337,7 +369,19 @@ class ReaderPlaybackService : Service() {
     private fun buildNotification(speaking: Boolean): Notification {
         val title = book?.title ?: "G-Book"
         val playback = Companion.state.value
-        val chapter = playback.currentChapter.ifBlank { "Reading" }
+        // The chapter line shows ONLY the clean identifier — "10", not "Chapter 10" and not
+        // "Chapter 10 of 24". The notification already has a title row and a progress row; the
+        // middle row is a positional cue, and a bare number is the shortest thing that still
+        // tells the reader where they are. The full "Chapter N of M" wording stays in the
+        // progress row, where there is room for it.
+        //
+        // A chapter that has a real authored name keeps the name (minus any "Chapter" prefix),
+        // because the number alone would throw away information the publisher provided. Only a
+        // title that IS just "Chapter N" collapses to the number.
+        val chapter = compactChapterLabel(
+            authored = playback.currentChapter,
+            number = playback.chapterNumber
+        )
         val progressText = "Chapter ${playback.chapterNumber} of ${playback.chapterCount} · ${playback.progressPercent}%"
         val openReaderIntent = Intent(this, MainActivity::class.java).apply {
             book?.id?.let { putExtra(EXTRA_BOOK_ID, it) }
@@ -445,6 +489,30 @@ class ReaderPlaybackService : Service() {
                 if (startSentence >= 0) putExtra(EXTRA_START_SENTENCE, startSentence)
             }
     }
+}
+
+/**
+ * Reduces an authored chapter title to the shortest useful identifier.
+ *
+ * The media notification's middle row is a positional cue, so it must stay short:
+ *  - "Chapter 10"          -> "10"
+ *  - "Chapter 10: The End" -> "10: The End"   (the authored name is worth keeping)
+ *  - "Part Two"            -> "Part Two"      (nothing numeric to reduce it to)
+ *  - ""                    -> the chapter number
+ *
+ * "Chapter"/"Ch." prefixes and any trailing punctuation are stripped; the rest of the title
+ * is left alone, because it carries information the publisher put there.
+ *
+ * Declared top-level (not a service member) so it can be unit-tested without starting a Service.
+ */
+internal fun compactChapterLabel(authored: String, number: Int): String {
+    val cleaned = authored.trim()
+        .replace(Regex("(?i)^\\s*(chapter|chap|ch)\\.?\\s*"), "")
+        .replace(Regex("^\\s*[:#\\-–—]\\s*"), "")
+        .trim()
+    // A title that was ONLY "Chapter N" now reads as "N"; that is exactly what is wanted.
+    if (cleaned.isBlank()) return number.takeIf { it > 0 }?.toString() ?: "Reading"
+    return cleaned
 }
 
 data class PlaybackUiState(

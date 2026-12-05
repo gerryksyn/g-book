@@ -583,10 +583,25 @@ class GBookStore(private val context: Context) {
         !entry.isDirectory && (entry.name.endsWith(".xhtml", true) ||
             entry.name.endsWith(".html", true) || entry.name.endsWith(".htm", true))
 
+    /**
+     * Best-effort chapter name for a spine document that has no TOC entry.
+     *
+     * Publishers put the chapter name in different places, so several are tried in order of how
+     * likely they are to be the real heading: an `<h1>`–`<h3>`, the document `<title>`, then the
+     * first `<h4>`–`<h6>`. A `<title>` is often the book name rather than the chapter name, so
+     * it is only used when there is no heading at all.
+     */
     private fun extractChapterTitle(html: String, index: Int): String {
-        val heading = Regex("<(h[1-3]|title)\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
+        val heading = Regex("<(h[1-3])\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.get(2)?.let(::stripHtml)?.trim()
-        return heading?.takeIf { it.isNotBlank() } ?: "Chapter ${index + 1}"
+        if (!heading.isNullOrBlank()) return heading
+        val documentTitle = Regex("<title\\b[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)?.let(::stripHtml)?.trim()
+        if (!documentTitle.isNullOrBlank()) return documentTitle
+        val deepHeading = Regex("<(h[4-6])\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(2)?.let(::stripHtml)?.trim()
+        if (!deepHeading.isNullOrBlank()) return deepHeading
+        return "Chapter ${index + 1}"
     }
 
     /**
