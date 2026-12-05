@@ -27,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -117,6 +118,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -135,6 +139,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -323,6 +328,41 @@ internal fun ReaderScreen(
     // ---- speech primitives -------------------------------------------------------------
     // All scroll helpers are launched on the UI [scope] so service-side TTS callbacks can keep
     // the highlighted sentence visible without blocking composition.
+    // ---- TTS auto-follow -------------------------------------------------------------
+    // The highlighted sentence should stay visible while speech runs, but the reader must be
+    // free to look ahead or back without the page yanking itself away mid-gesture.
+    //
+    // Two mechanisms, in order of priority:
+    //  - `userScrollHoldUntil`: a short window after any touch-driven scroll during which
+    //    auto-follow is completely suspended. Without it every frame of a drag re-triggers the
+    //    centering effect, so the page snaps back under the finger and feels glued to the
+    //    highlight.
+    //  - A generous dead zone: once the hold expires, the sentence only gets pulled back if it
+    //    has drifted out of a comfortable band, not merely off-centre. Drifting a paragraph or
+    //    two away is allowed and expected.
+    var userScrollHoldUntil by remember { mutableStateOf(0L) }
+
+    // Any touch-driven scroll extends the hold. A NestedScrollConnection sees finger drags and
+    // flings but NOT our own animateScrollToItem/scrollBy calls, which is exactly the
+    // distinction needed — `isScrollInProgress` alone cannot tell them apart and would keep the
+    // hold permanently active once auto-follow started scrolling.
+    val userScrollHoldMillis = 2600L
+    val scrollObserver = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.Drag) {
+                    userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                return Velocity.Zero
+            }
+        }
+    }
+
     fun scrollToParagraph(index: Int, smooth: Boolean = true, center: Boolean = false) {
         if (index < 0) return
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -547,33 +587,59 @@ internal fun ReaderScreen(
         // Loading the saved, paused sentence must not recenter and destroy the exact viewport.
         // Once speech is active, continue following each sentence normally.
         if (playback.bookId == book.id && playback.activeParagraph >= 0 && playback.speaking) {
+            // But not while the reader is driving: a new sentence arriving mid-scroll used to
+            // jump the page back to the highlight, which is the abrupt snap-back. The band-based
+            // auto-follow below will bring the sentence back gently once the reader settles.
+            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return@LaunchedEffect
             scrollToParagraph(playback.activeParagraph, smooth = true, center = false)
         }
     }
 
-    // Auto-scroll: center the highlighted sentence vertically while TTS is playing.
-    // This fires whenever the active sentence's pixel bounds change (new sentence laid out,
-    // scroll position shifted, etc.) and gently scrolls to keep it centered.
+    // Auto-follow: keep the spoken sentence within a comfortable band, not pinned to the centre.
+    //
+    // The previous version re-centred whenever the sentence was more than 10% off-centre and
+    // ran on every bounds change, so any manual scroll was undone within a frame — the page felt
+    // glued to the highlight. Now:
+    //  - auto-follow is fully suspended while the user is dragging or has recently dragged;
+    //  - when it does act, it only nudges the sentence back inside a band, leaving the rest of
+    //    the page where the reader put it.
     LaunchedEffect(activeSentenceBounds, readerViewport, playback.speaking, playback.bookId, playback.activeSentence) {
         if (!playback.speaking || playback.bookId != book.id || activeSentenceBounds == null) return@LaunchedEffect
+
+        // Respect the reader's hands. If a drag just happened, wait it out — but do not simply
+        // give up: the effect's keys would not change again until the next sentence, which could
+        // leave the highlight off-screen indefinitely. So we wait out the hold and then try once
+        // more, by which point the reader has either kept scrolling (hold extends again) or has
+        // settled and wants to be followed again.
+        val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
+        if (holdRemaining > 0) {
+            delay(holdRemaining)
+            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return@LaunchedEffect
+        }
+
         val (sentenceTop, sentenceBottom) = activeSentenceBounds!!
         val viewportHeight = readerViewport.second - readerViewport.first
         if (viewportHeight <= 0f) return@LaunchedEffect
-        val sentenceCenter = (sentenceTop + sentenceBottom) / 2f
-        val viewportCenter = (readerViewport.first + readerViewport.second) / 2f
-        val delta = sentenceCenter - viewportCenter
-        // Only scroll if the sentence is more than ~10% off-center. This prevents
-        // jitter from micro-layout changes while keeping the sentence comfortably centered.
-        val threshold = viewportHeight * 0.10f
-        if (kotlin.math.abs(delta) > threshold) {
-            scrollJob?.cancel()
-            scrollJob = scope.launch {
-                runCatching {
-                    // Smooth-scroll by the delta, clamped to a reasonable step so
-                    // long-distance jumps don't whip past intermediate content.
-                    val clampedDelta = delta.coerceIn(-viewportHeight * 0.6f, viewportHeight * 0.6f)
-                    listState.scrollBy(clampedDelta)
-                }
+
+        // Comfort band: the sentence may sit anywhere between 22% and 78% of the viewport
+        // height. That leaves roughly two paragraphs of slack in either direction, so looking
+        // ahead while listening is possible without the page pulling itself back.
+        val bandTop = readerViewport.first + viewportHeight * 0.22f
+        val bandBottom = readerViewport.second - viewportHeight * 0.22f
+        val target = when {
+            sentenceBottom > bandBottom -> sentenceBottom - bandBottom
+            sentenceTop < bandTop -> sentenceTop - bandTop
+            else -> 0f
+        }
+        if (target == 0f) return@LaunchedEffect
+
+        scrollJob?.cancel()
+        scrollJob = scope.launch {
+            runCatching {
+                // Clamp a single step so a long jump glides instead of teleporting, and animate
+                // rather than scrollBy so the correction is smooth even when it is large.
+                val step = target.coerceIn(-viewportHeight * 0.55f, viewportHeight * 0.55f)
+                listState.animateScrollBy(step)
             }
         }
     }
@@ -724,21 +790,42 @@ internal fun ReaderScreen(
         withFrameNanos { }
         listLaidOut = true
     }
+
+    // The cross-fade is deliberately staggered rather than simultaneous.
+    //
+    // `contentReady` drives two things on different schedules: the reading page starts fading in
+    // immediately, while the loader waits [OpeningRevealLeadMillis] before it even begins to
+    // dissolve. That overlap is the whole point — if both ran at once the loader's opaque paper
+    // would still be fully covering the page for most of the fade, and the page would only appear
+    // in the final few frames, which reads as a cut rather than a transition.
+    var revealStarted by remember(book.id) { mutableStateOf(false) }
+    var loaderExiting by remember(book.id) { mutableStateOf(false) }
+
     LaunchedEffect(book.id, contentReady) {
         if (!contentReady) return@LaunchedEffect
+        revealStarted = true
+        if (!reduceMotion) delay(OpeningRevealLeadMillis.toLong())
+        loaderExiting = true
         delay(if (reduceMotion) 0L else OpeningFadeMillis.toLong())
         loaderMounted = false
     }
 
-    // The page fades in over the same window the loader fades out, so there is no moment when
-    // neither is visible.
+    // The reading page rises and fades in underneath the dissolving loader.
     val revealAlpha by animateFloatAsState(
-        targetValue = if (contentReady) 1f else 0f,
+        targetValue = if (revealStarted) 1f else 0f,
         animationSpec = tween(
-            if (reduceMotion) 0 else OpeningFadeMillis,
+            if (reduceMotion) 0 else OpeningRevealMillis,
             easing = FastOutSlowInEasing
         ),
         label = "openingReveal"
+    )
+    val revealRise by animateFloatAsState(
+        targetValue = if (revealStarted) 0f else 14f,
+        animationSpec = tween(
+            if (reduceMotion) 0 else OpeningRevealMillis,
+            easing = FastOutSlowInEasing
+        ),
+        label = "openingRevealRise"
     )
 
     // ---- reading surface -------------------------------------------------------------
@@ -751,7 +838,11 @@ internal fun ReaderScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = revealAlpha }
+                .graphicsLayer {
+                    alpha = revealAlpha
+                    translationY = revealRise
+                }
+                .nestedScroll(scrollObserver)
                 .onGloballyPositioned { coordinates ->
                     val bounds = coordinates.boundsInRoot()
                     readerViewport = bounds.top to bounds.bottom
@@ -945,7 +1036,7 @@ internal fun ReaderScreen(
                 highContrast = settings.highContrast,
                 chromeInsets = chromeInsets,
                 fill = if (reduceMotion) 1f else fillLevel,
-                exiting = contentReady
+                exiting = loaderExiting
             )
         }
     }
@@ -996,6 +1087,23 @@ private fun paragraphLower(
 }
 
 // ---- Opening state -------------------------------------------------------------
+
+/**
+ * How long the reading page takes to fade and rise into place.
+ *
+ * Deliberately longer than the loader's own fade, and it starts first, so the two overlap almost
+ * entirely. The page reaches full strength roughly as the loader finishes dissolving, which means
+ * the transition *ends* on text rather than on an empty screen — the previous arrangement ended
+ * with the last of the loader dissolving and the page snapping in behind it.
+ */
+private const val OpeningRevealMillis = 560
+
+/**
+ * How long the reading page fades in before the loader begins to dissolve. This overlap is what
+ * turns a cut into a transition: without it the loader's opaque paper covers the page for the
+ * whole fade and the page only appears in the last few frames.
+ */
+private const val OpeningRevealLeadMillis = 120
 
 /** How long the icon takes to fill from empty to full. */
 private const val OpeningFillMillis = 900
@@ -1078,9 +1186,15 @@ private fun LoadingPage(
         label = "openingExitRise"
     )
 
+    // The paper backing is drawn INSIDE the fading layer, not on the root. It used to sit on the
+    // root Box, which meant it stayed fully opaque right up to the frame the loader unmounted —
+    // so the reading page underneath was hidden for the entire fade and then appeared all at
+    // once. That was the "harsh cut". Now the paper dissolves along with the icon and the page
+    // rises through it.
     Box(
         Modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = exitAlpha }
             .background(paper)
             .padding(
                 start = 28.dp + chromeInsets.start,
@@ -1094,8 +1208,9 @@ private fun LoadingPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.graphicsLayer {
                 // Entrance and exit compose into one alpha/offset, so the hand-off never resets
-                // a running animation and therefore never stutters.
-                alpha = enterAlpha * exitAlpha
+                // a running animation and therefore never stutters. The root already carries
+                // exitAlpha, so this layer only adds the entrance fade.
+                alpha = enterAlpha
                 translationY = enterRise + exitRise
             }
         ) {

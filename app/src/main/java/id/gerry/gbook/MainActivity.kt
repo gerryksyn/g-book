@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -862,27 +863,34 @@ private fun ReviewDialog(
                 )
             }
         },
+        // Three actions do not fit on one line at the enlarged v0.7.5 type scale: AlertDialog's
+        // button row would clip "Skip review" to "Skip Revie" because the two dismiss buttons
+        // were laid out end-to-end beside Share. Stacking them in a full-width column gives each
+        // label the whole dialog width, so nothing can truncate regardless of font scale.
         confirmButton = {
-            TextButton(onClick = rememberHapticAction(HapticStyle.Medium) {
-                onShare(reviewText.takeIf { it.isNotBlank() })
-            }) {
-                Text("Share")
+            Column(Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = rememberHapticAction(HapticStyle.Medium) {
+                        onShare(reviewText.takeIf { it.isNotBlank() })
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Share", maxLines = 1)
+                }
+                TextButton(
+                    onClick = rememberLightHapticAction { onShare(null) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Skip review", maxLines = 1)
+                }
+                TextButton(
+                    onClick = rememberLightHapticAction(onDismiss),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancel", maxLines = 1)
+                }
             }
         },
-        dismissButton = {
-            Row(
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = rememberLightHapticAction(onDismiss)) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
-                TextButton(onClick = rememberLightHapticAction {
-                    onShare(null)
-                }) {
-                    Text("Skip review", maxLines = 1, softWrap = false)
-                }
-            }
-        }
+        dismissButton = null
     )
 }
