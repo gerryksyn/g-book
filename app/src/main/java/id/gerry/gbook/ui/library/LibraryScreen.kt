@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,8 +49,6 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -592,9 +591,18 @@ private fun AutoSizeText(
 /**
  * Per-book menu: Details, Share, Move to (each category), Remove.
  *
+ * Presented as a bottom sheet rather than a [DropdownMenu]. A dropdown anchors to the tile that
+ * was pressed, so long-pressing a book in the top row produced a menu that opened *upward* over
+ * the book and the finger holding it — and in the top row it had nowhere to go, so it flipped
+ * and covered the very cover the reader was pointing at. A sheet always enters from the same
+ * edge, is always reachable one-handed, and never overlaps the press point.
+ *
+ * The sheet also gets room for a readable header (cover + title), which the dropdown could not
+ * afford: previously a long-press gave no confirmation of *which* book the actions applied to.
+ *
  * "Move to" replaces the old "Mark as finished" toggle. Moving a book to
- * [BookCategory.Finished] automatically sets its [Book.finished] flag — the
- * caller ([MainActivity]) handles that linking.
+ * [BookCategory.Finished] automatically sets its [Book.finished] flag — the caller
+ * ([MainActivity]) handles that linking.
  */
 @Composable
 private fun BookOptionsMenu(
@@ -605,43 +613,143 @@ private fun BookOptionsMenu(
     onShare: (Book) -> Unit,
     onRemoveClick: (Book) -> Unit
 ) {
-    val details = rememberHapticAction(HapticStyle.Light) { onDismiss(); onDetails(book) }
-    val share = rememberHapticAction(HapticStyle.Medium) { onDismiss(); onShare(book) }
-    val remove = rememberHapticAction(HapticStyle.Warning) { onDismiss(); onRemoveClick(book) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val currentDensity = LocalDensity.current
 
-    DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
-        DropdownMenuItem(
-            { Text("Details") },
-            onClick = details,
-            leadingIcon = { Icon(Icons.Default.Info, null) }
-        )
-        DropdownMenuItem(
-            { Text("Share reading progress") },
-            onClick = share,
-            leadingIcon = { Icon(Icons.Default.Share, null) }
-        )
-        // Move-to-category: show all three categories, skip the current one.
-        //
-        // Uses the category's single standard name, the same one the Library tabs show, so the
-        // two can never disagree. "Move to Reading" is short enough that the enlarged v0.7.5 type
-        // scale cannot clip it ("Currently Rea...") or wrap it mid-word ("Want to R / ead").
-        // maxLines = 1 with softWrap = false guarantees a single line regardless of scale.
-        BookCategory.entries.forEach { targetCategory ->
-            if (targetCategory != book.category) {
-                DropdownMenuItem(
-                    { Text("Move to ${targetCategory.label}", maxLines = 1, softWrap = false) },
-                    onClick = rememberLightHapticAction {
-                        onDismiss()
-                        onMoveCategory(book, targetCategory)
-                    },
-                    leadingIcon = { Icon(Icons.Default.SwapHoriz, null) }
+    // Every action must first slide the sheet away, then run — otherwise the sheet vanishes
+    // abruptly when the action's own dialog (details, share, confirm-remove) takes over.
+    fun runAndDismiss(action: () -> Unit) {
+        scope.launch {
+            runCatching { sheetState.hide() }
+            action()
+            onDismiss()
+        }
+    }
+
+    // As with the details sheet: pin fontScale so an oversized system font cannot break this
+    // compact list even if the host theme stops fixing it globally.
+    CompositionLocalProvider(
+        LocalDensity provides Density(currentDensity.density, fontScale = 1f)
+    ) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 20.dp)
+            ) {
+                // Header: which book these actions apply to.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Cover(
+                        book,
+                        Modifier
+                            .width(40.dp)
+                            .aspectRatio(0.70f)
+                            .clip(RoundedCornerShape(6.dp))
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AutoSizeText(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxFontSize = 18.sp,
+                            minFontSize = 13.sp,
+                            maxLines = 2
+                        )
+                        AutoSizeText(
+                            text = book.author.ifBlank { "Unknown author" },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            maxFontSize = 13.sp,
+                            minFontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                BookOptionRow(
+                    label = "Details",
+                    icon = Icons.Default.Info,
+                    onClick = { runAndDismiss { onDetails(book) } }
+                )
+                BookOptionRow(
+                    label = "Share reading progress",
+                    icon = Icons.Default.Share,
+                    onClick = { runAndDismiss { onShare(book) } }
+                )
+                // Move-to-category: show all three categories, skip the current one.
+                //
+                // Uses the category's single standard name, the same one the Library tabs show,
+                // so the two can never disagree. maxLines = 1 with softWrap = false guarantees a
+                // single line regardless of scale.
+                BookCategory.entries.forEach { targetCategory ->
+                    if (targetCategory != book.category) {
+                        BookOptionRow(
+                            label = "Move to ${targetCategory.label}",
+                            icon = Icons.Default.SwapHoriz,
+                            onClick = { runAndDismiss { onMoveCategory(book, targetCategory) } }
+                        )
+                    }
+                }
+                BookOptionRow(
+                    label = "Remove from library",
+                    icon = Icons.Default.Delete,
+                    onClick = { runAndDismiss { onRemoveClick(book) } },
+                    destructive = true
                 )
             }
         }
-        DropdownMenuItem(
-            { Text("Remove from library") },
-            onClick = remove,
-            leadingIcon = { Icon(Icons.Default.Delete, null) }
+    }
+}
+
+/**
+ * One tappable line in the book options sheet. Kept out of [DropdownMenuItem] so the sheet's
+ * own spacing, icon tint and destructive colour apply without fighting menu defaults.
+ */
+@Composable
+private fun BookOptionRow(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    destructive: Boolean = false
+) {
+    val tint = if (destructive) MaterialTheme.colorScheme.error
+    else MaterialTheme.colorScheme.onSurface
+    val haptic = rememberLightHapticAction(onClick)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = haptic)
+            .padding(horizontal = 8.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = if (destructive) tint else MaterialTheme.colorScheme.primary)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

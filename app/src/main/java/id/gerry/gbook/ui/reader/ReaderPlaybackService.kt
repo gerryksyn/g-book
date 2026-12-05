@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat
 import id.gerry.gbook.Book
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.MainActivity
+import android.widget.RemoteViews
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.splitParagraphs
@@ -350,11 +351,35 @@ class ReaderPlaybackService : Service() {
         val cover = loadCoverBitmap(book?.coverPath)
         val playPauseIcon = if (speaking) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = if (speaking) "Pause" else "Play"
+
+        // Custom layout instead of the stock media template.
+        //
+        // The stock template gives the title and the text one line each and ellipsises them, so
+        // "The Silent Patient" became "The Silent Patie…" and "Chapter Eighteen" became
+        // "Chapter Eighte…". Worse, the percentage used to be appended to the chapter string
+        // ("Chapter Eighteen · 42%"), which ate the chapter's line budget before the shade even
+        // got to truncate it.
+        //
+        // The custom layout gives the title and the chapter two lines each with marquee overflow,
+        // and moves the percentage to its own row. MediaStyle still supplies the artwork and the
+        // transport controls; only the text block is ours.
+        val contentView = RemoteViews(packageName, R.layout.notification_gbook_reader).apply {
+            setTextViewText(R.id.gbook_notif_title, title)
+            setTextViewText(R.id.gbook_notif_chapter, chapter)
+            setTextViewText(R.id.gbook_notif_progress, progressText)
+            // Marquee only animates on a focused view, so the title is made focusable.
+            setBoolean(R.id.gbook_notif_title, "setFocusable", true)
+            setBoolean(R.id.gbook_notif_chapter, "setFocusable", true)
+        }
+        val bigView = contentView
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText("$chapter · ${playback.progressPercent}%")
+            .setContentText(chapter)
             .setSubText(progressText)
+            .setCustomContentView(contentView)
+            .setCustomBigContentView(bigView)
             .setProgress(100, playback.progressPercent, false)
             .setLargeIcon(cover)
             .setContentIntent(openIntent)

@@ -43,6 +43,15 @@ private const val WIDTH = 1080
 private const val HEIGHT = 1920
 
 /**
+ * Hard ceiling for the progress card's bottom edge.
+ *
+ * The footer ("Read with G-Book") sits 62px below the card, so the card must stop ~100px above
+ * the canvas bottom or the footer would be drawn off the image. A long review may grow the card
+ * up to here; the review's own font-size search keeps it from needing to.
+ */
+private const val MaxCardBottom = 1790f
+
+/**
  * The authoritative source for the number we publish: the reading-progress row currently
  * persisted in the stats store (GBookStore) for [book], not a stale in-memory UI copy.
  */
@@ -307,30 +316,85 @@ private fun drawProgressPanel(
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
     }
 
-    // ---- measure: review ---------------------------------------------------------
-    val hasReview = !review.isNullOrBlank()
-    val reviewBody = review.orEmpty().replace(Regex("\\s+"), " ").trim()
-    val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF3EDF7.toInt()
-        textSize = 40f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
-    }
-    val reviewLines = if (hasReview) layoutLines(reviewBody, reviewPaint, contentWidth - 34f, 6) else emptyList()
-    val reviewLineHeight = reviewPaint.textSize * 1.40f
-
-    // ---- vertical rhythm (all derived, nothing hard-coded twice) -----------------
+    // ---- vertical rhythm (declared before measuring: the review's height budget depends on it)
     val dividerGap = 46f
     val titleGap = 64f
     val authorGap = 44f
     val reviewDividerGap = 40f
     val reviewLabelGap = 48f
+    val reviewLabelToBody = 34f
+
+    // ---- measure: review ---------------------------------------------------------
+    // The review gets the same dynamic scaling as the Share Quote card: try the largest size,
+    // and step down until the whole review fits the line and height budget. Before this, a long
+    // review was hard-capped at six 40f lines, so anything longer was silently ellipsized —
+    // the reader's own words, cut off. Shrinking first is what lets a full paragraph fit.
+    val hasReview = !review.isNullOrBlank()
+    val reviewBody = review.orEmpty().replace(Regex("\\s+"), " ").trim()
+    val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFF3EDF7.toInt()
+        typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    }
+    val reviewColumnWidth = contentWidth - 34f
+    // Room the review block may occupy. The card may grow past its natural height up to the
+    // footer limit, but no further — past that the footer ("Read with G-Book") would be pushed
+    // off the bottom of the 1920px canvas.
+    val reviewBlockFloor = 12f
+    // The block starts below title + author; everything from there to the footer limit is
+    // available. `wrapText` is measured with the same paint used to draw.
+    val reviewTopOffset = coverHeight + dividerGap + titleGap +
+        titleLines.size * titleLineHeight + authorGap +
+        reviewDividerGap + reviewLabelGap + reviewLabelToBody
+    val maxReviewHeight = (MaxCardBottom - (cardTop + pad + reviewTopOffset + reviewBlockFloor))
+        .coerceAtLeast(0f)
+
+    val maxReviewSize = 40f
+    val minReviewSize = 22f
+    val reviewLineFactor = 1.40f
+    val maxReviewLines = 14
+
+    var reviewSize = maxReviewSize
+    var reviewLines: List<String> = emptyList()
+    if (hasReview) {
+        while (reviewSize >= minReviewSize) {
+            reviewPaint.textSize = reviewSize
+            val wrapped = wrapText(reviewBody, reviewPaint, reviewColumnWidth)
+            if (wrapped.size <= maxReviewLines &&
+                wrapped.size * reviewSize * reviewLineFactor <= maxReviewHeight
+            ) {
+                reviewLines = wrapped
+                break
+            }
+            reviewSize -= 2f
+        }
+        if (reviewLines.isEmpty()) {
+            // Still too long at the smallest readable size: hold that size and ellipsize, so the
+            // text always ends inside the card instead of running past it.
+            reviewSize = minReviewSize
+            reviewPaint.textSize = reviewSize
+            val wrapped = wrapText(reviewBody, reviewPaint, reviewColumnWidth)
+            val fitting = (maxReviewHeight / (reviewSize * reviewLineFactor)).toInt().coerceAtLeast(1)
+            val keep = minOf(maxReviewLines, fitting, wrapped.size)
+            reviewLines = if (wrapped.size <= keep) {
+                wrapped
+            } else {
+                val kept = wrapped.take(keep).toMutableList()
+                kept[kept.lastIndex] = ellipsizeForPaint(kept.last() + "…", reviewPaint, reviewColumnWidth)
+                kept
+            }
+        }
+    }
+    val reviewLineHeight = reviewSize * reviewLineFactor
+
     val reviewBlockHeight = if (hasReview) {
-        reviewDividerGap + reviewLabelGap + reviewLines.size * reviewLineHeight + 12f
+        reviewDividerGap + reviewLabelGap + reviewLines.size * reviewLineHeight + reviewBlockFloor
     } else 0f
 
     val contentHeight = coverHeight + dividerGap + titleGap +
         titleLines.size * titleLineHeight + authorGap + reviewBlockHeight
-    val cardBottom = cardTop + pad + contentHeight + pad
+    // Never taller than the footer allows, even if a pathological review slipped through the
+    // sizing loop above.
+    val cardBottom = (cardTop + pad + contentHeight + pad).coerceAtMost(MaxCardBottom)
     val card = RectF(cardLeft, cardTop, cardRight, cardBottom)
     val radius = 56f
 
@@ -443,7 +507,7 @@ private fun drawProgressPanel(
         }
         canvas.drawText("MY REVIEW", contentLeft + 26f, y - 6f, labelPaint)
 
-        y += 34f
+        y += reviewLabelToBody
         reviewLines.forEach { line ->
             canvas.drawText(line, contentLeft + 26f, y, reviewPaint)
             y += reviewLineHeight

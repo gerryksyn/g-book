@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Custom media notification layout for G-Book.
+
+  The stock `NotificationCompat` media layout ellipsises a single line for the title and the
+  text, so a long book title ("The Silent Patient") and a long chapter name ("Chapter Eighteen:
+  A Visit") were both cut off mid-word in the shade — "The Silent Patie…" and "Chapter Eighte…".
+
+  Two changes fix it:
+
+    1. The title and the chapter are given TWO lines each (`maxLines=2`) instead of one, with
+       `ellipsize="marquee"` so any remaining overflow scrolls smoothly rather than being cut.
+    2. The progress percentage moves to its own row instead of being appended to the chapter
+       text. Appending it to the chapter string is what pushed the chapter past the truncation
+       point in the first place — "Chapter Eighteen: A Visit · 42%" is far longer than
+       "Chapter Eighteen: A Visit".
+
+  `android:singleLine="false"` plus an explicit `maxLines` is what allows the two-line wrap;
+  `marquee` then handles the case where even two lines are not enough.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="8dp">
+
+    <!-- Book title: up to two lines, marquee if it still does not fit. -->
+    <TextView
+        android:id="@+id/gbook_notif_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="2"
+        android:singleLine="false"
+        android:ellipsize="marquee"
+        android:marqueeRepeatLimit="marquee_forever"
+        android:textColor="#FFFFFF"
+        android:textSize="17sp"
+        android:textStyle="bold"
+        android:fontFamily="sans-serif-medium"
+        android:shadowColor="#80000000"
+        android:shadowRadius="3"
+        android:shadowDx="0"
+        android:shadowDy="1" />
+
+    <!-- Chapter name: up to two lines, marquee if it still does not fit. -->
+    <TextView
+        android:id="@+id/gbook_notif_chapter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:maxLines="2"
+        android:singleLine="false"
+        android:ellipsize="marquee"
+        android:marqueeRepeatLimit="marquee_forever"
+        android:textColor="#C8C0D4"
+        android:textSize="14sp" />
+
+    <!-- Progress: its own row, so it never eats into the chapter's line budget. -->
+    <TextView
+        android:id="@+id/gbook_notif_progress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:maxLines="1"
+        android:singleLine="true"
+        android:ellipsize="end"
+        android:textColor="#9A90A8"
+        android:textSize="12sp" />
+
+</LinearLayout>

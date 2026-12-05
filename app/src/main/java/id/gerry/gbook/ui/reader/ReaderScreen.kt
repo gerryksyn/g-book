@@ -342,6 +342,17 @@ internal fun ReaderScreen(
     //    two away is allowed and expected.
     var userScrollHoldUntil by remember { mutableStateOf(0L) }
 
+    // How far the reader has deliberately moved the page away from the spoken sentence.
+    //
+    // This is the offset that lets auto-follow centre the highlight *relative to where the
+    // reader put it* rather than relative to the screen. Positive means the reader scrolled up
+    // (the sentence has moved down the screen), negative means they scrolled down.
+    //
+    // It is measured from the reader's own gestures only. When the band safety net has to
+    // override them, the correction is folded back in so the corrected position becomes the
+    // new baseline instead of being re-fought on every sentence.
+    var readerScrollOffset by remember { mutableStateOf(0f) }
+
     // Any touch-driven scroll extends the hold. A NestedScrollConnection sees finger drags and
     // flings but NOT our own animateScrollToItem/scrollBy calls, which is exactly the
     // distinction needed — `isScrollInProgress` alone cannot tell them apart and would keep the
@@ -356,8 +367,24 @@ internal fun ReaderScreen(
                 return Offset.Zero
             }
 
+            // The consumed delta is measured here, not in onPreScroll: onPreScroll reports what is
+            // *offered*, while the LazyColumn may consume less (at the top or bottom of the list).
+            // Using the offered amount would accumulate an offset the page never actually moved.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.Drag && consumed.y != 0f) {
+                    userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                    // A drag moves the content up when the reader swipes up (scrolls down the
+                    // book), which pushes the sentence UP the screen — a negative offset.
+                    readerScrollOffset = (readerScrollOffset + consumed.y).coerceIn(-2000f, 2000f)
+                }
+                return Offset.Zero
+            }
+
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                // The fling's leftover velocity was not consumed by the list, so only the part
+                // the list actually used counts toward the reader's offset.
+                readerScrollOffset = (readerScrollOffset + consumed.y).coerceIn(-2000f, 2000f)
                 return Velocity.Zero
             }
         }
@@ -595,14 +622,23 @@ internal fun ReaderScreen(
         }
     }
 
-    // Auto-follow: keep the spoken sentence within a comfortable band, not pinned to the centre.
+    // Auto-follow: keep the spoken sentence near the middle of the screen.
     //
-    // The previous version re-centred whenever the sentence was more than 10% off-centre and
-    // ran on every bounds change, so any manual scroll was undone within a frame — the page felt
-    // glued to the highlight. Now:
-    //  - auto-follow is fully suspended while the user is dragging or has recently dragged;
-    //  - when it does act, it only nudges the sentence back inside a band, leaving the rest of
-    //    the page where the reader put it.
+    // The requirement is two-sided and they pull against each other:
+    //  - as speech advances, the highlighted line should glide back to roughly the middle so it
+    //    is never sitting at the very bottom edge, and
+    //  - the reader must still be able to scroll away without the page fighting them.
+    //
+    // The way both hold at once is to treat the reader's own scroll position as the baseline
+    // rather than the screen centre. When the reader scrolls, we record how far they moved the
+    // viewport relative to the sentence and remember that offset; auto-follow then restores the
+    // sentence to *that* position. A reader who scrolls down two paragraphs to look ahead gets
+    // the sentence to stay two paragraphs below centre — the page does not fight them, but the
+    // highlight is still comfortably on screen and the next sentence still scrolls into view.
+    //
+    // A hard band is kept as a safety net: if the sentence would end up anywhere near the top or
+    // bottom edge regardless of the user's offset, the band wins, because a highlight you cannot
+    // see is not worth respecting.
     LaunchedEffect(activeSentenceBounds, readerViewport, playback.speaking, playback.bookId, playback.activeSentence) {
         if (!playback.speaking || playback.bookId != book.id || activeSentenceBounds == null) return@LaunchedEffect
 
@@ -621,17 +657,27 @@ internal fun ReaderScreen(
         val viewportHeight = readerViewport.second - readerViewport.first
         if (viewportHeight <= 0f) return@LaunchedEffect
 
-        // Comfort band: the sentence may sit anywhere between 22% and 78% of the viewport
-        // height. That leaves roughly two paragraphs of slack in either direction, so looking
-        // ahead while listening is possible without the page pulling itself back.
-        val bandTop = readerViewport.first + viewportHeight * 0.22f
-        val bandBottom = readerViewport.second - viewportHeight * 0.22f
-        val target = when {
+        // Where the sentence should sit: the middle of the screen, shifted by however far the
+        // reader has deliberately scrolled away from it. `readerScrollOffset` is positive when
+        // they scrolled up (reading ahead of the speaker) and negative when they scrolled down.
+        val centre = readerViewport.first + viewportHeight * 0.5f
+        val desired = centre - readerScrollOffset
+        val sentenceCentre = (sentenceTop + sentenceBottom) / 2f
+        val delta = desired - sentenceCentre
+
+        // Safety net: never let the highlight leave the comfortable band, whatever the reader's
+        // offset is. 18%–82% leaves a little room at both ends.
+        val bandTop = readerViewport.first + viewportHeight * 0.18f
+        val bandBottom = readerViewport.second - viewportHeight * 0.18f
+        val bandCorrection = when {
             sentenceBottom > bandBottom -> sentenceBottom - bandBottom
             sentenceTop < bandTop -> sentenceTop - bandTop
             else -> 0f
         }
-        if (target == 0f) return@LaunchedEffect
+        val target = if (bandCorrection != 0f) bandCorrection else delta
+        // Dead zone: a sentence already within ~6% of centre does not need a nudge. Without this
+        // the page would creep continuously on tiny layout changes, which reads as a slow drift.
+        if (target == 0f || kotlin.math.abs(target) < viewportHeight * 0.06f) return@LaunchedEffect
 
         scrollJob?.cancel()
         scrollJob = scope.launch {
@@ -640,8 +686,23 @@ internal fun ReaderScreen(
                 // rather than scrollBy so the correction is smooth even when it is large.
                 val step = target.coerceIn(-viewportHeight * 0.55f, viewportHeight * 0.55f)
                 listState.animateScrollBy(step)
+                // The band overrode the reader's offset, so that offset is now stale: it still
+                // describes where the page *would* be had the band not intervened. Folding the
+                // correction back in makes the corrected position the new baseline, otherwise
+                // the next sentence computes the same large delta and the page keeps jumping
+                // back to the band every few seconds.
+                if (bandCorrection != 0f) {
+                    readerScrollOffset = (readerScrollOffset + step).coerceIn(-2000f, 2000f)
+                }
             }
         }
+    }
+
+    // A finished or stopped session must not leave a remembered offset behind: the next time
+    // the reader plays, the highlight should be centred again rather than restored to wherever
+    // they had scrolled during the previous session.
+    LaunchedEffect(playback.speaking) {
+        if (!playback.speaking) readerScrollOffset = 0f
     }
 
     // Clear stale bounds when the active paragraph changes so a new paragraph's
