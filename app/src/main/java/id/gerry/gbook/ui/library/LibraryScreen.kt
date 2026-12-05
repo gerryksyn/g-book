@@ -100,7 +100,7 @@ import kotlinx.coroutines.launch
 /**
  * Library content surface with swipeable category tabs.
  *
- * Three tabs (Currently Reading / Want to Read / Finished) implemented as a
+ * Three tabs (Reading / To Read / Finished) implemented as a
  * [HorizontalPager]. Swiping between tabs or tapping a tab header scrolls to
  * the corresponding category page. A light haptic fires when a page lands.
  *
@@ -157,8 +157,21 @@ internal fun LibraryScreen(
     removeTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
-            title = { Text("Remove from library?") },
-            text = { Text("This deletes \"${target.title}\" and its cover from this device. This can't be undone.") },
+            // Dialog titles use the body scale, not the page-heading scale — see the note on
+            // ReviewDialog in MainActivity.
+            title = {
+                Text(
+                    "Remove from library?",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2
+                )
+            },
+            text = {
+                Text(
+                    "This deletes \"${target.title}\" and its cover from this device. This can't be undone.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
             confirmButton = {
                 TextButton(onClick = rememberHapticAction(HapticStyle.Warning) {
                     onRemove(target)
@@ -187,7 +200,7 @@ internal fun LibraryScreen(
             // width so a larger font can never be clipped mid-word ("readin...") — they simply
             // pick the biggest size that fits all three, down to a readable floor.
             val tabLabels = remember(books, categories) {
-                categories.map { category -> "${category.shortLabel} · ${books.count { it.category == category }}" }
+                categories.map { category -> "${category.label} · ${books.count { it.category == category }}" }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val tabFontSize = rememberTabLabelSize(tabLabels, maxWidth, categories.size)
@@ -261,7 +274,7 @@ private fun CategoryPage(
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 128.dp)
+            contentPadding = PaddingValues(top = CategoryContentTopPadding, bottom = 128.dp)
         ) {
             items(books, key = { it.id }) { book ->
                 ListBook(
@@ -278,7 +291,7 @@ private fun CategoryPage(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 128.dp)
+            contentPadding = PaddingValues(top = CategoryContentTopPadding, bottom = 128.dp)
         ) {
             // Uniform tiles, deliberately. An earlier build grew the most recently read book to
             // a "hero" size, which broke the reading order: the eye could not follow a simple
@@ -303,6 +316,15 @@ private fun CategoryPage(
 
 /** Even portrait tiles. Uniform by design: no per-index resizing. */
 private const val FIXED_ASPECT = 0.70f
+
+/**
+ * Breathing room between the category tab row's indicator line and the first row of books.
+ *
+ * The TabRow's indicator sits flush against the bottom of the tab row, and the grid began
+ * immediately below it, so the underline looked like it was touching the top of the cover art.
+ * 14dp gives the indicator a clear band of background to sit in.
+ */
+private val CategoryContentTopPadding = 14.dp
 
 @Composable
 private fun GridBook(
@@ -599,10 +621,15 @@ private fun BookOptionsMenu(
             leadingIcon = { Icon(Icons.Default.Share, null) }
         )
         // Move-to-category: show all three categories, skip the current one.
+        //
+        // Uses the category's single standard name, the same one the Library tabs show, so the
+        // two can never disagree. "Move to Reading" is short enough that the enlarged v0.7.5 type
+        // scale cannot clip it ("Currently Rea...") or wrap it mid-word ("Want to R / ead").
+        // maxLines = 1 with softWrap = false guarantees a single line regardless of scale.
         BookCategory.entries.forEach { targetCategory ->
             if (targetCategory != book.category) {
                 DropdownMenuItem(
-                    { Text("Move to ${targetCategory.label}") },
+                    { Text("Move to ${targetCategory.label}", maxLines = 1, softWrap = false) },
                     onClick = rememberLightHapticAction {
                         onDismiss()
                         onMoveCategory(book, targetCategory)
@@ -641,12 +668,13 @@ internal fun Cover(book: Book, modifier: Modifier) {
 // ---- Tab label (single-line, consistent size) --------------------------------
 
 /**
- * Tab label that never wraps or truncates. Uses [labelSmall] (11sp) — compact
- * enough for the shortened labels ("Reading · 0", "Want to Read · 0", "Finished · 0")
- * to fit on one line across all three tabs in a standard [TabRow].
+ * Tab label that never wraps or truncates. The size is chosen by [rememberTabLabelSize], which
+ * measures the real tab width and picks the largest size that fits all three labels
+ * ("Reading · 1", "To Read · 2", "Finished · 1").
  *
- * The full label ("Currently Reading") is only used in the details sheet and
- * import dialog where space is not constrained.
+ * Every surface that shows a category now uses the same single name ([BookCategory.label]) —
+ * the tabs, the long-press "move to" menu, the details sheet and the import dialog — so the
+ * label can never be clipped in one place and abbreviated in another.
  *
  * overflow = Visible ensures text is never cut off with an ellipsis.
  */

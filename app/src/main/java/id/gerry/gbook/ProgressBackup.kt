@@ -111,7 +111,7 @@ fun restoreProgressCsv(csv: String, localBooks: List<Book>): ProgressRestoreResu
         val restoredFinished = parseCsvBoolean(value("finished")) ?: local.finished
         // Sync category with the restored finished flag so the book lands in the correct
         // library tab. Without this, a restored "finished=true" book would still appear in
-        // "Currently Reading" because category was left untouched from the local copy.
+        // "Reading" because category was left untouched from the local copy.
         val syncedCategory = when {
             restoredFinished -> BookCategory.Finished
             local.category == BookCategory.Finished -> BookCategory.CurrentlyReading

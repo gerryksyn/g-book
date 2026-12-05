@@ -766,7 +766,7 @@ private fun HouseBrandRow() {
 /**
  * Dialog shown after a file is picked for import. The user chooses which
  * library category the new book belongs to before parsing begins.
- * Defaults to Currently Reading, which is the most common destination.
+ * Defaults to [BookCategory.CurrentlyReading] ("Reading"), the most common destination.
  */
 @Composable
 private fun ImportCategoryDialog(
@@ -776,7 +776,13 @@ private fun ImportCategoryDialog(
     var selected by remember { mutableStateOf(BookCategory.CurrentlyReading) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Where should this book go?") },
+        title = {
+            Text(
+                "Where should this book go?",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2
+            )
+        },
         text = {
             Column {
                 BookCategory.entries.forEach { category ->
@@ -812,7 +818,9 @@ private fun ImportCategoryDialog(
                         Text(
                             category.label,
                             style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (selected == category) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (selected == category) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -844,19 +852,36 @@ private fun ReviewDialog(
     var reviewText by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Share your review") },
+        // Dialog type is deliberately NOT the page-heading scale. AlertDialog's title uses
+        // `titleLarge`, which v0.7.5 raised to 26sp for page headings — inside a phone-width
+        // dialog that wrapped "Share your review" onto two lines and made the whole sheet look
+        // like a splash screen. These are the app's standard body sizes instead: a dialog is a
+        // form, not a heading, and it should read at the same weight as the rest of the UI.
+        title = {
+            Text(
+                "Share your review",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2
+            )
+        },
         text = {
             Column {
                 Text(
                     "Write a short review of \"${book.title}\" to include in your share image.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 TextField(
                     value = reviewText,
                     onValueChange = { reviewText = it },
-                    placeholder = { Text("Write your review") },
+                    placeholder = {
+                        Text(
+                            "Write your review",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     maxLines = 6

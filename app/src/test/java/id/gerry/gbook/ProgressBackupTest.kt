@@ -118,6 +118,29 @@ class ProgressBackupTest {
         assertEquals(BookCategory.WantToRead, restored.category)
     }
 
+    /**
+     * A full export -> restore round trip must land every book in the same category it left in.
+     *
+     * This is the compatibility guarantee behind the v0.7.5 category renaming: the display labels
+     * changed ("Currently Reading" -> "Reading"), but the backup format and the enum constant
+     * names did not, so existing backups keep restoring into the right tabs.
+     */
+    @Test
+    fun exportRestoreRoundTripKeepsEveryBookInItsOriginalCategory() {
+        val books = listOf(
+            book(id = "reading").copy(category = BookCategory.CurrentlyReading, finished = false, currentParagraph = 12),
+            book(id = "toRead").copy(category = BookCategory.WantToRead, finished = false, currentParagraph = 0),
+            book(id = "done").copy(category = BookCategory.Finished, finished = true, currentParagraph = 79)
+        )
+
+        val csv = exportProgressCsv(books)
+        val restored = restoreProgressCsv(csv, books).books.associateBy { it.id }
+
+        assertEquals(BookCategory.CurrentlyReading, restored.getValue("reading").category)
+        assertEquals(BookCategory.WantToRead, restored.getValue("toRead").category)
+        assertEquals(BookCategory.Finished, restored.getValue("done").category)
+    }
+
     // ---- v0.7.5 reliability checks -------------------------------------------------
 
     @Test

@@ -11,15 +11,51 @@ package id.gerry.gbook
  * Library category for organisational grouping. Existing books imported before v0.7.0 are
  * migrated: finished books become [Finished], any book with reading progress becomes
  * [CurrentlyReading], and the rest become [WantToRead].
+ *
+ * ## Naming
+ * The category has exactly ONE display name, [label], used everywhere the app shows a category:
+ * the Library tabs, the long-press "move to" menu, the details sheet, the import dialog. The
+ * tabs and the menu used to disagree ("Reading" vs "Currently Reading", "To Read" vs
+ * "Want to Read"), which meant the same category had two names depending on where you met it.
+ *
+ * [shortLabel] still exists for the tab row, where "Reading · 3" needs to be short enough to
+ * fit three across a phone — but it now differs from [label] only by whitespace/case, never by
+ * wording, so the two can never drift apart again.
+ *
+ * ## Persistence
+ * [name] is what gets written to the books JSON (`b.category.name`), and the enum constant
+ * names are part of the on-disk format — renaming a constant would orphan every saved book.
+ * Only [label] and [shortLabel] are display strings and are safe to change.
+ * [fromName] accepts legacy label spellings so older JSON files still resolve.
  */
 enum class BookCategory(val label: String, val shortLabel: String) {
-    CurrentlyReading("Currently Reading", "Reading"),
-    WantToRead("Want to Read", "To Read"),
+    CurrentlyReading("Reading", "Reading"),
+    WantToRead("To Read", "To Read"),
     Finished("Finished", "Finished");
 
     companion object {
-        fun fromName(name: String?): BookCategory =
-            entries.firstOrNull { it.name == name || it.label == name } ?: CurrentlyReading
+        /**
+         * Resolves a category from a persisted value.
+         *
+         * Accepts the enum constant name (the on-disk format), the current label, and the legacy
+         * labels used before v0.7.5 ("Currently Reading", "Want to Read"). The legacy spellings
+         * are kept deliberately: they may still appear in books JSON written by an older build,
+         * and a category that fails to resolve would silently move the book to a different tab.
+         */
+        fun fromName(name: String?): BookCategory {
+            if (name.isNullOrBlank()) return CurrentlyReading
+            val key = name.trim()
+            entries.firstOrNull { it.name == key }?.let { return it }
+            entries.firstOrNull { it.label == key }?.let { return it }
+            entries.firstOrNull { it.shortLabel == key }?.let { return it }
+            // Legacy display labels from before the names were standardised.
+            return when (key.lowercase()) {
+                "currently reading", "reading" -> CurrentlyReading
+                "want to read", "to read", "wanttoread" -> WantToRead
+                "finished", "complete", "completed" -> Finished
+                else -> CurrentlyReading
+            }
+        }
     }
 }
 
