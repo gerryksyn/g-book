@@ -450,7 +450,6 @@ private fun AppHost(
                                     LibraryScreen(
                                         books = ordered,
                                         listView = listView,
-                                        recentSort = recentSort,
                                         onImport = {
                                             if (!importBusy) {
                                                 importBusy = true
@@ -737,6 +736,10 @@ private fun HouseBrandRow() {
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // The logo tile already draws the "G", so the wordmark begins with the hyphen and the two
+        // must sit flush — the previous 8dp spacer made the bar read as "[G] -Book", two separate
+        // elements rather than one word. Verified at 1:1: at zero gap the hyphen's own left side
+        // bearing is exactly enough, and any negative offset starts to overlap the tile border.
         Box(
             Modifier
                 .size(26.dp)
@@ -748,7 +751,6 @@ private fun HouseBrandRow() {
                 modifier = Modifier.size(26.dp)
             )
         }
-        Spacer(Modifier.width(8.dp))
         Text(
             "-Book",
             style = MaterialTheme.typography.titleLarge,

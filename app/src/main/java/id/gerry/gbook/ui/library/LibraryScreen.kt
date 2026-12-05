@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -117,7 +117,6 @@ import kotlinx.coroutines.launch
 internal fun LibraryScreen(
     books: List<Book>,
     listView: Boolean,
-    recentSort: Boolean,
     onImport: () -> Unit,
     onOpen: (Book) -> Unit,
     onMoveCategory: (Book, BookCategory) -> Unit,
@@ -229,7 +228,6 @@ internal fun LibraryScreen(
                 CategoryPage(
                     books = filtered,
                     listView = listView,
-                    recentSort = recentSort,
                     onOpen = onOpen,
                     options = options
                 )
@@ -254,7 +252,6 @@ internal fun LibraryScreen(
 private fun CategoryPage(
     books: List<Book>,
     listView: Boolean,
-    recentSort: Boolean,
     onOpen: (Book) -> Unit,
     options: @Composable (Book, () -> Unit) -> Unit
 ) {
@@ -283,11 +280,16 @@ private fun CategoryPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 128.dp)
         ) {
-            itemsIndexed(books, key = { _, b -> b.id }) { index, book ->
-                val aspect = if (recentSort) recencyAspect(index) else FIXED_ASPECT
+            // Uniform tiles, deliberately. An earlier build grew the most recently read book to
+            // a "hero" size, which broke the reading order: the eye could not follow a simple
+            // left-to-right, top-to-bottom flow, and the second tile in a row started at a
+            // different height than the first. Every card is now identical, so position alone
+            // communicates order — with "Most recently read" the last-opened book is top-left,
+            // the next is top-right, then the second row, and so on.
+            items(books, key = { it.id }) { book ->
                 GridBook(
                     book,
-                    aspect,
+                    FIXED_ASPECT,
                     onOpen,
                     options,
                     Modifier.animateItemPlacement(GBookMotion.standard())
@@ -297,17 +299,10 @@ private fun CategoryPage(
     }
 }
 
-// ---- Pinterest-style recency sizing ------------------------------------------
-
-/** Aspect (width/height): index 0 = smallest value = tallest tile. Shrinks as index grows. */
-private fun recencyAspect(index: Int): Float {
-    val curve = floatArrayOf(0.62f, 0.70f, 0.78f, 0.85f, 0.90f, 0.94f, 0.97f, 0.99f)
-    return if (index < curve.size) curve[index] else 1.00f
-}
-
-private const val FIXED_ASPECT = 0.70f // even portrait for non-recency sorts
-
 // ---- Grid tile ---------------------------------------------------------------
+
+/** Even portrait tiles. Uniform by design: no per-index resizing. */
+private const val FIXED_ASPECT = 0.70f
 
 @Composable
 private fun GridBook(

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.BitmapFactory
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -101,9 +102,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -213,12 +218,38 @@ internal fun ReaderScreen(
             }.getOrDefault(listOf(" "))
         }
     }
-    if (paragraphs == null) {
+
+    // ---- opening gate ---------------------------------------------------------------
+    // Why the previous builds had "no loading screen" at all: the book's text is a plain file on
+    // internal storage, so splitParagraphs() finishes in single-digit milliseconds — usually
+    // before the first frame is even drawn. The loader composable was therefore composed and torn
+    // down between two frames and never got a chance to paint.
+    //
+    // The fix is a deliberate floor on how long the opening screen is visible. Parsing still runs
+    // concurrently and is never delayed; we only hold the *reveal* until the animation has had
+    // time to read as an opening rather than a flicker. Then the loader fades out over its own
+    // paper background — which is pixel-identical to the reading page behind it — so the hand-off
+    // has no flash, no jump and no blank frame.
+    val openedAt = remember(book.id) { SystemClock.elapsedRealtime() }
+    var openingExit by remember(book.id) { mutableStateOf(false) }
+    var openingDone by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id, paragraphs) {
+        if (paragraphs == null) return@LaunchedEffect
+        val floor = if (reduceMotion) OpeningMinVisibleStaticMillis else OpeningMinVisibleMillis
+        val elapsed = SystemClock.elapsedRealtime() - openedAt
+        delay((floor - elapsed).coerceAtLeast(0L))
+        openingExit = true
+        delay(if (reduceMotion) 0L else OpeningFadeMillis)
+        openingDone = true
+    }
+
+    if (paragraphs == null || !openingDone) {
         LoadingPage(
             book = book,
             paper = paper,
             highContrast = settings.highContrast,
-            chromeInsets = chromeInsets
+            chromeInsets = chromeInsets,
+            exiting = openingExit
         )
         return
     }
@@ -730,8 +761,13 @@ internal fun ReaderScreen(
         // Chrome fades in place. A vertical slide would push the top bar partly off the top edge
         // while the system bars are changing, which is exactly what cut the title and the Share /
         // Settings buttons in half when fullscreen was toggled.
+        //
+        // Gated on `revealed` as well as `chrome`: without it the bar is already visible on the
+        // reader's very first composition, so it snaps in at full opacity the instant the opening
+        // screen is removed — a hard cut immediately after a soft fade. Waiting for the reveal
+        // lets the bar fade in alongside the text, so the whole page arrives as one movement.
         AnimatedVisibility(
-            visible = chrome,
+            visible = chrome && revealed,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -768,7 +804,7 @@ internal fun ReaderScreen(
             )
         }
         AnimatedVisibility(
-            visible = chrome && selection == null,
+            visible = chrome && revealed && selection == null,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -853,36 +889,80 @@ private fun paragraphLower(
 }
 
 // ---- Opening state -------------------------------------------------------------
+
 /**
- * Lightweight loading state shown while the book's text is parsed on a background thread.
- * Displays the book cover prominently on the reader's paper background, with title, author,
- * and a progress indicator. When parsing completes, the reader content fades in smoothly
- * via the [revealAlpha] animation — so there is never a blank frame.
+ * How long the opening screen is guaranteed to stay on screen before the reading page is
+ * revealed. Short enough that reopening a book never feels like waiting, long enough that the
+ * wave is unmistakably *moving* rather than a frame that flashed past — the sweeping rim arc
+ * covers about 130° in this window.
+ */
+private const val OpeningMinVisibleMillis = 950L
+
+/**
+ * Floor used when the reader has motion turned off. Not zero: with animations disabled the wave
+ * is a still image, and a still image that appears and vanishes between two frames is
+ * indistinguishable from no loading screen at all. A short, motionless beat is the honest middle
+ * ground — it communicates "opening" without animating anything.
+ */
+private const val OpeningMinVisibleStaticMillis = 350L
+
+/** Duration of the cross-fade from the opening screen into the reading page. */
+private const val OpeningFadeMillis = 320L
+
+/**
+ * The book-opening screen.
+ *
+ * Structure: the book's cover sits above its title and author, and beneath them a circular wave
+ * fills with the app's purple accent — water rising inside a bowl. A wave was chosen over a
+ * spinner deliberately: it has a direction and a destination, so it reads as the book *filling*
+ * rather than as the app *waiting*.
+ *
+ * The page paints exactly the paper colour of the reading page behind it, and it is the only
+ * thing on screen until [exiting] flips. When that happens the content fades and lifts slightly
+ * while the paper itself stays put, so the reading page arrives on an unchanged background —
+ * no white flash, no black gap, no blank frame. See the opening gate in [ReaderScreen] for why
+ * the exit is driven from outside.
  */
 @Composable
 private fun LoadingPage(
     book: Book,
     paper: Color,
     highContrast: Boolean,
-    chromeInsets: ChromeSafeInsets
+    chromeInsets: ChromeSafeInsets,
+    exiting: Boolean
 ) {
     val fg = if (highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
     val sub = if (highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
     val accent = if (highContrast) Color(0xFF17171A) else Color(0xFFCDB7FF)
+    val bowl = if (highContrast) Color(0xFFE7E5EC) else Color(0xFF1A1424)
     val reduceMotion = rememberReduceMotion()
 
     // Gentle entrance so the screen does not pop in: the cover settles upward as it fades in.
+    // Kept short (220ms) on purpose — the destination transition in AppHost already fades and
+    // scales the whole reader in over 300ms, and two stacked fades would leave the wave dim for
+    // most of the time it is on screen.
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
     val enterAlpha by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(if (reduceMotion) 0 else 420, easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reduceMotion) 0 else 220, easing = FastOutSlowInEasing),
         label = "openingAlpha"
     )
     val enterRise by animateFloatAsState(
         targetValue = if (entered) 0f else 18f,
-        animationSpec = tween(if (reduceMotion) 0 else 520, easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reduceMotion) 0 else 340, easing = FastOutSlowInEasing),
         label = "openingRise"
+    )
+    // Exit: content fades out and drifts up a touch, as though the page is settling into place.
+    val exitAlpha by animateFloatAsState(
+        targetValue = if (exiting) 0f else 1f,
+        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis.toInt(), easing = FastOutSlowInEasing),
+        label = "openingExitAlpha"
+    )
+    val exitRise by animateFloatAsState(
+        targetValue = if (exiting) -10f else 0f,
+        animationSpec = tween(if (reduceMotion) 0 else OpeningFadeMillis.toInt(), easing = FastOutSlowInEasing),
+        label = "openingExitRise"
     )
 
     Box(
@@ -900,8 +980,10 @@ private fun LoadingPage(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.graphicsLayer {
-                alpha = enterAlpha
-                translationY = enterRise
+                // Entrance and exit compose into one alpha/offset, so the hand-off never resets
+                // a running animation and therefore never stutters.
+                alpha = enterAlpha * exitAlpha
+                translationY = enterRise + exitRise
             }
         ) {
             // Decode cover on a background thread to avoid jank on the main thread.
@@ -981,12 +1063,13 @@ private fun LoadingPage(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(30.dp))
-            WaveLoadingIndicator(
+            Spacer(Modifier.height(26.dp))
+            CircularWaveLoader(
                 accent = accent,
-                trackColor = if (highContrast) Color(0xFFE2E0E8) else Color(0xFF1B1526)
+                bowlColor = bowl,
+                diameter = 104.dp
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(18.dp))
             Text(
                 text = "Opening your book…",
                 color = sub,
@@ -998,85 +1081,133 @@ private fun LoadingPage(
 }
 
 /**
- * The v0.7.5 book-opening loader: two overlapping purple sine waves rolling inside a rounded
- * track. It replaces the old spinner because a wave has a direction — it reads as the book
- * flowing open — and because it uses the app's accent colour, so the transition from the library
- * to the reading page feels like one continuous surface instead of a black gap.
+ * The book-opening loader: a circular bowl filling with two overlapping purple waves, ringed by a
+ * slowly sweeping accent arc.
  *
- * The whole thing is one [Canvas]: no layout per frame, no allocations in the draw loop beyond
- * the two paths, and it stops existing the moment the text is ready.
+ * A circle rather than a bar, because the circle is the shape the rest of the app already uses for
+ * "something is happening" (progress rings, the finished-book check), and because a bowl of water
+ * has a natural reading: the book is filling up, and when it is full it opens. The sweeping arc
+ * supplies the sense of *time passing* that a symmetric wave alone cannot give — it always has a
+ * leading edge to follow.
+ *
+ * Everything is one [Canvas] with three animated floats: no layout work per frame, no allocation
+ * beyond the two wave paths, and it stops existing the instant the reading page takes over.
+ * Motion-sensitive readers get a static bowl at a fixed level — still legible, never a frozen
+ * "stuck" indicator, because the level itself is a meaningful picture rather than a stopped clock.
  */
 @Composable
-private fun WaveLoadingIndicator(
+private fun CircularWaveLoader(
     accent: Color,
-    trackColor: Color,
-    modifier: Modifier = Modifier
+    bowlColor: Color,
+    modifier: Modifier = Modifier,
+    diameter: Dp = 92.dp
 ) {
     val reduceMotion = rememberReduceMotion()
-    val transition = rememberInfiniteTransition(label = "waveLoader")
+    val transition = rememberInfiniteTransition(label = "openingLoader")
+
+    // Horizontal travel of the waves. One full 2π over 2s keeps the crests moving at a calm,
+    // water-like pace; anything faster reads as agitation.
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
+            animation = tween(2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "wavePhase"
     )
-    // A slow breathing pulse keeps the loader alive even when animations are reduced to a
-    // single static frame, without ever showing a frozen "stuck" bar.
-    val pulse by transition.animateFloat(
-        initialValue = 0.82f,
-        targetValue = 1f,
+    // The water level breathes between two thirds full and near-full. Never empty (that would
+    // read as "nothing has started") and never brimming (that would read as "done, but stuck").
+    val level by transition.animateFloat(
+        initialValue = 0.34f,
+        targetValue = 0.60f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
+            animation = tween(1700, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "wavePulse"
+        label = "waveLevel"
     )
-    val trackWidth = 216.dp
-    val trackHeight = 46.dp
-    Canvas(modifier.size(width = trackWidth, height = trackHeight)) {
-        val w = size.width
-        val h = size.height
-        val radius = h / 2f
-        drawRoundRect(color = trackColor, cornerRadius = CornerRadius(radius, radius))
+    // The rim arc sweeps a full turn. A visible arc of ~85° means there is always a clear leading
+    // edge to follow, which is what turns a symmetric wave into a sense of progress.
+    val spin by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "waveSpin"
+    )
 
+    Canvas(modifier.size(diameter)) {
+        val d = size.minDimension
+        val center = Offset(d / 2f, d / 2f)
+        val strokeWidth = d * 0.040f
+        val radius = d / 2f - strokeWidth / 2f
+        val inner = radius * 2f
+        val top = center.y - radius
+
+        // The bowl. Slightly darker than the paper so the circle reads as a vessel, not a hole.
+        drawCircle(color = bowlColor, radius = radius, center = center)
+
+        // Water, clipped to the bowl so the crests disappear into the rim instead of poking out.
         val clip = Path().apply {
-            addRoundRect(
-                RoundRect(0f, 0f, w, h, CornerRadius(radius, radius))
+            addOval(
+                androidx.compose.ui.geometry.Rect(
+                    offset = Offset(center.x - radius, top),
+                    size = Size(inner, inner)
+                )
             )
         }
         clipPath(clip) {
-            val waves = listOf(
-                WaveLayer(alpha = 0.95f, amplitude = 0.30f, cycles = 1.35f, phaseShift = 0f),
-                WaveLayer(alpha = 0.42f, amplitude = 0.22f, cycles = 1.75f, phaseShift = 1.9f)
+            val layers = listOf(
+                WaveLayer(alpha = 0.92f, amplitude = 0.070f, cycles = 1.15f, phaseShift = 0f),
+                WaveLayer(alpha = 0.40f, amplitude = 0.052f, cycles = 1.55f, phaseShift = 2.1f)
             )
-            waves.forEach { layer ->
+            layers.forEach { layer ->
+                val baseY = top + inner * (1f - level)
                 val path = Path()
-                path.moveTo(0f, h)
+                path.moveTo(center.x - radius, center.y + radius)
                 var x = 0f
-                val step = w / 72f
-                while (x <= w + step) {
-                    val angle = (x / w) * (2 * PI).toFloat() * layer.cycles +
+                val step = inner / 64f
+                while (x <= inner + step) {
+                    val angle = (x / inner) * (2 * PI).toFloat() * layer.cycles +
                         (if (reduceMotion) 0f else phase) + layer.phaseShift
-                    val y = h / 2f + kotlin.math.sin(angle) * (h * layer.amplitude)
-                    path.lineTo(x.coerceAtMost(w), y)
+                    val y = baseY + kotlin.math.sin(angle) * (inner * layer.amplitude)
+                    path.lineTo(
+                        (center.x - radius + x).coerceAtMost(center.x + radius),
+                        y.coerceIn(top, center.y + radius)
+                    )
                     x += step
                 }
-                path.lineTo(w, h)
+                path.lineTo(center.x + radius, center.y + radius)
                 path.close()
-                drawPath(
-                    path = path,
-                    color = accent.copy(alpha = layer.alpha * (if (reduceMotion) 0.8f else pulse))
-                )
+                drawPath(path = path, color = accent.copy(alpha = layer.alpha))
             }
         }
-        drawRoundRect(
-            color = accent.copy(alpha = 0.55f),
-            cornerRadius = CornerRadius(radius, radius),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f)
+
+        // Rim: a faint full circle so the bowl has an edge even at rest. Kept dimmer than the
+        // leading arc on purpose — two equally bright rings would compete and the sweep would
+        // read as decoration rather than motion.
+        drawCircle(
+            color = accent.copy(alpha = 0.20f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = strokeWidth)
         )
+
+        // Leading arc. Static readers skip it rather than showing a parked marker.
+        if (!reduceMotion) {
+            drawArc(
+                color = accent,
+                startAngle = spin - 90f,
+                sweepAngle = 85f,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, top),
+                size = Size(inner, inner),
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            )
+        }
     }
 }
 
