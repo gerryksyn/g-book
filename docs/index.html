@@ -433,9 +433,9 @@
           free, offline, and it never asks for an account.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="assets/apk/G-Book-v0.6.3.apk" download>
+          <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.0.apk" download>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-            Download APK &middot; v0.6.3
+            Download APK &middot; v0.8.0
           </a>
           <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.1-1.47-1.1-1.47-.9-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.88 1.52 2.34 1.08 2.9.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.9-1.29 2.74-1.02 2.74-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
@@ -443,9 +443,9 @@
           </a>
         </div>
         <div class="meta">
-          <span class="chip"><b>v0.6.3</b> &middot; code 22</span>
+          <span class="chip"><b>v0.8.0</b> &middot; code 25</span>
           <span class="chip">Android <b>8.0+</b></span>
-          <span class="chip"><b>18.6 MB</b> &middot; offline</span>
+          <span class="chip"><b>18.7 MB</b> &middot; offline</span>
           <span class="chip">EPUB &middot; PDF</span>
         </div>
       </div>
@@ -623,13 +623,13 @@
           <h2>Install it in a minute</h2>
           <div class="ver">
             <span class="badge">Latest</span>
-            <b>v0.6.3</b>
-            <span style="color:var(--muted);font-size:.9em">versionCode 22</span>
+            <b>v0.8.0</b>
+            <span style="color:var(--muted);font-size:.9em">versionCode 25</span>
           </div>
           <div class="cta" style="margin-top:0">
-            <a class="btn btn-primary" href="assets/apk/G-Book-v0.6.3.apk" download>
+            <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.0.apk" download>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-              Download G-Book-v0.6.3.apk
+              Download G-Book-v0.8.0.apk
             </a>
             <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book/releases/latest" rel="noopener">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 3.4H13L3.6 12.8a2 2 0 0 0 0 2.8l5.8 5.8a2 2 0 0 0 2.8 0l9.4-9.4V4.4a1 1 0 0 0-1-1Z"/><circle cx="16.4" cy="7.6" r="1.3"/></svg>
@@ -637,14 +637,14 @@
             </a>
           </div>
           <ul class="specs">
-            <li><span>File size</span><b>18.6 MB</b></li>
+            <li><span>File size</span><b>18.7 MB</b></li>
             <li><span>Requires</span><b>Android 8.0 (API 26) or newer</b></li>
             <li><span>Targets</span><b>Android 14 (API 34)</b></li>
             <li><span>Package</span><b>id.gerry.gbook</b></li>
           </ul>
           <div class="sha">
             SHA-256
-            <code>9ea237097ee7c039803adbb68ef9926b93ebef0191539c1dbe4ec60ca9ddf264</code>
+            <code>43601e9e69f8c9d7529a4c46418cdc9deac74f983dde2755dcced1ac64e04904</code>
           </div>
         </div>
         <div>
@@ -675,7 +675,15 @@
       </div>
       <div class="log">
         <div class="log-item reveal">
-          <h3>v0.6.3<small>latest</small></h3>
+          <h3>v0.8.0<small>latest</small></h3>
+          <p>Long book titles and author names now fit the long-press menu instead of stopping mid-word. The whole app asks for the fastest display refresh rate, even during the launch fade, and reader scrolling no longer re-scans every sentence in the book on each frame. Cover art is downsampled into a bounded, memory-aware cache; the TTS watchdog can no longer outlive its service, and the wake lock is held only while playback is active.</p>
+        </div>
+        <div class="log-item reveal">
+          <h3>v0.7.5</h3>
+          <p>A large update: haptic feedback, a book-opening animation, floating bottom navigation, modern dark mode with an AMOLED reading page, free-form quote selection and a redesigned share card, dynamic font scaling for long quotes and reviews, backup/restore fixes, synced chapter progress, and a chapter-aware media notification. Later passes made TTS scrolling follow the voice without fighting manual scrolls, moved long-press actions into a bottom sheet, and repaired EPUB chapter parsing for files with unbound namespace prefixes or an external DOCTYPE.</p>
+        </div>
+        <div class="log-item reveal">
+          <h3>v0.6.3</h3>
           <p>Reader top bar no longer clips in fullscreen &mdash; stable safe-area padding keeps the title, chapter, Share and Settings clear of the status bar and display cutout. Opening a book is now a soft cross-dissolve on the same paper instead of a blank white flash, and it respects Android's Reduce Motion setting. Repo root tidied with a per-version phone-test folder.</p>
         </div>
         <div class="log-item reveal">

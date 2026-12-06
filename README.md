@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.6.3.apk](docs/assets/apk/G-Book-v0.6.3.apk) · 18.6 MB · Android 8.0+
+**Download:** [G-Book-v0.8.0.apk](docs/assets/apk/G-Book-v0.8.0.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library.webp" width="200" alt="G-Book library screen"> <img src="docs/assets/shots/reader.webp" width="200" alt="G-Book reader with sentence highlight"> <img src="docs/assets/shots/stats.webp" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share.webp" width="200" alt="G-Book share card">
 
@@ -69,12 +69,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.6.3 (versionCode 22) |
+| Version | 0.8.0 (versionCode 25) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 18.6 MB |
-| SHA-256 | `99c3bad2a76390a8df7a482e12485bdf0c02e11f3d034e352a7717194c6a9cce` |
+| Size | 18.7 MB |
+| SHA-256 | `43601e9e69f8c9d7529a4c46418cdc9deac74f983dde2755dcced1ac64e04904` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -177,6 +177,21 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.8.0**: long-press menu header no longer clips long titles or author names — text shrinks to
+fit and wraps instead of stopping mid-word. The whole app now asks for the display's fastest
+refresh rate, including the launch fade, and scrolling at 120Hz no longer re-scans every sentence
+in the book on each recomposition. Cover art is downsampled and cached with a bounded,
+memory-pressure-aware cache; the TTS watchdog can no longer outlive its service, and the wake lock
+is held only while playback is active.
+
+**0.7.5**: large update — haptic feedback, a book-opening animation, floating bottom navigation,
+modern dark mode with an AMOLED reading page, free-form quote selection, a redesigned share card,
+dynamic font scaling for long quotes and reviews, backup/restore fixes, synced chapter progress,
+and a chapter-aware media notification. Later passes refined TTS scrolling so the highlight walks
+down the page and the page steps only when it reaches the bottom, fixed long-press menu placement
+and truncation, and repaired EPUB chapter parsing for files with unbound namespace prefixes or an
+external DOCTYPE.
 
 **0.6.3**: reader top bar no longer clips when fullscreen is toggled — stable safe-area padding
 keeps the title, chapter, Share and Settings clear of the status bar and display cutout, and the
