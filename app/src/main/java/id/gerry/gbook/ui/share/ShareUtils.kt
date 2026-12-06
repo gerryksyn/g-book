@@ -460,12 +460,13 @@ private fun drawProgressPanel(
         canvas = canvas,
         text = infoText,
         color = 0xFFF7EBDD.toInt(),
-        centerX = metaCenter,
+        anchorX = metaRight,
         topY = metaTop + 264f,
         maxWidth = metaRight - metaLeft,
         maxHeight = 76f,
         baseSize = 32f,
-        typeface = Typeface.SERIF
+        typeface = Typeface.SERIF,
+        alignment = Paint.Align.RIGHT
     )
 
     // ---- divider under the cover row ---------------------------------------------
@@ -692,27 +693,19 @@ private fun drawQuotePanel(
     val metaRight = card.right - 58f
     val metaCenter = (metaLeft + metaRight) / 2f
     drawCenteredText(canvas, "${progress.percent}%", ACCENT, 104f, card.top + 164f, Typeface.NORMAL, metaCenter)
-    drawFittedChapterTitle(
-        canvas = canvas,
-        text = progress.chapterTitle,
-        color = 0xFFF7EBDD.toInt(),
-        centerX = metaCenter,
-        topY = card.top + 192f,
-        maxWidth = metaRight - metaLeft,
-        maxHeight = 52f,
-        baseSize = 28f,
-        typeface = Typeface.DEFAULT_BOLD
-    )
+    // One chapter line only. Two differently styled copies of the same title read as a bug,
+    // and right alignment matches the Share Reading Progress card exactly.
     drawFittedChapterTitle(
         canvas = canvas,
         text = progress.chapterTitle,
         color = 0xDDF8F0FF.toInt(),
-        centerX = metaCenter,
-        topY = card.top + 244f,
+        anchorX = metaRight,
+        topY = card.top + 196f,
         maxWidth = metaRight - metaLeft,
-        maxHeight = 60f,
+        maxHeight = 76f,
         baseSize = 30f,
-        typeface = Typeface.SERIF
+        typeface = Typeface.SERIF,
+        alignment = Paint.Align.RIGHT
     )
     drawConceptProgressBar(
         canvas,
@@ -959,18 +952,19 @@ private fun drawFittedChapterTitle(
     canvas: Canvas,
     text: String,
     color: Int,
-    centerX: Float,
+    anchorX: Float,
     topY: Float,
     maxWidth: Float,
     maxHeight: Float,
     baseSize: Float,
     typeface: Typeface,
+    alignment: Paint.Align = Paint.Align.CENTER,
     lineSpacing: Float = 1.18f
 ) {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         this.typeface = typeface
-        textAlign = Paint.Align.CENTER
+        textAlign = alignment
     }
     val clean = text.replace(Regex("\\s+"), " ").trim().ifEmpty { " " }
     var lines = listOf(clean)
@@ -988,7 +982,7 @@ private fun drawFittedChapterTitle(
     val lineHeight = paint.textSize * lineSpacing
     var baseline = topY + paint.textSize
     lines.forEach { line ->
-        canvas.drawText(line, centerX, baseline, paint)
+        canvas.drawText(line, anchorX, baseline, paint)
         baseline += lineHeight
     }
 }

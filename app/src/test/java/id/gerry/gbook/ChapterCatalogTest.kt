@@ -68,7 +68,7 @@ class ChapterCatalogTest {
     fun nearDuplicatesAtTheSameTargetKeepTheDescriptiveTitle() {
         val raw = listOf(
             chapter("Chapter Thirteen: Alicia", 120, id = "ch13-full"),
-            chapter("Chapter Thirteen", 120, id = "ch13-short"),
+            chapter("Chapter Thirteen", 124, id = "ch13-short"),
             chapter("Chapter Fourteen", 130, id = "ch14")
         )
         val map = ChapterCatalog.build(raw, 200)
@@ -76,6 +76,16 @@ class ChapterCatalogTest {
         assertEquals(listOf("Chapter Thirteen: Alicia", "Chapter Fourteen"), map.labels)
         assertEquals("ch13-full", map.navigationId(0))
         assertEquals(2, map.count)
+    }
+
+    @Test
+    fun numericPrefixesDoNotMergeDifferentChapters() {
+        val raw = listOf(
+            chapter("Chapter 1", 0, id = "one"),
+            chapter("Chapter 10", 80, id = "ten"),
+            chapter("Chapter 11", 160, id = "eleven")
+        )
+        assertEquals(3, ChapterCatalog.build(raw, 240).count)
     }
 
     @Test

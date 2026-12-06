@@ -82,18 +82,38 @@ internal object ChapterCatalog {
         //  1. several nav anchors pointing at the SAME paragraph/anchor, where one title is a
         //     fuller version of the other ("Chapter Thirteen: Alicia" / "Chapter Thirteen");
         //  2. the same title repeated elsewhere in the TOC.
-        val merged = mutableListOf<Chapter>()
+        val byTarget = mutableListOf<Chapter>()
         authored.sortedBy { it.startParagraph }.forEach { chapter ->
-            val targetTwin = merged.indexOfFirst { existing ->
+            val targetTwin = byTarget.indexOfFirst { existing ->
                 existing.startParagraph == chapter.startParagraph &&
-                    ((existing.navigationId.isNotBlank() &&
-                        existing.navigationId == chapter.navigationId) ||
-                        isPrefixTitle(existing.title, chapter.title))
+                    existing.navigationId.isNotBlank() &&
+                    existing.navigationId == chapter.navigationId
             }
             when {
-                targetTwin < 0 -> merged += chapter
-                keyOf(chapter.title).length > keyOf(merged[targetTwin].title).length ->
-                    merged[targetTwin] = chapter // keep the more descriptive name
+                targetTwin < 0 -> byTarget += chapter
+                keyOf(chapter.title).length > keyOf(byTarget[targetTwin].title).length ->
+                    byTarget[targetTwin] = chapter // keep the more descriptive name
+                else -> Unit
+            }
+        }
+
+        // A publisher often emits TOC entries for both the short and the long form of one
+        // chapter ("Thirteen" and "Thirteen: Alicia Berenson's Diary") at slightly different
+        // anchors. Those anchors need not be identical, so merge prefix-related titles across
+        // the whole book, keeping the earlier position and the more descriptive title.
+        val merged = mutableListOf<Chapter>()
+        byTarget.forEach { chapter ->
+            val twin = merged.indexOfFirst { isPrefixTitle(it.title, chapter.title) }
+            when {
+                twin < 0 -> merged += chapter
+                ChapterTitles.clean(chapter.title).length >
+                    ChapterTitles.clean(merged[twin].title).length -> {
+                    val earlier = merged[twin]
+                    merged[twin] = earlier.copy(
+                        title = chapter.title,
+                        navigationId = chapter.navigationId
+                    )
+                }
                 else -> Unit
             }
         }
@@ -151,11 +171,22 @@ internal object ChapterCatalog {
     /** Case, punctuation and spelling of "Twenty-One" vs "Twenty-one" must not create twins. */
     private fun keyOf(title: String): String = KEY_NOISE.replace(title.lowercase(), "")
 
-    /** True when one title is the other with extra detail, e.g. "Chapter 13" / "Chapter 13: Alicia". */
+    /**
+     * True when one title is the other with extra detail, e.g. "Thirteen" / "Thirteen: Alicia".
+     * The next character after the shared prefix must be a separator, so "Chapter 1" is NOT
+     * treated as a prefix of "Chapter 10" — those are different chapters.
+     */
     private fun isPrefixTitle(a: String, b: String): Boolean {
-        val first = keyOf(a)
-        val second = keyOf(b)
-        return first.isNotBlank() && second.isNotBlank() &&
-            (first.startsWith(second) || second.startsWith(first))
+        val first = ChapterTitles.clean(a).lowercase()
+        val second = ChapterTitles.clean(b).lowercase()
+        if (first.isEmpty() || second.isEmpty()) return false
+        if (first == second) return true
+        if (second.startsWith(first) && first.length < second.length) {
+            return !second[first.length].isLetterOrDigit()
+        }
+        if (first.startsWith(second) && second.length < first.length) {
+            return !first[second.length].isLetterOrDigit()
+        }
+        return false
     }
 }

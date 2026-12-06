@@ -1310,7 +1310,14 @@ private fun OpeningIconFill(
         }
     }
 
-    val bitmap = icon ?: return
+    val bitmap = icon
+    if (bitmap == null) {
+        // The bitmap decodes asynchronously. Without a placeholder the Canvas did not exist on
+        // the first frames, so the whole text block below it jumped down when the icon appeared.
+        // Reserve the exact same footprint until the real icon is ready.
+        Spacer(Modifier.size(side))
+        return
+    }
     val image = remember(bitmap) { bitmap.asImageBitmap() }
     val level = progress.coerceIn(0f, 1f)
 

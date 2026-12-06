@@ -178,7 +178,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         fontSize = fs(28f),
                         lineHeight = fs(36f),
                         fontFamily = FontFamily.Serif,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.End,
                         // Long authored titles wrap here instead of being cut mid-word. The
                         // rendered PNG uses drawFittedChapterTitle with the same rule.
                         maxLines = 4,

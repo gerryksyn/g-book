@@ -60,16 +60,16 @@ class ProgressBackupTest {
 
     @Test
     fun legacyChapterNumberDisambiguatesSimilarTitles() {
-        // ChapterCatalog now removes exact title twins, so distinct authored labels are used
-        // here to keep testing the legacy number-based restore fallback.
+        // ChapterCatalog now merges prefix-related titles, so unrelated labels are used here
+        // to keep testing the legacy number-based restore fallback.
         val similarChapters = listOf(
-            Chapter("Introduction", 0, 9, navigationId = "0"),
-            Chapter("Introduction (Part Two)", 10, 19, navigationId = "1")
+            Chapter("Prologue", 0, 9, navigationId = "0"),
+            Chapter("Interlude", 10, 19, navigationId = "1")
         )
         val local = book().copy(chapters = similarChapters, paragraphCount = 20)
         val csv = """
             book_id,title,author,current_paragraph,paragraph_count,active_chapter,active_chapter_title,finished,listening_ms,last_read_at
-            book,Book,Author,10,20,2,Introduction (Part Two),false,0,0
+            book,Book,Author,10,20,2,Interlude,false,0,0
         """.trimIndent()
 
         val restored = restoreProgressCsv(csv, listOf(local)).books.single()
