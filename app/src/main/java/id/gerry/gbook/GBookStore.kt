@@ -11,6 +11,9 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import id.gerry.gbook.BookCategory
 import org.json.JSONArray
@@ -391,7 +394,19 @@ class GBookStore(private val context: Context) {
                 chapters += navigation.mapNotNull { point ->
                     val target = resolveNavigationTarget(point.href, documentStarts, documentSources)
                         ?: return@mapNotNull null
-                    Chapter(point.title, target, target, point.depth, point.navigationId)
+                    val chapterIndex = chapters.size
+                    // A nav label of "001" or "chapter_04" carries no information. Try the
+                    // document's own heading before settling for the generated "Chapter N".
+                    val title = if (point.needsHeadingLookup) {
+                        val documentPath = navigationDocumentPath(point.href, documentStarts.keys)
+                        val fromDocument = documentPath
+                            ?.let { documentSources[it] }
+                            ?.let { extractChapterTitle(it, chapterIndex) }
+                        fromDocument?.takeIf { it.isNotBlank() } ?: point.title
+                    } else {
+                        point.title
+                    }
+                    Chapter(title, target, target, point.depth, point.navigationId)
                 }.let { points ->
                     points.mapIndexed { index, chapter ->
                         val nextStart = points.drop(index + 1)
@@ -571,6 +586,13 @@ class GBookStore(private val context: Context) {
         return documentStart + paragraphsBeforeAnchor
     }
 
+    /** Finds which spine document an authored navigation href points at. */
+    private fun navigationDocumentPath(href: String, documentPaths: Set<String>): String? {
+        val path = decodeEpubHref(href).substringBefore('#').removePrefix("./")
+        return documentPaths.firstOrNull { it == path }
+            ?: documentPaths.firstOrNull { it.equals(path, ignoreCase = true) }
+    }
+
     private fun decodeEpubHref(href: String): String = runCatching {
         java.net.URLDecoder.decode(href.replace("+", "%2B"), Charsets.UTF_8.name())
     }.getOrDefault(href).replace("&amp;", "&")
@@ -592,15 +614,16 @@ class GBookStore(private val context: Context) {
      * it is only used when there is no heading at all.
      */
     private fun extractChapterTitle(html: String, index: Int): String {
-        val heading = Regex("<(h[1-3])\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(2)?.let(::stripHtml)?.trim()
-        if (!heading.isNullOrBlank()) return heading
-        val documentTitle = Regex("<title\\b[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(1)?.let(::stripHtml)?.trim()
-        if (!documentTitle.isNullOrBlank()) return documentTitle
-        val deepHeading = Regex("<(h[4-6])\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(2)?.let(::stripHtml)?.trim()
-        if (!deepHeading.isNullOrBlank()) return deepHeading
+        val candidates = mutableListOf<String>()
+        listOf("h[1-3]", "title", "h[4-6]").forEach { tag ->
+            Regex("<($tag)\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
+                .findAll(html)
+                .forEach { match -> candidates += stripHtml(match.groupValues[2]).trim() }
+        }
+        // "Chapter 001" is no better than "001". Skip ids and bare numbers; keep the first
+        // heading that actually names something.
+        candidates.firstOrNull { it.isNotBlank() && !ChapterTitles.isPlaceholder(it) }
+            ?.let { return ChapterTitles.normalize(it, index) }
         return "Chapter ${index + 1}"
     }
 
@@ -696,7 +719,40 @@ class GBookStore(private val context: Context) {
 
     private fun parsePdf(file: File, id: String): ParsedText {
         if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
-        val text = runCatching { PDDocument.load(file).use { PDFTextStripper().getText(it) } }.getOrDefault("")
+        var chapters = emptyList<Chapter>()
+        val text = runCatching {
+            PDDocument.load(file).use { document ->
+                // A page marker lets us translate a bookmark's page into the paragraph index every
+                // progress surface uses, without guessing from the raw text alone.
+                val pages = PdfChapterDetector.splitPages(
+                    PDFTextStripper()
+                        .apply { pageEnd = PdfChapterDetector.PAGE_MARKER }
+                        .getText(document)
+                )
+                val starts = PdfChapterDetector.paragraphStarts(pages)
+                // Bookmarks are authored by the publisher and are far more reliable than heading
+                // detection. Only fall back to scanning text when the PDF has no usable outline.
+                val outline = pdfOutlineChapters(document, starts)
+                val candidates = (if (outline.isNotEmpty()) outline else PdfChapterDetector.detect(pages, starts))
+                    .filter { it.paragraphStart in 0 until starts.last().coerceAtLeast(1) }
+                    .sortedBy { it.paragraphStart }
+                    .distinctBy { it.paragraphStart }
+                chapters = candidates.mapIndexed { index, candidate ->
+                    val next = candidates.drop(index + 1)
+                        .firstOrNull { it.paragraphStart > candidate.paragraphStart }
+                        ?.paragraphStart
+                        ?: starts.last()
+                    Chapter(
+                        title = candidate.title,
+                        startParagraph = candidate.paragraphStart,
+                        endParagraph = (next - 1).coerceAtLeast(candidate.paragraphStart),
+                        depth = candidate.depth,
+                        navigationId = "pdf:$index"
+                    )
+                }
+                pages.joinToString("\n")
+            }
+        }.getOrDefault("")
         var cover: String? = null
         runCatching {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
@@ -715,7 +771,43 @@ class GBookStore(private val context: Context) {
                 }
             }
         }
-        return ParsedText(text, coverPath = cover)
+        return ParsedText(text, coverPath = cover, chapters = chapters)
+    }
+
+    /**
+     * Reads a PDF's bookmark outline into the same chapter shape EPUBs produce.
+     *
+     * Destination page numbers in PDFBox are zero-based. Anything unresolvable is placed at the
+     * start of the book rather than dropped — a slightly misplaced real title is still more useful
+     * than a generated "Chapter N".
+     */
+    private fun pdfOutlineChapters(
+        document: PDDocument,
+        starts: IntArray
+    ): List<PdfChapterCandidate> {
+        val result = mutableListOf<PdfChapterCandidate>()
+
+        fun walk(node: PDOutlineNode, depth: Int) {
+            var item: PDOutlineItem? = runCatching { node.firstChild }.getOrNull()
+            var guard = 0
+            while (item != null && guard++ < 1000) {
+                val current: PDOutlineItem = item
+                val title = ChapterTitles.normalize(
+                    runCatching { current.title }.getOrNull().orEmpty(),
+                    result.size
+                )
+                val pageIndex = runCatching {
+                    (current.destination as? PDPageDestination)?.findPageNumber()
+                }.getOrNull() ?: -1
+                val paragraph = if (pageIndex in 0 until starts.size) starts[pageIndex] else 0
+                result += PdfChapterCandidate(title, paragraph, depth, pageIndex)
+                if (current.hasChildren()) walk(current, depth + 1)
+                item = runCatching { current.nextSibling }.getOrNull()
+            }
+        }
+
+        runCatching { document.documentCatalog.documentOutline?.let { walk(it, 0) } }
+        return result
     }
 
     // ---- covers -----------------------------------------------------------------------

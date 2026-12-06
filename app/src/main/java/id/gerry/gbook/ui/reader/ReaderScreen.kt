@@ -147,6 +147,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.gerry.gbook.Book
+import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.splitParagraphs
@@ -2500,27 +2501,51 @@ private fun ChaptersDialog(
             val chapterListState = rememberLazyListState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
             LazyColumn(Modifier.height(360.dp), state = chapterListState) {
                 itemsIndexed(labels) { i, label ->
-                        val isCurrent = i == current
-                        Row(
-                            Modifier.fillMaxWidth().clickable { hapticPick(i) }
-                                .padding(
-                                    top = 12.dp,
-                                    bottom = 12.dp,
-                                    start = (4 + depths.getOrElse(i) { 0 }.coerceIn(0, 6) * 18).dp,
-                                    end = 4.dp
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                    val isCurrent = i == current
+                    Row(
+                        Modifier.fillMaxWidth().clickable { hapticPick(i) }
+                            .padding(
+                                top = 12.dp,
+                                bottom = 12.dp,
+                                start = (4 + depths.getOrElse(i) { 0 }.coerceIn(0, 6) * 18).dp,
+                                end = 4.dp
+                            ),
+                        // Top alignment matters: a long title wraps, and a centred number would
+                        // sit halfway down those wrapped lines instead of beside the first one.
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.Top) {
+                            // The number owns a fixed column. Wrapped title lines live in the
+                            // second column, so they can never slide underneath the number.
                             Text(
-                                chapterMenuLabel(label, i),
+                                "${i + 1}",
+                                Modifier.width(30.dp),
+                                textAlign = TextAlign.End,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                ChapterTitles.menuTitle(label, i),
                                 Modifier.weight(1f),
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 13.sp,
                                 lineHeight = 17.sp
                             )
-                            if (isCurrent) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
                         }
+                        if (isCurrent) {
+                            Icon(
+                                Icons.Filled.Check,
+                                null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -2528,10 +2553,3 @@ private fun ChaptersDialog(
     )
 }
 
-/** Compact chapter-picker text: remove the redundant word without altering the saved title. */
-private fun chapterMenuLabel(label: String, index: Int): String =
-    label.replace(Regex("(?i)\\bchapters?\\b"), "")
-        .replace(Regex("^[\\s:–—-]+|[\\s:–—-]+$"), "")
-        .replace(Regex("\\s{2,}"), " ")
-        .trim()
-        .ifEmpty { "${index + 1}" }

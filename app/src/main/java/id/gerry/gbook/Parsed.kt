@@ -18,7 +18,8 @@ internal data class ParsedText(
     override val rawText: String,
     override val title: String? = null,
     override val author: String? = null,
-    override val coverPath: String? = null
+    override val coverPath: String? = null,
+    override val chapters: List<Chapter> = emptyList()
 ) : ParsedBook()
 
 /** Structured EPUB result with metadata + cover. */

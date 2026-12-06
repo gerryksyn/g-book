@@ -11,7 +11,9 @@ internal data class EpubNavigationPoint(
     val href: String,
     val depth: Int,
     /** Stable authored hierarchy path, for example `0/2/1`. */
-    val navigationId: String = ""
+    val navigationId: String = "",
+    /** True when the authored label was an id/number, so the document heading should be tried. */
+    val needsHeadingLookup: Boolean = false
 )
 
 /** Parses the publication-authored table of contents while preserving its nesting order. */
@@ -87,7 +89,16 @@ internal object EpubNavigationParser {
             ?.getAttribute("src")
             ?.trim()
         if (!label.isNullOrBlank() && !href.isNullOrBlank()) {
-            output += EpubNavigationPoint(label, href, depth, navigationId)
+            // An TOC label of "001" or "chapter_04" is an id, not a chapter name. Normalise it
+            // here so every consumer sees a readable title, and flag it so the importer can try
+            // the document's own <h1> before accepting "Chapter N".
+            output += EpubNavigationPoint(
+                ChapterTitles.normalize(label, output.size),
+                href,
+                depth,
+                navigationId,
+                ChapterTitles.isPlaceholder(label)
+            )
         }
         navPoint.childElements("navPoint").forEachIndexed { index, child ->
             parseNavPoint(child, depth + 1, "$navigationId/$index", output)
@@ -125,7 +136,13 @@ internal object EpubNavigationParser {
                 ?: link?.getAttribute("title")?.cleanLabel()?.takeIf { it.isNotBlank() }
             val href = link?.getAttribute("href")?.trim()
             if (!label.isNullOrBlank() && !href.isNullOrBlank()) {
-                output += EpubNavigationPoint(label, href, depth, navigationId)
+                output += EpubNavigationPoint(
+                    ChapterTitles.normalize(label, output.size),
+                    href,
+                    depth,
+                    navigationId,
+                    ChapterTitles.isPlaceholder(label)
+                )
             }
             item.childElements("ol").forEach { parseOrderedList(it, depth + 1, navigationId, output) }
         }
@@ -208,7 +225,13 @@ internal object EpubNavigationParser {
                 val href = match.groupValues[1].trim()
                 val label = match.groupValues[2].cleanLabel()
                 if (href.isNotBlank() && label.isNotBlank()) {
-                    points += EpubNavigationPoint(label, href, 0, index.toString())
+                    points += EpubNavigationPoint(
+                        ChapterTitles.normalize(label, index),
+                        href,
+                        0,
+                        index.toString(),
+                        ChapterTitles.isPlaceholder(label)
+                    )
                 }
             }
             if (points.isNotEmpty()) return points
@@ -217,7 +240,13 @@ internal object EpubNavigationParser {
             val label = match.groupValues[1].cleanLabel()
             val href = match.groupValues[2].trim()
             if (label.isNotBlank() && href.isNotBlank()) {
-                points += EpubNavigationPoint(label, href, 0, index.toString())
+                points += EpubNavigationPoint(
+                    ChapterTitles.normalize(label, index),
+                    href,
+                    0,
+                    index.toString(),
+                    ChapterTitles.isPlaceholder(label)
+                )
             }
         }
         return points

@@ -142,6 +142,28 @@ class ChapterProgressSyncTest {
      * Backup writes the chapter from the same map, so restoring must land on the same chapter the
      * reader was showing — including when the saved row carries a hierarchy id.
      */
+    /**
+     * A repaired title must be the one every surface sees: header, Stats, share cards and the
+     * media notification (which shortens it with compactChapterLabel). None of them may fall
+     * back to the raw "chapter_04" id.
+     */
+    @Test
+    fun repairedTitleReachesEveryProgressSurface() {
+        val repaired = listOf(
+            Chapter("Chapter 1", 0, 9, navigationId = "ch1"),
+            Chapter("Chapter 2", 10, 19, navigationId = "ch2"),
+            Chapter("Chapter 3", 20, 24, navigationId = "ch3"),
+            Chapter(ChapterTitles.normalize("chapter_04", 3), 25, 39, navigationId = "ch4")
+        )
+        val sample = book(currentParagraph = 25, paragraphCount = 40).copy(chapters = repaired)
+        val progress = readingProgress(sample)
+
+        assertEquals("Chapter 4", progress.chapterTitle)
+        assertEquals(4, progress.chapterNumber)
+        assertEquals("4", id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber))
+        assertEquals("ch4", chapterProgress(sample).navigationId(3))
+    }
+
     @Test
     fun backupRoundTripPreservesTheChapterTheReaderWasShowing() {
         val original = book(currentParagraph = 30, currentChapterId = "ch2")
