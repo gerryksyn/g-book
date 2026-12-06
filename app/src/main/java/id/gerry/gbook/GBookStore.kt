@@ -235,7 +235,7 @@ class GBookStore(private val context: Context) {
         book.coverPath?.let { runCatching { File(it).delete() } }
     }
 
-    fun recordListening(bookId: String, startedAt: Long, endedAt: Long) {
+    fun recordListening(startedAt: Long, endedAt: Long) {
         if (startedAt <= 0 || endedAt <= startedAt) return
         val zone = ZoneId.systemDefault()
         var cursor = startedAt
@@ -277,7 +277,7 @@ class GBookStore(private val context: Context) {
      */
     fun recordListeningSession(book: Book, deltaMs: Long, nowMillis: Long): Book {
         if (deltaMs <= 0) return book
-        recordListening(book.id, (nowMillis - deltaMs).coerceAtLeast(0), nowMillis)
+        recordListening((nowMillis - deltaMs).coerceAtLeast(0), nowMillis)
         return book.copy(listeningMs = book.listeningMs + deltaMs, lastReadAt = nowMillis)
     }
 
@@ -366,7 +366,7 @@ class GBookStore(private val context: Context) {
                 // carries <meta name="cover" content="<manifest-id>"/> which maps, through
                 // <manifest><item id=... href=... media-type=image/.../>, to the image file.
                 // The item href is relative to the folder the OPF lives in inside the zip.
-                val coverImageEntry = resolveOpfCover(zip, entries, opfEntry, opf)
+                val coverImageEntry = resolveOpfCover(entries, opfEntry, opf)
                 if (coverImageEntry != null) {
                     cover = extractCover(zip, coverImageEntry, id)
                 }
@@ -378,7 +378,7 @@ class GBookStore(private val context: Context) {
                 val documentStarts = mutableMapOf<String, Int>()
                 val documentSources = mutableMapOf<String, String>()
                 var paragraphStart = 0
-                orderedDocuments.forEachIndexed { index, entry ->
+                orderedDocuments.forEach { entry ->
                     val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
                     val chapterText = normalizeText(stripHtml(sourceHtml))
                     if (chapterText.isNotBlank()) {
@@ -397,7 +397,7 @@ class GBookStore(private val context: Context) {
                     val chapterIndex = chapters.size
                     // A nav label of "001" or "chapter_04" carries no information. Try the
                     // document's own heading before settling for the generated "Chapter N".
-                    val title = if (point.needsHeadingLookup) {
+                    val chapterTitle = if (point.needsHeadingLookup) {
                         val documentPath = navigationDocumentPath(point.href, documentStarts.keys)
                         val fromDocument = documentPath
                             ?.let { documentSources[it] }
@@ -406,7 +406,7 @@ class GBookStore(private val context: Context) {
                     } else {
                         point.title
                     }
-                    Chapter(title, target, target, point.depth, point.navigationId)
+                    Chapter(chapterTitle, target, target, point.depth, point.navigationId)
                 }.let { points ->
                     points.mapIndexed { index, chapter ->
                         val nextStart = points.drop(index + 1)
@@ -438,7 +438,7 @@ class GBookStore(private val context: Context) {
             // ZIP path looks like a cover (filename contains "cover"), then any image item
             // whose path mentions cover/front/title.
             if (cover == null) {
-                val ofDir = opfDir(zip, entries)
+                val ofDir = opfDir(entries)
                 val imageEntry = entries.firstOrNull {
                     !it.isDirectory && COVER_IMAGE_EXTS.any { e -> it.name.endsWith(e, true) } &&
                         (it.name.contains("cover", true) ||
@@ -633,7 +633,6 @@ class GBookStore(private val context: Context) {
      * whichever image manifest item looks like a cover.
      */
     private fun resolveOpfCover(
-        zip: ZipFile,
         entries: List<ZipEntry>,
         opfEntry: ZipEntry,
         opf: String
@@ -678,7 +677,7 @@ class GBookStore(private val context: Context) {
     }
 
     /** Directory of the first OPF entry within the zip, with trailing slash, or null if none. */
-    private fun opfDir(zip: ZipFile, entries: List<ZipEntry>): String? =
+    private fun opfDir(entries: List<ZipEntry>): String? =
         entries.firstOrNull { it.name.endsWith(".opf", true) }?.name
             ?.substringBeforeLast('/', missingDelimiterValue = "")
             ?.takeIf { it.isNotEmpty() }

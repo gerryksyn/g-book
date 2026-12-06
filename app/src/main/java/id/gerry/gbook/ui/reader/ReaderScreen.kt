@@ -340,9 +340,9 @@ internal fun ReaderScreen(
     // ---- TTS auto-follow -------------------------------------------------------------
     // The page behaves like a page while listening, not like a teleprompter: the highlight walks
     // DOWN the screen as speech advances, and the page only steps when the highlight reaches the
-    // bottom area. When it does step, the sentence it moved for is placed in the upper third of
-    // the screen, so the eye travels back up to a comfortable line instead of chasing the bottom
-    // edge. That is the whole of the "highlight sits too low" fix.
+    // bottom area. When it does step, the sentence it moved for is placed near the top of the
+    // page, so the eye travels back up to the first lines of the screen instead of chasing the
+    // bottom edge. That is the whole of the "highlight sits too low" fix.
     //
     // There is exactly ONE scroll mechanism for playback (the effect further down), plus one
     // independent one for the reader's own hands (the drag/fling observer). The follower reacts
@@ -417,8 +417,9 @@ internal fun ReaderScreen(
      *
      *  1. The sentence is comfortably on screen and playback was already running: do nothing. The
      *     highlight is allowed to walk down the page, which is what makes it read as a page.
-     *  2. The sentence has reached the bottom area: glide it back up to the focus line, so the
-     *     reader's eye lands in the upper third instead of at the very bottom edge.
+     *  2. The sentence has reached the bottom area: glide it back up to the focus line near the
+     *     top, so the reader's eye lands on the first lines of the page instead of at the very
+     *     bottom edge.
      *  3. The reader scrolled away, or playback just resumed: bring the paragraph back if it left
      *     the screen at all, then settle the sentence on the focus line.
      *
@@ -1475,11 +1476,12 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
 /**
  * Where the spoken sentence sits once the page has stepped.
  *
- * The upper third, not the bottom edge: the highlight is allowed to walk down the page, and when
- * it reaches the bottom area the page moves it back up here. That keeps the sentence being read
- * comfortably in view instead of pinned to the very bottom of the screen.
+ * Near the top of the page, not the middle and not the bottom edge. The highlight is allowed to
+ * walk down the page, and when it reaches the bottom area the page moves it back up here, so the
+ * text always reads from the top downwards instead of starting halfway down the screen. The small
+ * gap above leaves room for the top bar when the chrome is showing.
  */
-private const val FollowFocusFraction = 0.30f
+private const val FollowFocusFraction = 0.16f
 
 /** Above this line the highlight counts as having scrolled out of the top of the page. */
 private const val FollowBandTopFraction = 0.10f
