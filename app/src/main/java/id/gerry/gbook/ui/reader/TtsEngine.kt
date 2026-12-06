@@ -21,8 +21,6 @@ internal class TtsEngine(context: Context) {
 
     interface Listener {
         fun onSpeechStart()
-        /** Highlights the character range the engine is currently speaking within this utterance. */
-        fun onRangeStart(utteranceId: String, start: Int, end: Int) {}
         /** An utterance with [utteranceId] truly finished speaking (engine callback or timeout). */
         fun onUtteranceDone(utteranceId: String)
         fun onError(what: String)
@@ -73,11 +71,6 @@ internal class TtsEngine(context: Context) {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     if (utteranceId == lastFlushedId) pendingUtteranceId = utteranceId
-                }
-
-                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                    val id = utteranceId ?: pendingUtteranceId ?: return
-                    handler.post { listener?.onRangeStart(id, start, end) }
                 }
 
                 override fun onDone(utteranceId: String?) {

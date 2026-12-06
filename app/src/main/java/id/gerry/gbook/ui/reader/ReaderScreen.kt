@@ -249,7 +249,6 @@ internal fun ReaderScreen(
     // It is now mounted for as long as it is needed and no longer: during this parse phase there
     // is no reader to draw behind it, and once paragraphs exist the loader stays on top of the
     // reader (see the hand-off further down) until the reading page has genuinely laid out.
-    val openedAt = remember(book.id) { SystemClock.elapsedRealtime() }
 
     if (paragraphs == null) {
         LoadingPage(
@@ -299,9 +298,10 @@ internal fun ReaderScreen(
     var readerViewport by remember { mutableStateOf(0f to 0f) }
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
-    // Active sentence's pixel bounds in root coordinates. Updated continuously by
-    // onActiveSentenceLayout while TTS is speaking so auto-scroll can center it.
-    var activeSentenceBounds by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    // Active sentence's pixel bounds in root coordinates, tagged with the sentence they belong
+    // to. The tag matters: the follower must never act on the previous sentence's numbers, and
+    // without it a page step could be computed from stale geometry right after a highlight move.
+    var activeSentenceBounds by remember { mutableStateOf<SpokenBounds?>(null) }
 
     DisposableEffect(book.id) {
         val connection = object : ServiceConnection {
@@ -338,33 +338,35 @@ internal fun ReaderScreen(
     // All scroll helpers are launched on the UI [scope] so service-side TTS callbacks can keep
     // the highlighted sentence visible without blocking composition.
     // ---- TTS auto-follow -------------------------------------------------------------
-    // The reading page must behave like a page, not like a teleprompter: the highlight walks
-    // DOWN the screen as speech advances, and the page only moves when the highlight would
-    // otherwise run off the bottom. Earlier builds tried to keep the sentence centred, which
-    // meant a scroll on essentially every sentence change — that is the "scrolls up on every
-    // highlight change" complaint.
+    // The page behaves like a page while listening, not like a teleprompter: the highlight walks
+    // DOWN the screen as speech advances, and the page only steps when the highlight reaches the
+    // bottom area. When it does step, the sentence it moved for is placed in the upper third of
+    // the screen, so the eye travels back up to a comfortable line instead of chasing the bottom
+    // edge. That is the whole of the "highlight sits too low" fix.
     //
-    // There is now exactly ONE scroll mechanism for playback (the effect below), plus one
-    // independent one for the reader's own hands (the drag/fling observer).
+    // There is exactly ONE scroll mechanism for playback (the effect further down), plus one
+    // independent one for the reader's own hands (the drag/fling observer). The follower reacts
+    // only to a NEW spoken sentence, never to the page moving, which is what makes free scrolling
+    // possible while TTS is playing.
     //
-    //  - `userScrollHoldUntil`: a short window after any touch-driven scroll during which
-    //    auto-follow is fully suspended. Without it a drag would be fought frame by frame.
-    //  - Bottom comfort edge: the fraction of the viewport height below which the highlight is
-    //    considered "about to fall off". Only past that edge does the page move, and then by the
-    //    minimum distance that puts the highlight back on the comfort line — with a little lead
-    //    so the next couple of lines are already visible.
+    //  - `userScrollHoldUntil`: a short window after a touch-driven scroll. The follower waits it
+    //    out so it never yanks the page out from under a finger that is still dragging.
+    //  - Paused or stopped: the follower does nothing at all, so the reader can scroll anywhere.
+    //    Pressing play re-focuses the page on the sentence that is about to be spoken.
     var userScrollHoldUntil by remember { mutableStateOf(0L) }
 
-    // True once the reader has moved the page themselves. The top-margin safety net uses it so
-    // that opening a book at a saved position does not immediately scroll. Scoped per book, so
-    // opening a different book starts clean.
-    var readerHasScrolled by remember(book.id) { mutableStateOf(false) }
+    // The sentence the page has already been positioned for, so a redraw of the same sentence
+    // never re-scrolls. Reset whenever playback stops or resumes.
+    var followedSentence by remember(book.id) { mutableStateOf(-1) }
+
+    // Tracks the speaking edge so "play was just pressed" can be told apart from "still speaking".
+    var wasSpeaking by remember(book.id) { mutableStateOf(false) }
 
     // Any touch-driven scroll extends the hold. A NestedScrollConnection sees finger drags and
     // flings but NOT our own animateScrollBy/scrollToItem calls, which is exactly the
     // distinction needed — `isScrollInProgress` alone cannot tell them apart and would keep the
     // hold permanently active once auto-follow started scrolling.
-    val userScrollHoldMillis = 2600L
+    val userScrollHoldMillis = 700L
     val scrollObserver = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -377,14 +379,12 @@ internal fun ReaderScreen(
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.Drag && consumed.y != 0f) {
                     userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
-                    readerHasScrolled = true
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
-                readerHasScrolled = true
                 return Velocity.Zero
             }
         }
@@ -393,13 +393,10 @@ internal fun ReaderScreen(
     /**
      * Jump to a paragraph and put it at the top of the page.
      *
-     * Only explicit navigation uses this now — a chapter pick, or the initial restore. Playback
-     * following is handled by the bottom-edge follower further down, which is the whole point of
-     * this pass: two scroll mechanisms both claiming to know where the highlight belongs was what
-     * made the page scroll on every sentence.
-     *
-     * The old `center` flag and the "is it already comfortably visible" early-return existed only
-     * to serve playback; both are gone with the playback caller.
+     * Only explicit navigation uses this: a chapter pick, or the initial restore. Playback
+     * following is handled by [followSpokenSentence], which keeps the spoken sentence on a focus
+     * line rather than pinning paragraphs to the top. Two scroll mechanisms both claiming to know
+     * where the highlight belongs is what once made the page scroll on every sentence.
      */
     fun jumpToParagraph(index: Int, smooth: Boolean) {
         if (index < 0) return
@@ -409,6 +406,69 @@ internal fun ReaderScreen(
                 if (smooth) listState.animateScrollToItem(index)
                 else listState.scrollToItem(index)
             }
+        }
+    }
+
+    /**
+     * Places the sentence currently being spoken on the focus line.
+     *
+     * Called once per new spoken sentence, never while the page is only being dragged. Three cases
+     * matter, and they are the three behaviours the reading page promises:
+     *
+     *  1. The sentence is comfortably on screen and playback was already running: do nothing. The
+     *     highlight is allowed to walk down the page, which is what makes it read as a page.
+     *  2. The sentence has reached the bottom area: glide it back up to the focus line, so the
+     *     reader's eye lands in the upper third instead of at the very bottom edge.
+     *  3. The reader scrolled away, or playback just resumed: bring the paragraph back if it left
+     *     the screen at all, then settle the sentence on the focus line.
+     *
+     * A drag that is still in progress wins. The follower backs off rather than fighting the
+     * finger; the next sentence will place the page again.
+     */
+    suspend fun followSpokenSentence(sentence: Int, paragraph: Int, refocus: Boolean) {
+        val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
+        if (holdRemaining > 0) {
+            delay(holdRemaining)
+            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
+        }
+
+        val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == paragraph }
+        if (!onScreen) {
+            // The highlight left the composed window entirely. Bring the paragraph back, then
+            // measure it: a long paragraph can hold the sentence below the fold even after this.
+            runCatching { listState.animateScrollToItem(paragraph) }
+        }
+
+        // Wait for the row to publish bounds for THIS sentence. One or two frames is typical; the
+        // cap only exists so a paragraph that never lays out cannot park a coroutine here.
+        var frames = 0
+        while (activeSentenceBounds?.sentence != sentence && frames < 10) {
+            withFrameNanos { }
+            frames++
+        }
+        val bounds = activeSentenceBounds?.takeIf { it.sentence == sentence } ?: return
+
+        val height = readerViewport.second - readerViewport.first
+        if (height <= 0f) return
+
+        val focusLine = readerViewport.first + height * FollowFocusFraction
+        val bandTop = readerViewport.first + height * FollowBandTopFraction
+        val comfortLine = readerViewport.first + height * FollowComfortFraction
+        val comfortable = bounds.top >= bandTop && bounds.bottom <= comfortLine
+        if (comfortable && !refocus) return
+
+        // Move the sentence's first line to the focus line. Clamped to a screen so a pathological
+        // measurement glides instead of teleporting. Duration grows with the distance so a small
+        // nudge stays quick and a full page step still reads as a movement, not a jump.
+        val target = (bounds.top - focusLine).coerceIn(-height * 0.95f, height * 0.95f)
+        val distance = kotlin.math.abs(target)
+        if (distance < height * 0.02f) return
+        val duration = (170 + 300 * (distance / height)).toInt().coerceIn(170, 470)
+        runCatching {
+            listState.animateScrollBy(
+                target,
+                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+            )
         }
     }
 
@@ -607,85 +667,45 @@ internal fun ReaderScreen(
         listState.scrollToItem(savedParagraph, savedOffset)
     }
 
-    // Auto-follow: let the highlight walk down the page, and step the page only when it reaches
-    // the bottom comfort line.
+    // Auto-follow: react to a new spoken sentence, never to the page moving.
     //
-    // This is the ONLY scroll that playback performs. There used to be a second effect that
-    // called scrollToParagraph() on every activeSentence change; the two disagreed about where
-    // the sentence belonged, so the page scrolled on every highlight change and sometimes twice
-    // in opposite directions. That effect is gone — the highlight advancing is now handled by
-    // the paragraph simply being laid out, and by this effect when it would fall off the page.
+    // Keying on the sentence (not on its measured bounds) is the important part. Bounds change on
+    // every scroll frame, so an effect keyed on them used to fight the reader's finger; keying on
+    // the sentence means the page is free while the voice reads the current sentence, and the
+    // moment the voice moves on the page glides back to it.
     //
-    // Behaviour, in order:
-    //  1. Nothing moves while the highlight is above the comfort line. Short books and short
-    //     paragraphs therefore never scroll at all.
-    //  2. Once the highlight's bottom passes the comfort line, scroll by exactly the overflow so
-    //     it lands back on the line, plus a small lead so the next lines are already visible.
-    //     This is a short, gentle nudge, not a re-centre.
-    //  3. If the highlight somehow ended up above the top margin (the reader scrolled back, or a
-    //     chapter jump landed low), pull it back down to the top margin.
+    // The bounds are re-read after the row has laid out, because the previous sentence's numbers
+    // are stale the instant the highlight moves.
     //
-    // The animation is a single animateScrollBy, and any previous one is cancelled first, so
-    // consecutive sentences cannot queue competing scrolls.
-    LaunchedEffect(activeSentenceBounds, readerViewport, playback.speaking, playback.bookId, playback.activeSentence) {
-        if (!playback.speaking || playback.bookId != book.id) return@LaunchedEffect
-        val bounds = activeSentenceBounds ?: return@LaunchedEffect
-
-        // Respect the reader's hands: wait out a recent drag rather than fighting it. Waiting
-        // (instead of returning) matters — the effect's keys would not change again until the
-        // next sentence, which could leave the highlight off-screen indefinitely.
-        val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
-        if (holdRemaining > 0) {
-            delay(holdRemaining)
-            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return@LaunchedEffect
+    // Playback start/stop bookkeeping lives in the same effect so the two can never disagree:
+    // stopping clears the "already followed" mark, which is what gives free scrolling while
+    // paused, and starting clears it again and asks for a re-focus, which is what puts the page
+    // back on the highlight when play is pressed.
+    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readerViewport) {
+        if (!playback.speaking || playback.bookId != book.id) {
+            wasSpeaking = false
+            followedSentence = -1
+            return@LaunchedEffect
         }
-
-        val (sentenceTop, sentenceBottom) = bounds
+        val sentence = playback.activeSentence
+        if (sentence < 0) return@LaunchedEffect
         val viewportHeight = readerViewport.second - readerViewport.first
         if (viewportHeight <= 0f) return@LaunchedEffect
 
-        // The comfort line sits low on the page (82% down): the highlight is allowed to travel
-        // most of the way down before the page follows, which is what makes it read as a page
-        // rather than a teleprompter.
-        val comfortLine = readerViewport.second - viewportHeight * 0.18f
-        // How far below the comfort line the page should leave once it does move. Two lines'
-        // worth of lead, capped so a tiny viewport cannot over-scroll.
-        val lead = viewportHeight * 0.10f
-        val topMargin = readerViewport.first + viewportHeight * 0.12f
+        // A fresh play press always re-focuses, even when the highlight is already comfortable:
+        // the reader asked to listen, so the page should show what is being read. The edge is
+        // only consumed here, after the guards, so a not-yet-measured page cannot swallow it.
+        val resumed = !wasSpeaking
+        wasSpeaking = true
+        if (sentence == followedSentence && !resumed) return@LaunchedEffect
 
-        val target = when {
-            // Past the bottom comfort line: move just enough to put the highlight back on the
-            // line, plus the lead so upcoming text is visible.
-            sentenceBottom > comfortLine -> sentenceBottom - comfortLine + lead
-            // Above the top margin: bring it back down to the margin.
-            //
-            // This is a safety net for the reader scrolling back up past the highlight. It must
-            // NOT fire on the very first sentence of a session: restoring the saved position
-            // already places the sentence correctly (revealSentence), and correcting here as
-            // well would immediately scroll the page on open — the very thing this pass removes.
-            // The guard below skips the correction until the reader has touched the page.
-            sentenceTop < topMargin && readerHasScrolled -> sentenceTop - topMargin
-            else -> 0f
-        }
-        // Ignore sub-pixel corrections: a highlight that is already sitting on the line should
-        // not produce a continuous trickle of one-pixel scrolls.
-        if (target == 0f || kotlin.math.abs(target) < viewportHeight * 0.02f) return@LaunchedEffect
+        followedSentence = sentence
+        val paragraph = playback.activeParagraph.coerceAtLeast(0)
 
         scrollJob?.cancel()
         scrollJob = scope.launch {
-            runCatching {
-                // Clamp a single step to roughly a third of a screen so a long jump glides in
-                // rather than teleporting, and animate so the movement is smooth.
-                val step = target.coerceIn(-viewportHeight * 0.34f, viewportHeight * 0.34f)
-                listState.animateScrollBy(step)
-            }
+            runCatching { followSpokenSentence(sentence, paragraph, resumed) }
         }
-    }
-
-    // Clear stale bounds when the active paragraph changes so a new paragraph's
-    // old bounds don't trigger a premature scroll before its layout is published.
-    LaunchedEffect(playback.activeParagraph, playback.bookId) {
-        activeSentenceBounds = null
     }
 
     fun exitToLibrary() {
@@ -909,17 +929,14 @@ internal fun ReaderScreen(
                     centered = settings.centered,
                     ink = ink,
                     highlightColor = Color(0xFFCDB7FF),
-                    activeSentenceText = if (activePara == i) playback.activeSentenceText else null,
-                    activeRangeStart = if (activePara == i) playback.activeRangeStart else -1,
-                    activeRangeEnd = if (activePara == i) playback.activeRangeEnd else -1,
-                    sentenceIndex = sentenceIndex,
-                    paraLower = paragraphLower(i, bookParagraphs, sentenceIndex),
+                    activeSentenceIndex = if (activePara == i) playback.activeSentence else -1,                    sentenceIndex = sentenceIndex,
+                    paraLower = paragraphLower(i, sentenceIndex),
                     selectionRange = paragraphSelection,
                     geometry = paragraphGeometry,
-                    onActiveSentenceLayout = { top, bottom ->
-                        // Always update the bounds so the bottom-edge follower can tell when
-                        // the spoken sentence crosses the comfort line during TTS playback.
-                        activeSentenceBounds = top to bottom
+                    onActiveSentenceLayout = { sentenceId, top, bottom ->
+                        // Tag the measurement with its sentence so the follower never steps the
+                        // page using the previous sentence's geometry.
+                        activeSentenceBounds = SpokenBounds(sentenceId, top, bottom)
                         if (!restoredSentenceRevealed && playback.bookId == book.id) {
                             restoredSentenceRevealed = true
                             scope.launch {
@@ -993,7 +1010,6 @@ internal fun ReaderScreen(
                 book = book,
                 settings = settings,
                 chromeInsets = chromeInsets,
-                currentChapter = chapterIdx,
                 chapterCount = liveProgress.chapterCount,
                 chapterTitle = liveProgress.chapterTitle,
                 progressPct = progressPct,
@@ -1114,7 +1130,6 @@ internal fun ReaderScreen(
  */
 private fun paragraphLower(
     para: Int,
-    paragraphs: List<String>,
     index: SentenceIndex
 ): Int {
     var g = index.firstSentenceOf(para)
@@ -1455,6 +1470,26 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
     }
 }
 
+// ---- TTS follow geometry ---------------------------------------------------------
+
+/**
+ * Where the spoken sentence sits once the page has stepped.
+ *
+ * The upper third, not the bottom edge: the highlight is allowed to walk down the page, and when
+ * it reaches the bottom area the page moves it back up here. That keeps the sentence being read
+ * comfortably in view instead of pinned to the very bottom of the screen.
+ */
+private const val FollowFocusFraction = 0.30f
+
+/** Above this line the highlight counts as having scrolled out of the top of the page. */
+private const val FollowBandTopFraction = 0.10f
+
+/** Below this line the page steps, bringing the highlight back to [FollowFocusFraction]. */
+private const val FollowComfortFraction = 0.80f
+
+/** Root-space bounds of the sentence being spoken, tagged with that sentence's flat index. */
+private data class SpokenBounds(val sentence: Int, val top: Float, val bottom: Float)
+
 // ---- A single paragraph = one scrollable row with double-tap-to-speak -------------
 @Composable
 private fun ParagraphItem(
@@ -1467,14 +1502,12 @@ private fun ParagraphItem(
     centered: Boolean,
     ink: Color,
     highlightColor: Color,
-    activeSentenceText: String?,
-    activeRangeStart: Int,
-    activeRangeEnd: Int,
+    activeSentenceIndex: Int,
     sentenceIndex: SentenceIndex,
     paraLower: Int,
     selectionRange: IntRange?,
     geometry: ParagraphGeometry,
-    onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
+    onActiveSentenceLayout: (sentenceIndex: Int, topInRoot: Float, bottomInRoot: Float) -> Unit,
     onSingleTap: () -> Unit,
     onDoubleTapSentence: (Int) -> Unit,
     onLongPressAt: (charOffset: Int, sentenceRanges: List<IntRange>) -> Unit
@@ -1528,6 +1561,22 @@ private fun ParagraphItem(
     val hapticView = LocalView.current
     val sentenceRanges = remember(paragraphSentences) { paragraphSentences.map { it.second } }
 
+    // One sentence per line. The paragraph keeps its original text everywhere else (TTS ranges,
+    // selection, share quotes, progress), and this view holds the display string plus the offset
+    // mapping between the two.
+    val lines = remember(text, paragraphSentences) {
+        SentenceLineLayout.of(text, paragraphSentences.map { it.second })
+    }
+    // Display-space range of the sentence being spoken, so the highlight always starts at the
+    // left margin of its own line instead of wherever the sentence happened to begin inline.
+    val activeRange = remember(lines, paragraphSentences, activeSentenceIndex) {
+        paragraphSentences.firstOrNull { it.first == activeSentenceIndex }
+            ?.let { lines.displayRange(it.second.first, it.second.last + 1) }
+    }
+    val selectionDisplayRange = remember(lines, selectionRange) {
+        selectionRange?.let { lines.displayRange(it.first, it.last + 1) }
+    }
+
     // Publish this paragraph into the shared geometry index. Selection handle drags read that
     // index to turn a finger position into a character offset; it is a plain (non-observable)
     // map so updating it never triggers recomposition.
@@ -1538,7 +1587,7 @@ private fun ParagraphItem(
         geometry.put(
             ParagraphGeometry.Entry(
                 index = index,
-                text = text,
+                lines = lines,
                 left = bounds.left,
                 top = bounds.top,
                 width = bounds.width,
@@ -1553,15 +1602,14 @@ private fun ParagraphItem(
     }
 
     fun publishActiveSentenceLayout(layout: TextLayoutResult?, textTop: Float?) {
-        val sentence = activeSentenceText ?: return
+        val range = activeRange ?: return
         val result = layout ?: return
         val rootTop = textTop ?: return
-        val start = text.indexOf(sentence)
-        if (start < 0 || result.lineCount <= 0) return
-        val lastCharacter = (start + sentence.length - 1).coerceIn(start, text.lastIndex)
-        val firstLine = result.getLineForOffset(start.coerceAtMost(text.length))
-        val lastLine = result.getLineForOffset(lastCharacter)
+        if (result.lineCount <= 0) return
+        val firstLine = result.getLineForOffset(range.first.coerceIn(0, lines.length))
+        val lastLine = result.getLineForOffset(range.last.coerceIn(0, lines.length))
         latestActiveSentenceLayout(
+            activeSentenceIndex,
             rootTop + result.getLineTop(firstLine),
             rootTop + result.getLineBottom(lastLine)
         )
@@ -1570,7 +1618,11 @@ private fun ParagraphItem(
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            // Paragraph gap scales with the type size. With one sentence per line a paragraph is
+            // a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and read as
+            // a hole at 16sp. 0.26 of the type size is the same 6dp the page has always used at
+            // the default size.
+            .padding(vertical = (fontSizeSansScale * 0.26f).dp)
             .pointerInput(speakFrom) {
                 // Stable pointer input avoids restarting every visible paragraph's gesture
                 // detector when unrelated reader state changes during a fling.
@@ -1581,7 +1633,11 @@ private fun ParagraphItem(
                     },
                     onDoubleTap = { position ->
                         hapticView.performHaptic(HapticStyle.Light)
-                        val characterOffset = textLayout?.getOffsetForPosition(position) ?: 0
+                        // The tap lands on the display text; sentence ranges are addressed in
+                        // the original paragraph, so translate before matching.
+                        val characterOffset = lines.originalOffset(
+                            textLayout?.getOffsetForPosition(position) ?: 0
+                        )
                         val tappedSentence = paragraphSentences.firstOrNull { (_, range) ->
                             characterOffset in range
                         }?.first ?: paragraphSentences.lastOrNull { (_, range) ->
@@ -1595,23 +1651,21 @@ private fun ParagraphItem(
                         // the paragraph already knows its own sentence ranges, so the caller can
                         // seed a sensible highlight without any text-snapping later on.
                         hapticView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        val characterOffset = textLayout?.getOffsetForPosition(position) ?: 0
+                        val characterOffset = lines.originalOffset(
+                            textLayout?.getOffsetForPosition(position) ?: 0
+                        )
                         latestLongPress(characterOffset, sentenceRanges)
                     }
                 )
             }
     ) {
-        // TTS highlight first, then the selection overlay on top of it.
-        val displayText = remember(
-            text, activeSentenceText, activeRangeStart, activeRangeEnd,
-            highlightColor, selectionRange, ink
-        ) {
+        // TTS highlight first, then the selection overlay on top of it. Both are addressed in the
+        // display string, which is the text Compose actually lays out.
+        val displayText = remember(lines, activeRange, selectionDisplayRange, highlightColor, ink) {
             buildParagraphText(
-                paragraph = text,
-                activeSentenceText = activeSentenceText,
-                rangeStart = activeRangeStart,
-                rangeEnd = activeRangeEnd,
-                selection = selectionRange,
+                paragraph = lines.text,
+                activeRange = activeRange,
+                selection = selectionDisplayRange,
                 ink = ink,
                 highlightColor = highlightColor
             )
@@ -1674,29 +1728,20 @@ private suspend fun revealSentence(
  */
 private fun buildParagraphText(
     paragraph: String,
-    activeSentenceText: String?,
-    rangeStart: Int,
-    rangeEnd: Int,
+    activeRange: IntRange?,
     selection: IntRange?,
     ink: Color,
     highlightColor: Color
 ) = buildAnnotatedString {
     append(paragraph)
 
-    val sentence = activeSentenceText
-    if (sentence != null) {
-        val sentenceStart = paragraph.indexOf(sentence)
-        if (sentenceStart >= 0) {
-            // Always paint the whole active sentence so next/previous sentence movement is clean.
-            val end = sentenceStart + sentence.length
-            if (end <= paragraph.length) {
-                addStyle(
-                    SpanStyle(color = Color(0xFF1B1022), background = highlightColor),
-                    sentenceStart,
-                    end
-                )
-            }
-        }
+    if (activeRange != null && activeRange.first >= 0 && activeRange.last < paragraph.length) {
+        // Always paint the whole active sentence so next/previous sentence movement is clean.
+        addStyle(
+            SpanStyle(color = Color(0xFF1B1022), background = highlightColor),
+            activeRange.first,
+            activeRange.last + 1
+        )
     }
 
     if (selection != null) {
@@ -1775,7 +1820,8 @@ private data class HandleAnchor(val x: Float, val top: Float, val bottom: Float)
 private class ParagraphGeometry {
     class Entry(
         val index: Int,
-        val text: String,
+        /** Display text and its mapping back to the original paragraph offsets. */
+        val lines: SentenceLineLayout,
         val left: Float,
         val top: Float,
         val width: Float,
@@ -1813,14 +1859,16 @@ private class ParagraphGeometry {
         val y = (root.y - entry.top).coerceIn(0f, entry.height)
         val offset = entry.layout
             .getOffsetForPosition(androidx.compose.ui.geometry.Offset(x, y))
-            .coerceIn(0, entry.text.length)
-        return TextPoint(entry.index, offset)
+            .coerceIn(0, entry.lines.length)
+        // Report the offset in the original paragraph, which is the coordinate space every other
+        // part of the reader (selection, share quote, persistence) uses.
+        return TextPoint(entry.index, entry.lines.originalOffset(offset))
     }
 
     /** Root-space anchor for one end of the selection, at the baseline band of its line. */
     fun anchorFor(point: TextPoint): HandleAnchor? {
         val entry = entries[point.para] ?: return null
-        val offset = point.offset.coerceIn(0, entry.text.length)
+        val offset = entry.lines.displayOffset(point.offset).coerceIn(0, entry.lines.length)
         val line = entry.layout.getLineForOffset(offset)
         val x = entry.left + entry.layout.getHorizontalPosition(offset, usePrimaryDirection = true)
         return HandleAnchor(
@@ -1896,7 +1944,6 @@ private fun SelectionHandle(
 private fun TopBar(
     book: Book,
     settings: ReaderSettings,
-    currentChapter: Int,
     chapterCount: Int,
     chapterTitle: String,
     progressPct: Int,

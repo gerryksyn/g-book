@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.1.apk](docs/assets/apk/G-Book-v0.8.1.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.8.2.apk](docs/assets/apk/G-Book-v0.8.2.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -39,11 +39,13 @@ why it suits people who never touch an accessibility setting.
   playback survives screen-off and shows a notification with cover art, book title,
   chapter, and previous / play / next-sentence controls. Voice support currently covers
   English (US and UK) and Bahasa Indonesia.
-- **Sentence-level highlight.** The spoken sentence is lit in light purple and kept in
-  view as the reader auto-scrolls.
+- **Sentence-level highlight, one sentence per line.** Every sentence starts a line of its
+  own, so the spoken one is always lit from the left margin rather than partway along a
+  line. The page follows the voice: it steps only when the highlight reaches the bottom
+  area, and lands it back in the upper third.
 - **Type you actually control.** 16 to 44sp, font weight and line spacing in quarter
-  increments, serif or sans, centred or justified, one to three blank lines between
-  paragraphs.
+  increments, serif or sans, centred or justified. Paragraph gaps scale with the type size
+  so the page stays readable at 44sp.
 - **True black, real contrast.** AMOLED-black surface by default, with an ink-on-paper
   high-contrast mode when you want the opposite.
 - **EPUB done right.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF
@@ -70,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.1 (versionCode 26) |
+| Version | 0.8.2 (versionCode 27) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `b25502d40b4a7fee22536812c70e2e04028e2d416e408dac108fc3964605b237` |
+| SHA-256 | `27877784e2cf85f87c0b97875d0c4dbb4c90aa84e0f9bcacf8726a3d0e0e81f5` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -178,6 +180,13 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.8.2**: the reading page now puts every sentence on its own line, so the TTS highlight always
+starts at the left margin instead of partway along a line. Listening scrolls the way reading
+does: the highlight walks down the page and the page only steps when it reaches the bottom area,
+then it lands in the upper third so the next lines are already in view. You can scroll anywhere
+while the voice plays and the page returns to the highlight on the next sentence; pause and you
+can scroll freely, press play and it comes back. Paragraph gaps now scale with the type size.
 
 **0.8.1**: chapter names are now cleaned up from EPUB and PDF tables of contents, with duplicate
 and near-duplicate entries merged and front matter left out of the chapter count. The chapter

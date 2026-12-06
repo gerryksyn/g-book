@@ -72,8 +72,6 @@ class ReaderPlaybackService : Service() {
     private var paragraphs: List<String> = emptyList()
     private var sentenceIndex = SentenceIndex(emptyList())
     private var activeSentence = -1
-    private var activeRangeStart = -1
-    private var activeRangeEnd = -1
     private var utteranceGeneration = 0L
     private var activeUtteranceId: String? = null
     private var pendingSentenceUntilReady: Int? = null
@@ -94,14 +92,6 @@ class ReaderPlaybackService : Service() {
             override fun onSpeechStart() {
                 if (sessionStartMs == 0L) sessionStartMs = System.currentTimeMillis()
                 setSpeaking(true)
-            }
-
-            override fun onRangeStart(utteranceId: String, start: Int, end: Int) {
-                if (utteranceId == activeUtteranceId) {
-                    activeRangeStart = start
-                    activeRangeEnd = end
-                    publishState(true)
-                }
             }
 
             override fun onUtteranceDone(utteranceId: String) {
@@ -167,8 +157,6 @@ class ReaderPlaybackService : Service() {
             ?: nextBook.currentSentence.takeIf { it in 0 until sentenceIndex.size }
             ?: sentenceIndex.firstSentenceOf(nextBook.currentParagraph.coerceAtLeast(0)).takeIf { it >= 0 }
             ?: 0
-        activeRangeStart = -1
-        activeRangeEnd = -1
         activeUtteranceId = null
         pendingSentenceUntilReady = null
         publishState(false)
@@ -196,8 +184,6 @@ class ReaderPlaybackService : Service() {
             stopPlayback(clearSentence = false)
         }
         activeSentence = global
-        activeRangeStart = -1
-        activeRangeEnd = -1
         activeUtteranceId = null
         pendingSentenceUntilReady = null
         persistActivePosition()
@@ -218,8 +204,6 @@ class ReaderPlaybackService : Service() {
     fun speakSentence(global: Int) {
         val sentence = sentenceIndex.sentences.getOrNull(global) ?: return
         activeSentence = global
-        activeRangeStart = -1
-        activeRangeEnd = -1
         persistActivePosition()
         publishState(engine.ready)
         updateMediaSession(engine.ready)
@@ -243,8 +227,6 @@ class ReaderPlaybackService : Service() {
         foldListeningTime()
         if (clearSentence) {
             activeSentence = -1
-            activeRangeStart = -1
-            activeRangeEnd = -1
         }
         publishState(false)
         updateMediaSession(false)
@@ -293,9 +275,6 @@ class ReaderPlaybackService : Service() {
             progressFraction = progress?.fraction ?: 0f,
             activeSentence = activeSentence,
             activeParagraph = sentence?.paraIndex ?: -1,
-            activeSentenceText = sentence?.text,
-            activeRangeStart = activeRangeStart,
-            activeRangeEnd = activeRangeEnd,
             speaking = speaking,
             engineReady = engine.ready,
             engineError = Companion.state.value.engineError
@@ -552,9 +531,6 @@ data class PlaybackUiState(
     val progressFraction: Float = 0f,
     val activeSentence: Int = -1,
     val activeParagraph: Int = -1,
-    val activeSentenceText: String? = null,
-    val activeRangeStart: Int = -1,
-    val activeRangeEnd: Int = -1,
     val speaking: Boolean = false,
     val engineReady: Boolean = false,
     val engineError: String? = null

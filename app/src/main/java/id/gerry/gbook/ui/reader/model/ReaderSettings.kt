@@ -14,7 +14,6 @@ data class ReaderSettings(
     val lineSpacing: Float = 1.5f,
     val serif: Boolean = false,          // font family: serif vs. system sans
     val centered: Boolean = false,       // paragraph alignment (center vs. justify-left)
-    val paragraphGapLines: Int = 1,      // blank line between paragraphs (1..3)
     val highContrast: Boolean = false    // ink-on-paper vs. AMOLED black
 ) {
     val fontSizeStep = textSizeSp.coerceIn(16f, 44f)
