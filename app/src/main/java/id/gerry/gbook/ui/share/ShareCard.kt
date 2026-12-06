@@ -38,7 +38,6 @@ import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
-import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.ui.theme.GBookColors
 
@@ -174,7 +173,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                     Spacer(Modifier.height(p(62f)))
                     Text(
                         if (finished) "All chapters read"
-                        else chapterSummary(progress.chapterTitle, progress.chapterCount),
+                        else progress.chapterTitle,
                         color = Color(0xFFF7EBDD),
                         fontSize = fs(32f),
                         fontFamily = FontFamily.Serif,

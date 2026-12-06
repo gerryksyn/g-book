@@ -404,8 +404,12 @@ private fun AppHost(
         transitionSpec = {
             when {
                 reduceMotion -> EnterTransition.None togetherWith ExitTransition.None
+                // The reader must own the very first frame: fading it in let the app's dark
+                // background show through before LoadingPage's paper appeared, which read as a
+                // black flash. The loading screen already has its own short entrance animation,
+                // so the destination itself comes in instantly while the library recedes behind.
                 targetState != null ->
-                    GBookMotion.readerOpenIn() togetherWith GBookMotion.libraryRecedeOut()
+                    EnterTransition.None togetherWith GBookMotion.libraryRecedeOut()
                 else ->
                     GBookMotion.libraryReturnIn() togetherWith GBookMotion.readerCloseOut()
             }

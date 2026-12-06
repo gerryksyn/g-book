@@ -440,7 +440,6 @@ class ReaderPlaybackService : Service() {
             .setSubText(progressText)
             .setCustomContentView(contentView)
             .setCustomBigContentView(bigView)
-            .setProgress(100, playback.progressPercent, false)
             .setLargeIcon(cover)
             .setContentIntent(openIntent)
             .setOnlyAlertOnce(true)

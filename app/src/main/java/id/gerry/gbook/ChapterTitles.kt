@@ -33,6 +33,8 @@ internal object ChapterTitles {
     private val CHAPTER_ID = Regex("^(?:chapter_|chap_?|ch_?)(\\d+)$", RegexOption.IGNORE_CASE)
     private val SLUG_WITH_DIGIT = Regex("^[A-Za-z]+[_.-]\\d+[A-Za-z0-9_.-]*$", RegexOption.IGNORE_CASE)
     private val CHAPTER_WORD = Regex("^(?:chapter|chap|ch)\\s*\\.?\\s*(\\d+|[ivxlcdm]+)$", RegexOption.IGNORE_CASE)
+    /** Only a leading label word; used by the picker, never by stored titles. */
+    private val CHAPTER_PREFIX = Regex("^(?:chapter|chap|ch)\\.?\\s*", RegexOption.IGNORE_CASE)
     private val NUMBER_LEADING = Regex("^(\\d+)\\s*[.:–—-]\\s*", RegexOption.IGNORE_CASE)
     private val LONG_DIGIT_RUN = Regex("\\d{4,}")
     private val SLUG = Regex("^[A-Za-z0-9_.-]+$")
@@ -92,10 +94,17 @@ internal object ChapterTitles {
     }
 
     /**
-     * Title shown in the chapter picker. There is no index column any more — a sequential index
-     * cannot be trusted when the TOC contains front matter — so the authored name is shown whole.
+     * Title shown in the chapter picker: the authored name or number with no added "Chapter"
+     * prefix. The stored title is untouched — only this display form drops the word — so
+     * backup/restore still matches the catalogue by its original label.
      */
-    fun menuTitle(label: String, index: Int): String = normalize(label, index)
+    fun menuTitle(label: String, index: Int): String {
+        val normalized = normalize(label, index)
+        val stripped = CHAPTER_PREFIX.replace(normalized, "")
+            .trimStart()
+            .trimStart(':', '-', '–', '—', '_', '#', ' ', '.')
+        return stripped.ifBlank { normalized }
+    }
 
     /**
      * EPUB nav labels are XML text, so publishers leave entities like `&#x2019;` and `&amp;`

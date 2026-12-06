@@ -45,12 +45,15 @@ class ChapterTitlesTest {
     }
 
     @Test
-    fun pickerShowsTheWholeAuthoredTitle() {
-        // No index column: a sequential number cannot be trusted when front matter exists.
-        assertEquals("Chapter 10: The End", ChapterTitles.menuTitle("Chapter 10: The End", 9))
-        assertEquals("Chapter 3", ChapterTitles.menuTitle("Chapter 3", 9))
+    fun pickerDropsOnlyTheAddedChapterPrefix() {
+        // Display-only: the stored title keeps its prefix for backup/restore matching.
+        assertEquals("10: The End", ChapterTitles.menuTitle("Chapter 10: The End", 9))
+        assertEquals("3", ChapterTitles.menuTitle("Chapter 3", 9))
         assertEquals("The Beginning", ChapterTitles.menuTitle("The Beginning", 0))
-        assertEquals("Chapter 4", ChapterTitles.menuTitle("chapter_04", 3))
+        assertEquals("4", ChapterTitles.menuTitle("chapter_04", 3))
+        assertEquals("Alicia Berenson’s Diary", ChapterTitles.menuTitle("Alicia Berenson&#x2019;s Diary", 0))
+        // The catalogue title itself is unaffected.
+        assertEquals("Chapter 3", ChapterTitles.normalize("Chapter 3", 9))
     }
 
     @Test
