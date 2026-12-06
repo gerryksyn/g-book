@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import id.gerry.gbook.Book
 import id.gerry.gbook.GBookStore
+import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.formatDuration
 import java.time.LocalDate
@@ -241,7 +242,7 @@ private fun CurrentBookBlock(book: Book) {
                  color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             Text("${progress.percent}%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
-                "Chapter ${progress.chapterNumber} of ${progress.chapterCount}",
+                chapterSummary(progress.chapterTitle, progress.chapterCount),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,

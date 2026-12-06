@@ -1,5 +1,7 @@
 package id.gerry.gbook
 
+import java.util.LinkedHashMap
+
 /**
  * The one place where a book's chapter list becomes the chapter list every feature uses.
  *
@@ -19,15 +21,47 @@ package id.gerry.gbook
  */
 internal object ChapterCatalog {
 
-    private val STRUCTURAL = listOf(
-        Regex("^(cover|title\\s*page|copyright|colophon|dedication|acknowledg(e?)ments?|preface|foreword|table\\s+of\\s+contents|contents|bibliography|glossary|index|about\\s+the\\s+author|author'?s\\s+note)$", RegexOption.IGNORE_CASE),
-        Regex("^(front\\s*matter|back\\s*matter|half\\s*title|imprint|warning|disclaimer)\\b", RegexOption.IGNORE_CASE)
+    private val STRUCTURAL = Regex(
+        "^(cover(\\s+page)?|half(\\s+title)?|title(\\s+page)?|copyright(\\s+page)?|" +
+            "colophon|dedication|acknowledg(e?)ments?|preface|foreword|introduction|" +
+            "table\\s+of\\s+contents|contents|list\\s+of\\s+(illustrations|figures|tables)|" +
+            "about\\s+(the\\s+)?author|author'?s\\s+note|bibliography|glossary|index|" +
+            "appendix|imprint|warning|disclaimer|front\\s*matter|back\\s*matter)$",
+        RegexOption.IGNORE_CASE
     )
     private val NUMBERED = Regex("^\\s*(?:chapter|chap|ch)\\s+\\d+\\b|^\\s*\\d+[.:]\\s", RegexOption.IGNORE_CASE)
     private val KEY_NOISE = Regex("[^a-z0-9]+")
 
+    /**
+     * A scroll frame calls readingProgress() several times. Rebuilding a 200-entry TOC — regex,
+     * sort, dedupe and boundary scan — on each of those calls was the scroll jank. The result is
+     * immutable and depends only on the chapter list instance and paragraph count, so cache it.
+     * Identity (not list equality) is deliberate: two books with equal chapter data are still
+     * separate keys, and identity hashing is O(1).
+     */
+    private class CacheKey(val chapters: List<Chapter>, val paragraphCount: Int) {
+        override fun equals(other: Any?): Boolean =
+            other is CacheKey && chapters === other.chapters && paragraphCount == other.paragraphCount
+
+        override fun hashCode(): Int = 31 * System.identityHashCode(chapters) + paragraphCount
+    }
+
+    private val cache = object : LinkedHashMap<CacheKey, ChapterProgress>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<CacheKey, ChapterProgress>
+        ): Boolean = size > 24
+    }
+
     fun build(raw: List<Chapter>, paragraphCount: Int): ChapterProgress {
         val limit = paragraphCount.coerceAtLeast(1)
+        val key = CacheKey(raw, limit)
+        synchronized(cache) { cache[key]?.let { return it } }
+        return compute(raw, limit).also { result ->
+            synchronized(cache) { cache[key] = result }
+        }
+    }
+
+    private fun compute(raw: List<Chapter>, limit: Int): ChapterProgress {
         val normalised = raw
             .mapIndexed { index, chapter ->
                 val title = ChapterTitles.normalize(chapter.title, index)
@@ -55,15 +89,22 @@ internal object ChapterCatalog {
             if (seen.add(key)) unique += chapter
         }
 
-        val chapters = unique.sortedBy { it.startParagraph }.mapIndexed { index, chapter ->
-            val next = unique.drop(index + 1)
-                .firstOrNull { it.startParagraph > chapter.startParagraph }
-                ?.startParagraph
-                ?: (limit + 1)
+        val sorted = unique.sortedBy { it.startParagraph }
+        // Next distinct start, computed backwards in one pass. The old per-entry forward scan
+        // made a cold build O(n²) for a long table of contents.
+        val nextStarts = IntArray(sorted.size) { limit + 1 }
+        for (index in sorted.size - 2 downTo 0) {
+            nextStarts[index] = if (sorted[index + 1].startParagraph > sorted[index].startParagraph) {
+                sorted[index + 1].startParagraph
+            } else {
+                nextStarts[index + 1]
+            }
+        }
+        val chapters = sorted.mapIndexed { index, chapter ->
             Chapter(
                 title = chapter.title,
                 startParagraph = chapter.startParagraph,
-                endParagraph = (next - 1).coerceAtLeast(chapter.startParagraph),
+                endParagraph = (nextStarts[index] - 1).coerceAtLeast(chapter.startParagraph),
                 depth = chapter.depth,
                 navigationId = chapter.navigationId.ifBlank { "chapter:$index" }
             )
@@ -88,7 +129,7 @@ internal object ChapterCatalog {
         val title = chapter.title.trim()
         if (title.isEmpty()) return true
         if (NUMBERED.containsMatchIn(title)) return false
-        return STRUCTURAL.any { it.matches(title) }
+        return STRUCTURAL.matches(title)
     }
 
     /** Case, punctuation and spelling of "Twenty-One" vs "Twenty-one" must not create twins. */

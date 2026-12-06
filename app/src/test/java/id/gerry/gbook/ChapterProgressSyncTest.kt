@@ -160,7 +160,10 @@ class ChapterProgressSyncTest {
 
         assertEquals("Chapter 4", progress.chapterTitle)
         assertEquals(4, progress.chapterNumber)
-        assertEquals("4", id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber))
+        assertEquals(
+            "Chapter 4",
+            id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber)
+        )
         assertEquals("ch4", chapterProgress(sample).navigationId(3))
     }
 

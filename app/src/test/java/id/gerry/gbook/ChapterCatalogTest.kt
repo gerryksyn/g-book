@@ -65,6 +65,36 @@ class ChapterCatalogTest {
     }
 
     @Test
+    fun frontAndBackMatterAreNotCountedAsStoryChapters() {
+        val raw = listOf(
+            chapter("Cover", 0),
+            chapter("Cover Page", 0),
+            chapter("Title Page", 1),
+            chapter("Copyright", 2),
+            chapter("Dedication", 3),
+            chapter("Table of Contents", 4),
+            chapter("Introduction", 5),
+            chapter("Acknowledgments", 6),
+            chapter("Chapter One", 7, id = "one"),
+            chapter("Chapter Two", 17, id = "two"),
+            chapter("About the Author", 27)
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(listOf("Chapter One", "Chapter Two"), map.labels)
+        assertEquals(2, map.count)
+    }
+
+    @Test
+    fun repeatedCallsReuseTheSameCatalog() {
+        val raw = listOf(chapter("Chapter One", 0), chapter("Chapter Two", 10))
+        val first = ChapterCatalog.build(raw, 30)
+        val second = ChapterCatalog.build(raw, 30)
+
+        assertEquals(true, first === second)
+    }
+
+    @Test
     fun normalizedTitlesAreWhatEverySurfaceReads() {
         val raw = listOf(
             chapter("chapter_01", 0, id = "a"),

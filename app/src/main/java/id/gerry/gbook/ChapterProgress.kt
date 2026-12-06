@@ -113,6 +113,15 @@ internal fun readingProgress(
 }
 
 /**
+ * The chapter line used on Stats, the share cards and the media notification.
+ *
+ * It shows the authored title plus the authoritative chapter count — never a sequential index,
+ * which was wrong as soon as the source TOC contained front matter.
+ */
+internal fun chapterSummary(title: String, count: Int): String =
+    if (count <= 1) title else "$title · $count chapters"
+
+/**
  * The single entry point for chapter data. All counting, filtering and deduplication lives in
  * [ChapterCatalog]; nothing here builds a second, competing chapter list.
  */

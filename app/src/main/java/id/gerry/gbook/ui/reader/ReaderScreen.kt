@@ -2499,10 +2499,6 @@ private fun ChaptersDialog(
         title = { Text("Contents", fontSize = 18.sp) },
         text = {
             val chapterListState = rememberLazyListState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
-            // The reader runs at an enlarged type scale, where a fixed 30dp column wrapped a
-            // three-digit number into two lines. Size the column from the largest number instead.
-            val numberDigits = labels.size.coerceAtLeast(1).toString().length
-            val numberWidth = (numberDigits * 12 + 6).dp
             LazyColumn(Modifier.height(360.dp), state = chapterListState) {
                 itemsIndexed(labels) { i, label ->
                     val isCurrent = i == current
@@ -2514,35 +2510,19 @@ private fun ChaptersDialog(
                                 start = (4 + depths.getOrElse(i) { 0 }.coerceIn(0, 6) * 18).dp,
                                 end = 4.dp
                             ),
-                        // Top alignment matters: a long title wraps, and a centred number would
-                        // sit halfway down those wrapped lines instead of beside the first one.
                         verticalAlignment = Alignment.Top
                     ) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.Top) {
-                            // The number owns a fixed column. Wrapped title lines live in the
-                            // second column, so they can never slide underneath the number.
-                            Text(
-                                "${i + 1}",
-                                Modifier.width(numberWidth),
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                softWrap = false,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                ChapterTitles.menuTitle(label, i),
-                                Modifier.weight(1f),
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp
-                            )
-                        }
+                        // Titles only. A sequential index cannot be trusted when the source TOC
+                        // contains front matter, so the row shows the authored name and nothing
+                        // else. Wrapped lines stay inside this one text column.
+                        Text(
+                            ChapterTitles.menuTitle(label, i),
+                            Modifier.weight(1f),
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp
+                        )
                         if (isCurrent) {
                             Icon(
                                 Icons.Filled.Check,

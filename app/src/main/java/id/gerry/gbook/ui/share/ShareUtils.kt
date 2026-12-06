@@ -23,6 +23,7 @@ import id.gerry.gbook.BookCategory
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
+import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
 import java.io.File
 import kotlin.math.max
@@ -460,7 +461,7 @@ private fun drawProgressPanel(
     val infoText = if (finished) {
         "All chapters read"
     } else {
-        "Chapter ${progress.chapterNumber} of ${progress.chapterCount}"
+        chapterSummary(progress.chapterTitle, progress.chapterCount)
     }
     canvas.drawText(ellipsizeForPaint(infoText, infoPaint, metaRight - metaLeft), metaCenter, metaTop + 300f, infoPaint)
 
@@ -690,7 +691,7 @@ private fun drawQuotePanel(
     drawCenteredText(canvas, "${progress.percent}%", ACCENT, 104f, card.top + 164f, Typeface.NORMAL, metaCenter)
     drawCenteredText(
         canvas,
-        "CHAPTER ${progress.chapterNumber} OF ${progress.chapterCount}",
+        chapterSummary(progress.chapterTitle, progress.chapterCount).uppercase(),
         0xFFF7EBDD.toInt(),
         28f,
         card.top + 218f,

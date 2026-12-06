@@ -33,7 +33,6 @@ internal object ChapterTitles {
     private val CHAPTER_ID = Regex("^(?:chapter_|chap_?|ch_?)(\\d+)$", RegexOption.IGNORE_CASE)
     private val SLUG_WITH_DIGIT = Regex("^[A-Za-z]+[_.-]\\d+[A-Za-z0-9_.-]*$", RegexOption.IGNORE_CASE)
     private val CHAPTER_WORD = Regex("^(?:chapter|chap|ch)\\s*\\.?\\s*(\\d+|[ivxlcdm]+)$", RegexOption.IGNORE_CASE)
-    private val CHAPTER_LEADING = Regex("^(?:chapter|chap|ch)\\s*\\.?\\s*(\\d+|[ivxlcdm]+)\\s*[.:–—-]?\\s*", RegexOption.IGNORE_CASE)
     private val NUMBER_LEADING = Regex("^(\\d+)\\s*[.:–—-]\\s*", RegexOption.IGNORE_CASE)
     private val LONG_DIGIT_RUN = Regex("\\d{4,}")
     private val SLUG = Regex("^[A-Za-z0-9_.-]+$")
@@ -93,29 +92,10 @@ internal object ChapterTitles {
     }
 
     /**
-     * Text for the numbered column of the chapter picker.
-     *
-     * The number is rendered in its own column, so an authored `Chapter 10: The End` would read
-     * "10 / Chapter 10: The End". Dropping the matching prefix removes the duplication but keeps
-     * a title such as `Chapter 10: The End` intact as `The End`. A label like "Chapter 3" for a
-     * different entry is left alone — it may be a cross-reference, not a numbering.
+     * Title shown in the chapter picker. There is no index column any more — a sequential index
+     * cannot be trusted when the TOC contains front matter — so the authored name is shown whole.
      */
-    fun menuTitle(label: String, index: Int): String {
-        val text = clean(label)
-        val number = index + 1
-        val leading = CHAPTER_LEADING.find(text) ?: NUMBER_LEADING.find(text)
-        if (leading != null) {
-            val authored = leading.groupValues[1]
-            val numeric = authored.toIntOrNull()
-            val isThisChapter = numeric == number ||
-                (numeric == null && ROMAN.matches(authored) && romanValue(authored) == number)
-            if (isThisChapter) {
-                val rest = clean(text.removeRange(leading.range))
-                if (rest.isNotBlank()) return rest
-            }
-        }
-        return normalize(text, index)
-    }
+    fun menuTitle(label: String, index: Int): String = normalize(label, index)
 
     /**
      * EPUB nav labels are XML text, so publishers leave entities like `&#x2019;` and `&amp;`

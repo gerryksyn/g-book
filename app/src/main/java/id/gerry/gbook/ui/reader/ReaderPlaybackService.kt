@@ -20,11 +20,13 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import id.gerry.gbook.Book
+import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.MainActivity
 import android.widget.RemoteViews
 import id.gerry.gbook.R
+import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.splitParagraphs
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -376,7 +378,7 @@ class ReaderPlaybackService : Service() {
             )
             .putString(
                 MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION,
-                "Chapter ${playback.chapterNumber} of ${playback.chapterCount}"
+                chapterSummary(playback.currentChapter, playback.chapterCount)
             )
         if (cover != null) builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cover)
         mediaSession.setMetadata(builder.build())
@@ -389,20 +391,14 @@ class ReaderPlaybackService : Service() {
     private fun buildNotification(speaking: Boolean): Notification {
         val title = book?.title ?: "G-Book"
         val playback = Companion.state.value
-        // The chapter line shows ONLY the clean identifier — "10", not "Chapter 10" and not
-        // "Chapter 10 of 24". The notification already has a title row and a progress row; the
-        // middle row is a positional cue, and a bare number is the shortest thing that still
-        // tells the reader where they are. The full "Chapter N of M" wording stays in the
-        // progress row, where there is room for it.
-        //
-        // A chapter that has a real authored name keeps the name (minus any "Chapter" prefix),
-        // because the number alone would throw away information the publisher provided. Only a
-        // title that IS just "Chapter N" collapses to the number.
+        // The chapter row shows the authored title, never a sequential index: front matter used
+        // to make those numbers disagree with the printed book. The count stays on the progress
+        // row, alongside the percentage.
         val chapter = compactChapterLabel(
             authored = playback.currentChapter,
             number = playback.chapterNumber
         )
-        val progressText = "Chapter ${playback.chapterNumber} of ${playback.chapterCount} · ${playback.progressPercent}%"
+        val progressText = "${chapterSummary(chapter, playback.chapterCount)} · ${playback.progressPercent}%"
         val openReaderIntent = Intent(this, MainActivity::class.java).apply {
             book?.id?.let { putExtra(EXTRA_BOOK_ID, it) }
         }
@@ -529,27 +525,18 @@ class ReaderPlaybackService : Service() {
 }
 
 /**
- * Reduces an authored chapter title to the shortest useful identifier.
+ * Chapter label for the media notification and lock screen: the authored title, unchanged.
  *
- * The media notification's middle row is a positional cue, so it must stay short:
- *  - "Chapter 10"          -> "10"
- *  - "Chapter 10: The End" -> "10: The End"   (the authored name is worth keeping)
- *  - "Part Two"            -> "Part Two"      (nothing numeric to reduce it to)
- *  - ""                    -> the chapter number
- *
- * "Chapter"/"Ch." prefixes and any trailing punctuation are stripped; the rest of the title
- * is left alone, because it carries information the publisher put there.
+ * The old version reduced "Chapter 10" to "10". A sequential index was misleading whenever the
+ * source TOC contained front matter, so the notification now shows the same clean title as the
+ * reader, Stats and the share cards. The [number] parameter is kept for source compatibility with
+ * callers that still have it, but is never used to fabricate a label.
  *
  * Declared top-level (not a service member) so it can be unit-tested without starting a Service.
  */
 internal fun compactChapterLabel(authored: String, number: Int): String {
-    val cleaned = authored.trim()
-        .replace(Regex("(?i)^\\s*(chapter|chap|ch)\\.?\\s*"), "")
-        .replace(Regex("^\\s*[:#\\-–—]\\s*"), "")
-        .trim()
-    // A title that was ONLY "Chapter N" now reads as "N"; that is exactly what is wanted.
-    if (cleaned.isBlank()) return number.takeIf { it > 0 }?.toString() ?: "Reading"
-    return cleaned
+    val cleaned = ChapterTitles.clean(authored)
+    return cleaned.ifBlank { "Reading" }
 }
 
 data class PlaybackUiState(
