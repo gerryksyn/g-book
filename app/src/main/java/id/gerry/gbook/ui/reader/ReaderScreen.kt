@@ -2499,6 +2499,10 @@ private fun ChaptersDialog(
         title = { Text("Contents", fontSize = 18.sp) },
         text = {
             val chapterListState = rememberLazyListState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
+            // The reader runs at an enlarged type scale, where a fixed 30dp column wrapped a
+            // three-digit number into two lines. Size the column from the largest number instead.
+            val numberDigits = labels.size.coerceAtLeast(1).toString().length
+            val numberWidth = (numberDigits * 12 + 6).dp
             LazyColumn(Modifier.height(360.dp), state = chapterListState) {
                 itemsIndexed(labels) { i, label ->
                     val isCurrent = i == current
@@ -2519,8 +2523,10 @@ private fun ChaptersDialog(
                             // second column, so they can never slide underneath the number.
                             Text(
                                 "${i + 1}",
-                                Modifier.width(30.dp),
+                                Modifier.width(numberWidth),
                                 textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,

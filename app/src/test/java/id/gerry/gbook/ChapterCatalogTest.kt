@@ -1,0 +1,78 @@
+package id.gerry.gbook
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ChapterCatalogTest {
+
+    private fun chapter(title: String, start: Int, depth: Int = 0, id: String = "") =
+        Chapter(title, start, start + 9, depth, id)
+
+    @Test
+    fun repeatedAnchorsForOneChapterBecomeOneChapter() {
+        val raw = listOf(
+            chapter("Cover", 0),
+            chapter("Title Page", 1),
+            chapter("Chapter One", 2, id = "first"),
+            chapter("Chapter One", 2, id = "duplicate"),
+            chapter("chapter one", 3, id = "case-variant"),
+            chapter("Chapter Two", 12, id = "second")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(listOf("Chapter One", "Chapter Two"), map.labels)
+        assertEquals(2, map.count)
+        assertEquals(listOf("first", "second"), map.navigationIds)
+    }
+
+    @Test
+    fun nestedAuthoredEntriesStillCountTowardsTheTotal() {
+        val raw = mutableListOf(
+            chapter("Part One", 0, 0, "part1"),
+            chapter("Part Two", 200, 0, "part2")
+        )
+        repeat(24) { index -> raw += chapter("Chapter ${index + 1}", index * 8 + 1, 1, "ch$index") }
+
+        val map = ChapterCatalog.build(raw, 400)
+
+        assertEquals(26, map.count)
+        assertEquals("Part One", map.title(0))
+        assertEquals("Chapter 24", map.title(24))
+    }
+
+    @Test
+    fun aBookWithoutAnAuthoredTocIsOneChapter() {
+        val map = ChapterCatalog.build(emptyList(), 300)
+
+        assertEquals(1, map.count)
+        assertEquals("Beginning", map.title(0))
+        assertEquals(0, map.start(0))
+    }
+
+    @Test
+    fun boundariesComeOnlyFromSurvivingChapters() {
+        val raw = listOf(
+            chapter("Chapter One", 2, id = "a"),
+            chapter("Chapter One", 2, id = "b"),
+            chapter("Chapter Two", 12, id = "c"),
+            chapter("Chapter Three", 22, id = "d")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(3, map.count)
+        assertEquals(11, map.endExclusive(0, 40) - 1)
+        assertEquals(21, map.endExclusive(1, 40) - 1)
+    }
+
+    @Test
+    fun normalizedTitlesAreWhatEverySurfaceReads() {
+        val raw = listOf(
+            chapter("chapter_01", 0, id = "a"),
+            chapter("Alicia Berenson&#x2019;s Diary", 10, id = "b")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals("Chapter 1", map.title(0))
+        assertEquals("Alicia Berenson’s Diary", map.title(1))
+    }
+}

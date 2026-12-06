@@ -112,74 +112,10 @@ internal fun readingProgress(
     )
 }
 
-internal fun chapterProgress(book: Book, paragraphCount: Int = book.paragraphCount): ChapterProgress {
-    val safeParagraphCount = effectiveParagraphCount(book, paragraphCount)
-    val realChapters = book.chapters
-        .asSequence()
-        .filter { it.startParagraph in 0 until safeParagraphCount }
-        .sortedBy { it.startParagraph }
-        .toList()
-
-    if (realChapters.isNotEmpty()) {
-        // Filter out front-matter and structural entries that are not real chapters:
-        // cover, title page, copyright, dedication, table of contents, introduction,
-        // about the author, etc. These inflate chapter numbers and mismatch the printed book.
-        // Only depth-0 (top-level) entries that pass the title heuristic are numbered as chapters;
-        // deeper entries remain navigable in the picker but don't inflate the chapter count.
-        val filtered = filterRealChapters(realChapters)
-        val displayChapters = if (filtered.isNotEmpty()) filtered else realChapters
-        return ChapterProgress(
-            starts = displayChapters.map { it.startParagraph }.toIntArray(),
-            labels = displayChapters.mapIndexed { index, chapter ->
-                chapter.title.trim().takeIf { it.isNotEmpty() } ?: "Chapter ${index + 1}"
-            },
-            depths = displayChapters.map { it.depth.coerceAtLeast(0) }.toIntArray(),
-            navigationIds = displayChapters.mapIndexed { index, chapter ->
-                chapter.navigationId.ifBlank { "legacy:$index" }
-            }
-        )
-    }
-
-    val count = minOf(24, safeParagraphCount)
-    val starts = IntArray(count) { index -> index * safeParagraphCount / count }
-    val labels = List(count) { index -> if (index == 0) "Beginning" else "Chapter ${index + 1}" }
-    return ChapterProgress(starts, labels, IntArray(count), List(count) { "synthetic:$it" })
-}
-
 /**
- * Title patterns that identify front-matter or back-matter structural sections rather than
- * numbered chapters of the book itself. Matched case-insensitively against the trimmed title.
+ * The single entry point for chapter data. All counting, filtering and deduplication lives in
+ * [ChapterCatalog]; nothing here builds a second, competing chapter list.
  */
-private val STRUCTURAL_TITLE_PATTERNS = listOf(
-    Regex("^(cover|title\\s*page|copyright|colophon|dedication|acknowledg(e?)ments?|preface|foreword|introduction|prologue|epilogue|about\\s+the\\s+author|author'?s\\s+note|table\\s+of\\s+contents|contents|bibliography|glossary|index|appendix|map|list\\s+of\\s+(illustrations|figures|tables))$", RegexOption.IGNORE_CASE),
-    Regex("^\\b(front\\s*matter|back\\s*matter|half\\s*title|bio|imprint|warning|disclaimer)\\b", RegexOption.IGNORE_CASE)
-)
-
-/**
- * Heuristic: a chapter title that already starts with a number (e.g. "Chapter 1", "1: The
- * Beginning", "1") is almost certainly a real chapter, not front matter.
- */
-private val NUMBERED_CHAPTER_PATTERN = Regex("^\\b(chapter\\s+)?(\\d+|[ivxlcdm]+)\\b", RegexOption.IGNORE_CASE)
-
-/**
- * Returns true when [title] looks like a structural/non-chapter entry that should not be
- * numbered as a chapter of the book.
- */
-private fun isStructuralTitle(title: String): Boolean {
-    val clean = title.trim()
-    if (clean.isEmpty()) return true
-    if (NUMBERED_CHAPTER_PATTERN.containsMatchIn(clean)) return false
-    return STRUCTURAL_TITLE_PATTERNS.any { it.containsMatchIn(clean) }
-}
-
-/**
- * Keep only entries whose titles do not look like structural front/back matter.
- * Preserves nesting depth so subsections remain navigable. If filtering removes
- * everything (e.g. all chapters happen to match structural patterns), fall back
- * to the original list so the book is still navigable.
- */
-private fun filterRealChapters(chapters: List<Chapter>): List<Chapter> {
-    val real = chapters.filterNot { isStructuralTitle(it.title) }
-    return if (real.size >= 2) real else chapters
-}
+internal fun chapterProgress(book: Book, paragraphCount: Int = book.paragraphCount): ChapterProgress =
+    ChapterCatalog.build(book.chapters, effectiveParagraphCount(book, paragraphCount))
 

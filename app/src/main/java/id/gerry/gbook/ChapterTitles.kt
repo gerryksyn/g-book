@@ -18,6 +18,14 @@ internal object ChapterTitles {
 
     private val WHITESPACE = Regex("\\s+")
     private val TAGS = Regex("<[^>]*>")
+    private val ENTITY = Regex("&(?:#(\\d+)|#x([0-9a-fA-F]+)|([A-Za-z]+));")
+    private val NAMED_ENTITIES = mapOf(
+        "amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'",
+        "nbsp" to " ", "mdash" to "—", "ndash" to "–", "hellip" to "…",
+        "lsquo" to "‘", "rsquo" to "’", "ldquo" to "“", "rdquo" to "”",
+        "eacute" to "é", "egrave" to "è", "aacute" to "á", "agrave" to "à",
+        "ocirc" to "ô", "uuml" to "ü", "ouml" to "ö", "auml" to "ä"
+    )
     private val NUMERIC_ONLY = Regex("^[\\d._:\\-/]+$")
     private val ROMAN = Regex("^[ivxlcdm]+$", RegexOption.IGNORE_CASE)
     // Ids only: "chapter_03", "chap04", "ch01". A real "Chapter 3" has a space and MUST NOT
@@ -34,6 +42,7 @@ internal object ChapterTitles {
 
     /** Whitespace/tag cleanup shared by all formats. Does not decide whether a label is useful. */
     fun clean(value: String?): String = TAGS.replace(value.orEmpty(), "")
+        .let(::decodeEntities)
         .replace(WHITESPACE, " ")
         .trim()
         .trim(':', '-', '–', '—', '.', ' ')
@@ -106,6 +115,22 @@ internal object ChapterTitles {
             }
         }
         return normalize(text, index)
+    }
+
+    /**
+     * EPUB nav labels are XML text, so publishers leave entities like `&#x2019;` and `&amp;`
+     * unexpanded. Android's Html decoder is unavailable to the pure unit tests, so decode the
+     * common numeric and named forms here. Unknown entities are left alone rather than dropped.
+     */
+    private fun decodeEntities(value: String): String = ENTITY.replace(value) { match ->
+        when {
+            match.groupValues[1].isNotBlank() ->
+                runCatching { Char(match.groupValues[1].toInt()) }.getOrNull()?.toString() ?: match.value
+            match.groupValues[2].isNotBlank() ->
+                runCatching { Char(Integer.parseInt(match.groupValues[2], 16)) }
+                    .getOrNull()?.toString() ?: match.value
+            else -> NAMED_ENTITIES[match.groupValues[3].lowercase()] ?: match.value
+        }
     }
 
     /** Converts a roman numeral to digits when possible, leaving authored numbers untouched. */

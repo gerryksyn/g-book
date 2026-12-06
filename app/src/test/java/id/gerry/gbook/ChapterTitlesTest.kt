@@ -58,4 +58,11 @@ class ChapterTitlesTest {
         assertEquals("A Quiet Place", ChapterTitles.clean("A <i>Quiet</i> Place :"))
         assertEquals("The Road", ChapterTitles.normalize("  The   Road — ", 0))
     }
+
+    @Test
+    fun decodesEntitiesLeftInNavLabels() {
+        assertEquals("Alicia Berenson’s Diary", ChapterTitles.clean("Alicia Berenson&#x2019;s Diary"))
+        assertEquals("Tom & Jerry", ChapterTitles.clean("Tom &amp; Jerry"))
+        assertEquals("One — Two", ChapterTitles.clean("One &#8212; Two"))
+    }
 }
