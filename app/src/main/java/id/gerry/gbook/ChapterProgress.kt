@@ -95,10 +95,14 @@ internal fun readingProgress(
     val localDenominator = (chapterEndExclusive - chapterStart).coerceAtLeast(1)
     val localFraction = ((paragraph - chapterStart).coerceAtLeast(0).toFloat() / localDenominator)
         .coerceIn(0f, 1f)
-    val fraction = if (finished) 1f else {
+    // The Finished category is as authoritative as the flag: books imported straight into
+    // Finished may never have had the flag set, and before this every surface except the share
+    // card still reported a partial percentage for them.
+    val isFinished = finished || book.category == BookCategory.Finished
+    val fraction = if (isFinished) 1f else {
         ((chapterIndex + localFraction) / chapters.count.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     }
-    val percent = if (finished) 100 else (fraction * 100f).toInt().coerceIn(0, 99)
+    val percent = if (isFinished) 100 else (fraction * 100f).toInt().coerceIn(0, 99)
     return ReadingProgress(
         paragraph = paragraph,
         paragraphCount = safeCount,
@@ -110,6 +114,14 @@ internal fun readingProgress(
         chapterTitle = chapters.title(chapterIndex)
     )
 }
+
+/**
+ * Single "is this a finished share?" decision for every share surface. The percentage already
+ * accounts for both the flag and the Finished category, so checking it last also covers books
+ * that reached the end without either marker being persisted.
+ */
+internal fun shareFinished(book: Book, progress: ReadingProgress = readingProgress(book)): Boolean =
+    book.finished || book.category == BookCategory.Finished || progress.percent >= 100
 
 /**
  * The chapter line used on Stats, the share cards and the media notification.

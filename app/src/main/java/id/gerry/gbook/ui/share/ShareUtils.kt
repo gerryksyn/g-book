@@ -19,13 +19,12 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.content.FileProvider
 import id.gerry.gbook.Book
-import id.gerry.gbook.BookCategory
-import id.gerry.gbook.GBookStore
+import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.readingProgress
+import id.gerry.gbook.shareFinished
 import java.io.File
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -45,49 +44,33 @@ private const val HEIGHT = 1920
 /**
  * Hard ceiling for the progress card's bottom edge.
  *
- * The footer ("Read with G-Book") sits 62px below the card, so the card must stop ~100px above
- * the canvas bottom or the footer would be drawn off the image. A long review may grow the card
+ * With the old "Read with G-Book" footer gone, the card can use the space down to 1840px and
+ * still keep an 80px safe margin on the 1920px story canvas. A long review may grow the card
  * up to here; the review's own font-size search keeps it from needing to.
  */
-private const val MaxCardBottom = 1790f
-
-/**
- * The authoritative source for the number we publish: the reading-progress row currently
- * persisted in the stats store (GBookStore) for [book], not a stale in-memory UI copy.
- */
-internal fun freshBook(context: Context, book: Book): Book =
-    GBookStore(context.applicationContext).books().firstOrNull { it.id == book.id } ?: book
+private const val MaxCardBottom = 1840f
 
 internal fun renderShareImage(context: Context, book: Book, review: String? = null): File? = runCatching {
     val targetDir = File(context.cacheDir, "share").apply { mkdirs() }
     val file = File(targetDir, "gbook-${book.id}.png")
 
-    // Use the book as passed by the caller — it is already the latest in-memory
-    // copy from the activity's state. The previous freshBook() call created a
-    // new GBookStore which could race with SharedPreferences.apply() and return
-    // stale data (currentParagraph=0, finished=false), causing 0% in the share
-    // graphic. The caller's book is always current because persist() updates the
-    // books state synchronously before any share action can be triggered.
+    // The caller already holds the latest in-memory book. A fresh GBookStore read here used to
+    // race with SharedPreferences.apply() and return an older snapshot (0%, not finished), so
+    // every share surface now uses the same passed-in book and the same readingProgress().
     val source = book
     val progress = readingProgress(source)
-    // "Complete" means any of: the finished flag is set, the book lives in the Finished
-    // category, or it has genuinely reached the end. The category check is the fix for the
-    // missing-review bug: books imported straight into Finished never get the flag set, so the
-    // old flag-only test took the in-progress branch and silently dropped the review text.
-    val finished = source.finished ||
-        source.category == BookCategory.Finished ||
-        progress.percent >= 100
+    val finished = shareFinished(source, progress)
 
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val cover = source.coverPath?.let { decodeSampled(it, 900, 1300) }
+    val cover = CoverImageLoader.load(source.coverPath, 900)
 
     drawBackdrop(canvas, cover)
     drawBrandHeader(context, canvas)
     drawProgressPanel(canvas, cover, source, progress, finished, review)
 
     file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-    cover?.recycle()
+    // The cover bitmap is owned by CoverImageLoader's bounded cache; never recycle it here.
     bitmap.recycle()
     file
 }.onFailure { it.printStackTrace() }.getOrNull()
@@ -138,7 +121,7 @@ internal fun renderQuoteImage(
     val source = book
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val cover = source.coverPath?.let { decodeSampled(it, 900, 1300) }
+    val cover = CoverImageLoader.load(source.coverPath, 900)
     val progress = readingProgress(
         book = source,
         currentParagraph = paragraph,
@@ -151,7 +134,7 @@ internal fun renderQuoteImage(
     drawQuotePanel(canvas, source, cover, quote.trim(), progress)
 
     file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-    cover?.recycle()
+    // The cover bitmap is owned by CoverImageLoader's bounded cache; never recycle it here.
     bitmap.recycle()
     file
 }.onFailure { it.printStackTrace() }.getOrNull()
@@ -165,7 +148,7 @@ internal fun shareQuote(
     paragraphCount: Int
 ) {
     if (quote.isBlank()) return
-    val source = freshBook(context, book)
+    val source = book
     val png = renderQuoteImage(context, source, quote, paragraph, paragraphCount) ?: return
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", png)
     val base = Intent(Intent.ACTION_SEND).apply {
@@ -322,7 +305,6 @@ private fun drawProgressPanel(
     val dividerGap = 46f
     val titleGap = 64f
     val authorGap = 44f
-    val reviewDividerGap = 40f
     val reviewLabelGap = 48f
     val reviewLabelToBody = 34f
 
@@ -339,14 +321,13 @@ private fun drawProgressPanel(
     }
     val reviewColumnWidth = contentWidth - 34f
     // Room the review block may occupy. The card may grow past its natural height up to the
-    // footer limit, but no further — past that the footer ("Read with G-Book") would be pushed
-    // off the bottom of the 1920px canvas.
+    // safe-area limit, but no further — the story canvas keeps an 80px bottom margin.
     val reviewBlockFloor = 12f
-    // The block starts below title + author; everything from there to the footer limit is
+    // The block starts below title + author; everything from there to the safe-area limit is
     // available. `wrapText` is measured with the same paint used to draw.
     val reviewTopOffset = coverHeight + dividerGap + titleGap +
         titleLines.size * titleLineHeight + authorGap +
-        reviewDividerGap + reviewLabelGap + reviewLabelToBody
+        reviewLabelGap + reviewLabelToBody
     val maxReviewHeight = (MaxCardBottom - (cardTop + pad + reviewTopOffset + reviewBlockFloor))
         .coerceAtLeast(0f)
 
@@ -389,12 +370,12 @@ private fun drawProgressPanel(
     val reviewLineHeight = reviewSize * reviewLineFactor
 
     val reviewBlockHeight = if (hasReview) {
-        reviewDividerGap + reviewLabelGap + reviewLines.size * reviewLineHeight + reviewBlockFloor
+        reviewLabelGap + reviewLines.size * reviewLineHeight + reviewBlockFloor
     } else 0f
 
     val contentHeight = coverHeight + dividerGap + titleGap +
         titleLines.size * titleLineHeight + authorGap + reviewBlockHeight
-    // Never taller than the footer allows, even if a pathological review slipped through the
+    // Never taller than the safe area allows, even if a pathological review slipped through the
     // sizing loop above.
     val cardBottom = (cardTop + pad + contentHeight + pad).coerceAtMost(MaxCardBottom)
     val card = RectF(cardLeft, cardTop, cardRight, cardBottom)
@@ -494,11 +475,6 @@ private fun drawProgressPanel(
 
     // ---- review (drawn whenever the reader wrote one) ----------------------------
     if (hasReview) {
-        y += reviewDividerGap
-        canvas.drawLine(contentLeft, y, contentRight, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x33CDB7FF
-            strokeWidth = 2f
-        })
         y += reviewLabelGap
 
         // Accent bar marking the review block, plus a small "MY REVIEW" caption.
@@ -520,17 +496,6 @@ private fun drawProgressPanel(
             y += reviewLineHeight
         }
     }
-
-    // ---- footer under the card ---------------------------------------------------
-    drawCenteredText(
-        canvas = canvas,
-        text = "Read with G-Book",
-        color = 0x80CDB7FF.toInt(),
-        size = 30f,
-        baselineY = cardBottom + 62f,
-        style = Typeface.NORMAL,
-        centerX = WIDTH / 2f
-    )
 }
 
 /**
@@ -694,26 +659,38 @@ private fun drawQuotePanel(
     val metaLeft = coverRect.right + 46f
     val metaRight = card.right - 58f
     val metaCenter = (metaLeft + metaRight) / 2f
-    drawCenteredText(canvas, "${progress.percent}%", ACCENT, 104f, card.top + 164f, Typeface.NORMAL, metaCenter)
-    // One chapter line only. Two differently styled copies of the same title read as a bug,
-    // and right alignment matches the Share Reading Progress card exactly.
+    val finished = shareFinished(book, progress)
+
+    // Same top-to-bottom order as the Share Reading Progress card: percentage, READ/COMPLETE,
+    // bar, then the current chapter. The chapter used to sit above the bar.
+    drawCenteredText(
+        canvas,
+        if (finished) "100%" else "${progress.percent}%",
+        ACCENT, 104f, card.top + 148f, Typeface.NORMAL, metaCenter
+    )
+    drawCenteredText(
+        canvas,
+        if (finished) "COMPLETE" else "READ",
+        0xFFE9DCFF.toInt(), 28f, card.top + 198f, Typeface.BOLD, metaCenter
+    )
+    drawConceptProgressBar(
+        canvas,
+        RectF(metaLeft, card.top + 228f, metaRight, card.top + 282f),
+        if (finished) 1f else progress.fraction,
+        showBookmark = !finished
+    )
+    val chapterTop = card.top + 306f
     drawFittedChapterTitle(
         canvas = canvas,
         text = progress.chapterTitle,
         color = 0xDDF8F0FF.toInt(),
         anchorX = metaRight,
-        topY = card.top + 196f,
+        topY = chapterTop,
         maxWidth = metaRight - metaLeft,
-        maxHeight = 76f,
-        baseSize = 30f,
+        maxHeight = (headerDividerY - chapterTop - 14f).coerceAtLeast(48f),
+        baseSize = 32f,
         typeface = Typeface.SERIF,
         alignment = Paint.Align.RIGHT
-    )
-    drawConceptProgressBar(
-        canvas,
-        RectF(metaLeft, card.top + 312f, metaRight, card.top + 372f),
-        progress.fraction,
-        showBookmark = !book.finished
     )
 
     canvas.drawLine(
@@ -744,11 +721,8 @@ private fun drawQuotePanel(
     }
 
     // ---- attribution ----
+    // The old divider above the attribution read as the footer's top rule and is gone.
     val dividerY = attributionTop
-    canvas.drawLine(
-        card.left + 42f, dividerY, card.right - 42f, dividerY,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33CDB7FF; strokeWidth = 2f }
-    )
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xE6FFFFFF.toInt()
         textSize = 34f
@@ -818,13 +792,6 @@ private fun drawNoCover(canvas: Canvas, rect: RectF) {
     drawCenteredText(canvas, "G", ACCENT, 118f, rect.centerY() + 38f, Typeface.BOLD, rect.centerX())
 }
 
-private fun drawSpark(canvas: Canvas, x: Float, y: Float, size: Float) {
-    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFF8D8.toInt(); strokeWidth = 3f }
-    canvas.drawLine(x - size, y, x + size, y, p)
-    canvas.drawLine(x, y - size, x, y + size, p)
-    canvas.drawCircle(x, y, max(2f, size / 8f), p)
-}
-
 // ---- helpers ----------------------------------------------------------------------------
 
 private fun instagramStoryIntent(context: Context, uri: android.net.Uri): Intent? {
@@ -838,22 +805,6 @@ private fun instagramStoryIntent(context: Context, uri: android.net.Uri): Intent
         context.grantUriPermission("com.instagram.android", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         intent
     } else null
-}
-
-private fun fitWrappedText(text: String, paint: Paint, maxWidth: Float, maxHeight: Float): List<String> {
-    val clean = text.replace(Regex("\\s+"), " ").trim()
-    for (size in listOf(68f, 62f, 56f, 50f, 44f, 38f)) {
-        paint.textSize = size
-        val lines = wrapText(clean, paint, maxWidth)
-        if (lines.size * size * 1.28f <= maxHeight) return lines
-    }
-    paint.textSize = 38f
-    val lines = wrapText(clean, paint, maxWidth)
-    val maxLines = (maxHeight / (paint.textSize * 1.28f)).toInt().coerceAtLeast(1)
-    if (lines.size <= maxLines) return lines
-    val clipped = lines.take(maxLines).toMutableList()
-    clipped[clipped.lastIndex] = ellipsizeForPaint(clipped.last() + "…", paint, maxWidth)
-    return clipped
 }
 
 private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
@@ -905,14 +856,6 @@ private fun grantShareTargets(context: Context, uri: android.net.Uri, intent: In
         context.grantUriPermission(info.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }
-
-private fun decodeSampled(path: String, reqW: Int, reqH: Int): Bitmap? = runCatching {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, opts)
-    opts.inSampleSize = calcSample(opts.outWidth, opts.outHeight, reqW, reqH)
-    opts.inJustDecodeBounds = false
-    BitmapFactory.decodeFile(path, opts)
-}.getOrNull()
 
 private fun decodeResourceSampled(context: Context, resId: Int, reqW: Int, reqH: Int): Bitmap? = runCatching {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -427,7 +427,8 @@ private fun AppHost(
                 },
                 onExitRequest = { updated ->
                     updateBook(updated.id) { updated }
-                    ReaderBridge.controller = null
+                    // ReaderScreen's DisposableEffect already clears the bridge with an identity
+                    // check; clearing it here too could wipe a newly opened reader's controller.
                     activity.restoreSystemUi()
                     onSetOpenBook(null)
                     openId = null
@@ -512,7 +513,7 @@ private fun AppHost(
                                             persist(books.filterNot { it.id == book.id })
                                         },
                                         onShare = { book ->
-                                            if (book.finished || book.category == BookCategory.Finished) {
+                                            if (shareFinished(book)) {
                                                 // Finished books: show the review dialog before sharing.
                                                 reviewShareTarget = book
                                             } else {

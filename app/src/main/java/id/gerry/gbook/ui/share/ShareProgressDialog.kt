@@ -32,8 +32,9 @@ import id.gerry.gbook.ui.rememberLightHapticAction
  */
 @Composable
 internal fun ShareProgressDialog(context: Context, book: Book, onDismiss: () -> Unit) {
-    // Preview and exported PNG read the same latest persisted row rather than a stale library copy.
-    val source = freshBook(context, book)
+    // The activity already holds the latest book; a fresh store read here could race with
+    // SharedPreferences.apply() and show an older percentage than the library tile that was tapped.
+    val source = book
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color.Black,

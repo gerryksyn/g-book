@@ -1,15 +1,12 @@
 package id.gerry.gbook.ui.share
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,10 +32,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
-import id.gerry.gbook.BookCategory
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
+import id.gerry.gbook.shareFinished
 import id.gerry.gbook.ui.theme.GBookColors
 
 /**
@@ -70,7 +67,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     val accent = GBookColors.Accent
     val bmp = CoverImageLoader.load(book.coverPath, SHARE_COVER_TARGET_PX)
     val progress = readingProgress(book)
-    val finished = book.finished || book.category == BookCategory.Finished
+    val finished = shareFinished(book, progress)
     val hasReview = !review.isNullOrBlank()
 
     Box(
@@ -211,8 +208,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             )
 
             if (hasReview) {
-                Spacer(Modifier.height(p(40f)))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(accent.copy(alpha = 0.20f)))
+                // No divider above the review block: the old rule read as a footer separator.
                 Spacer(Modifier.height(p(48f)))
                 Text(
                     "MY REVIEW",
@@ -273,16 +269,6 @@ private fun ConceptProgressBar(frac: Float, accent: Color, showBookmark: Boolean
                     .background(accent)
             )
         }
-    }
-}
-
-/** Brand lockup for other branded surfaces. */
-@Composable
-internal fun GBrandFooter() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        BookLogoBadge(48.dp)
-        Spacer(Modifier.width(10.dp))
-        Text("G-Book", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
     }
 }
 

@@ -29,7 +29,8 @@ class ChapterProgressSyncTest {
         currentParagraph: Int = 0,
         paragraphCount: Int = 80,
         currentChapterId: String? = null,
-        finished: Boolean = false
+        finished: Boolean = false,
+        category: BookCategory = BookCategory.CurrentlyReading
     ) = Book(
         id = "book",
         title = "Book",
@@ -41,7 +42,8 @@ class ChapterProgressSyncTest {
         paragraphCount = paragraphCount,
         chapters = chapters,
         currentChapterId = currentChapterId,
-        finished = finished
+        finished = finished,
+        category = category
     )
 
     @Test
@@ -124,6 +126,50 @@ class ChapterProgressSyncTest {
             previous = percent
         }
         assertEquals(100, readingProgress(book(finished = true)).percent)
+    }
+
+    /**
+     * Library tiles read Book.progressPercent; Stats and both share cards call readingProgress()
+     * directly. They must be the same number for the same snapshot, not two parallel formulas.
+     */
+    @Test
+    fun libraryStatsAndShareSurfacesReportTheSamePercent() {
+        for (paragraph in listOf(0, 9, 30, 61, 79)) {
+            val sample = book(currentParagraph = paragraph, paragraphCount = 80)
+            val progress = readingProgress(sample)
+            assertEquals(progress.percent, sample.progressPercent)
+            assertEquals(progress.fraction, sample.progress, 0.00001f)
+            assertEquals(
+                "live quote/reader values diverged at paragraph $paragraph",
+                progress.percent,
+                readingProgress(
+                    book = sample,
+                    currentParagraph = paragraph,
+                    paragraphCount = 80,
+                    finished = sample.finished
+                ).percent
+            )
+        }
+    }
+
+    /**
+     * A book imported straight into Finished often has no finished flag. Every surface must still
+     * show 100%, including Stats and the library tile — not just the share card.
+     */
+    @Test
+    fun finishedCategoryReportsCompleteOnEverySurface() {
+        val sample = book(
+            currentParagraph = 12,
+            category = BookCategory.Finished,
+            finished = false
+        )
+        val progress = readingProgress(sample)
+
+        assertEquals(100, progress.percent)
+        assertEquals(1f, progress.fraction, 0.00001f)
+        assertEquals(100, sample.progressPercent)
+        assertEquals(1f, sample.progress, 0.00001f)
+        assertEquals(true, shareFinished(sample, progress))
     }
 
     /**
