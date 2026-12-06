@@ -719,13 +719,18 @@ internal fun ReaderScreen(
     val latestPlayPause by rememberUpdatedState { playPause() }
     val latestNext by rememberUpdatedState { skipSentence(+1) }
     val latestPrev by rememberUpdatedState { skipSentence(-1) }
-    DisposableEffect(Unit) {
-        ReaderBridge.controller = object : ReaderBridge.Controller {
-            override fun nextSentence() = latestNext()
-            override fun prevSentence() = latestPrev()
-            override fun playPause() = latestPlayPause()
+    val bridgeController = object : ReaderBridge.Controller {
+        override fun nextSentence() = latestNext()
+        override fun prevSentence() = latestPrev()
+        override fun playPause() = latestPlayPause()
+    }
+    DisposableEffect(bridgeController) {
+        ReaderBridge.controller = bridgeController
+        // Only clear our own registration. A new reader may already have replaced it while this
+        // one was being disposed, and clearing that would silently break its volume keys.
+        onDispose {
+            if (ReaderBridge.controller === bridgeController) ReaderBridge.controller = null
         }
-        onDispose { if (ReaderBridge.controller != null) ReaderBridge.controller = null }
     }
 
     // Derive lightweight UI values from scroll state, but debounce disk persistence so a fast

@@ -481,6 +481,9 @@ class ReaderPlaybackService : Service() {
         releasePlaybackWakeLock()
         engine.release()
         mediaSession.release()
+        // Drop the last sentence text and cover path once the service is gone; nothing reads
+        // this state until the next reader publishes a fresh snapshot.
+        Companion.state.value = PlaybackUiState()
         super.onDestroy()
     }
 

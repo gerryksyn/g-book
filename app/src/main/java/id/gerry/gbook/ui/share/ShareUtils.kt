@@ -133,7 +133,9 @@ internal fun renderQuoteImage(
 ): File? = runCatching {
     val targetDir = File(context.cacheDir, "share").apply { mkdirs() }
     val file = File(targetDir, "gbook-quote-${book.id}.png")
-    val source = freshBook(context, book)
+    // The caller already holds the current book. Re-reading SharedPreferences here was a second
+    // disk round-trip on the share path and could return an older snapshot than the one on screen.
+    val source = book
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val cover = source.coverPath?.let { decodeSampled(it, 900, 1300) }

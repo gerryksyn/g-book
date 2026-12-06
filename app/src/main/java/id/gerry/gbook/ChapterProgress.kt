@@ -24,7 +24,6 @@ internal data class ChapterProgress(
         return high.coerceIn(0, starts.lastIndex.coerceAtLeast(0))
     }
 
-    fun numberAt(paragraph: Int): Int = indexAt(paragraph) + 1
     fun start(index: Int): Int = starts.getOrNull(index) ?: -1
     fun title(index: Int): String = labels.getOrElse(index) { "Chapter ${index + 1}" }
     fun depth(index: Int): Int = depths.getOrElse(index) { 0 }

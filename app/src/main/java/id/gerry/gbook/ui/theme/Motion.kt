@@ -49,17 +49,6 @@ internal object GBookMotion {
     fun horizontalOut(direction: Int): ExitTransition =
         slideOutHorizontally(standard()) { direction * it / 14 } + fadeOut()
 
-    /**
-     * Opening a book is a gentle cross-dissolve: the page grows slightly out of the cover that was
-     * tapped while the library recedes underneath. The initial scale (0.88) starts smaller than
-     * before so the cover-expanding effect is more pronounced — the reader appears to grow from
-     * the tapped cover thumbnail. Nothing travels a full screen height, so there is no blank
-     * frame and no hard cut while the book text is still being parsed in the background.
-     */
-    fun readerOpenIn(): EnterTransition =
-        fadeIn(tween(ReaderOpen, easing = ReaderOpenEasing)) +
-            scaleIn(tween(ReaderOpen, easing = ReaderOpenEasing), initialScale = 0.88f)
-
     /** The library settles back and dims instead of vanishing under an abrupt cut. */
     fun libraryRecedeOut(): ExitTransition =
         fadeOut(tween(ReaderOpen - 80, easing = ReaderCloseEasing)) +

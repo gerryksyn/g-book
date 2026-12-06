@@ -234,6 +234,8 @@ internal class TtsEngine(context: Context) {
         handler.removeCallbacks(initWatchdog)
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
+        // The listener closes over the service; drop it so a released engine cannot retain it.
+        listener = null
     }
 
     init {
