@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>G-Book: an Android ebook reader that reads to you</title>
-<meta name="description" content="G-Book is an Android ebook reader with auto-playing text to speech, sentence by sentence highlighting and an interface that does not look a decade old. Set the type as big as your eyes need, up to 44sp. EPUB and PDF, free and offline, no account.">
+<meta name="description" content="G-Book is an Android ebook reader with auto-playing text to speech, sentence by sentence highlighting and an interface that does not look a decade old. Set the type as big as your eyes need, up to 44sp. TTS supports English (US and UK) and Bahasa Indonesia. EPUB and PDF, free and offline, no account.">
 <meta name="theme-color" content="#050507">
 <link rel="icon" href="assets/icon-64.png" sizes="64x64">
 <link rel="apple-touch-icon" href="assets/icon-180.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="G-Book: an Android ebook reader that reads to you">
-<meta property="og:description" content="Auto-playing text to speech, a sentence highlight that follows the voice, and type you can size to 44sp. EPUB and PDF, free and offline, no account.">
+<meta property="og:description" content="Auto-playing text to speech, a sentence highlight that follows the voice, and type you can size to 44sp. TTS supports English (US and UK) and Bahasa Indonesia. EPUB and PDF, free and offline, no account.">
 <meta property="og:image" content="assets/icon-512.png">
 <script>document.documentElement.className += " js";</script>
 <style>
@@ -433,9 +433,9 @@
           free, offline, and it never asks for an account.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.0.apk" download>
+          <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.1.apk" download>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-            Download APK &middot; v0.8.0
+            Download APK &middot; v0.8.1
           </a>
           <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.1-1.47-1.1-1.47-.9-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.88 1.52 2.34 1.08 2.9.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.9-1.29 2.74-1.02 2.74-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
@@ -443,24 +443,25 @@
           </a>
         </div>
         <div class="meta">
-          <span class="chip"><b>v0.8.0</b> &middot; code 25</span>
+          <span class="chip"><b>v0.8.1</b> &middot; code 26</span>
           <span class="chip">Android <b>8.0+</b></span>
           <span class="chip"><b>18.7 MB</b> &middot; offline</span>
           <span class="chip">EPUB &middot; PDF</span>
+          <span class="chip">TTS: <b>English (US/UK)</b> &middot; <b>Bahasa Indonesia</b></span>
         </div>
       </div>
 
       <div class="phone-wrap">
         <div class="phone">
-          <img src="assets/shots/splash.webp" width="700" height="1556"
-               alt="G-Book splash screen: the G-Book logo, a purple outlined G with an open book inside it, on a black screen.">
+          <img src="assets/shots/splash.jpg" width="700" height="1556"
+               alt="G-Book splash screen with the purple outlined G and open book logo on a black screen.">
         </div>
       </div>
     </section>
 
     <section style="padding-top:0">
       <div class="story reveal">
-        <img src="assets/gerry.webp?v=3" width="118" height="118" alt="Gerry, the developer of G-Book.">
+        <img src="assets/gerry-profile.jpg" width="118" height="118" alt="Gerry's profile image, a white G shaped like an open book on a black background.">
         <div class="story-copy">
           <span class="kicker">Why it exists</span>
           <p>I have low vision, so physical books stopped being an option for me a long time ago. I went looking for an ebook reader that could read out loud.</p>
@@ -482,7 +483,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6m4-9v12m4-14v16m4-12v8m4-5v2"/></svg></div>
           <h3>Reads aloud, properly</h3>
-          <p>TTS runs in a foreground service with a media session, so playback survives screen-off and shows a notification with cover art, chapter, and previous / play / next-sentence controls.</p>
+          <p>TTS runs in a foreground service with a media session, so playback survives screen-off and shows a notification with cover art, chapter, and previous / play / next-sentence controls. Voice support currently covers English (US and UK) and Bahasa Indonesia.</p>
         </article>
 
         <article class="card reveal">
@@ -518,7 +519,7 @@
         <article class="card reveal">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg></div>
           <h3>One source of progress</h3>
-          <p>Reader, library, stats, the notification, shared cards and CSV backups all read from the same progress model. Nothing disagrees about where you are.</p>
+          <p>Reader, library, stats, the notification, shared cards and CSV backups all read from the same progress model. Chapter names are cleaned up, duplicates are merged, and only story chapters are counted.</p>
         </article>
 
         <article class="card reveal">
@@ -539,28 +540,63 @@
       <div class="sec-head reveal">
         <span class="kicker">Screens</span>
         <h2>What it looks like in the hand</h2>
-        <p>Real screenshots from G-Book, not mockups.</p>
+        <p>Real screenshots from the latest v0.8.1 build, not mockups.</p>
       </div>
       <div class="shots">
         <figure class="shot reveal">
-          <div class="frame"><img src="assets/shots/library.webp" width="700" height="1556" loading="lazy"
-            alt="Library screen: a two-column grid of book covers under the heading My Library, with search, sort and menu icons, and a purple Import button."></div>
-          <figcaption><b>Library</b>Real cover art, grid or list, sorted by what you touched last.</figcaption>
+          <div class="frame"><img src="assets/shots/splash.jpg" width="700" height="1556" loading="lazy"
+            alt="G-Book splash screen with the purple outlined G and open book logo on a black screen."></div>
+          <figcaption><b>Splash</b>A quiet opening screen before your book appears.</figcaption>
         </figure>
         <figure class="shot reveal">
-          <div class="frame"><img src="assets/shots/reader.webp?v=2" width="700" height="1556" loading="lazy"
-            alt="Reader screen: oversized white text on black, the current sentence highlighted in light purple, chapter progress in the top bar and a play button at the bottom."></div>
-          <figcaption><b>Reader</b>Full-screen text, chrome hidden on tap, highlight following the voice.</figcaption>
+          <div class="frame"><img src="assets/shots/loading.jpg" width="700" height="1556" loading="lazy"
+            alt="Book loading screen showing the cover icon, title, author and the words Opening your book."></div>
+          <figcaption><b>Loading</b>The book title stays still while the text gets ready.</figcaption>
         </figure>
         <figure class="shot reveal">
-          <div class="frame"><img src="assets/shots/stats.webp" width="700" height="1556" loading="lazy"
-            alt="Stats screen showing three cards: today's listening time, current book with a progress bar, and the number of reading days this month."></div>
-          <figcaption><b>Stats</b>Listening time, not taps. Today, current book, this month.</figcaption>
+          <div class="frame"><img src="assets/shots/library-tabs.jpg" width="700" height="1556" loading="lazy"
+            alt="Library screen with Reading, To Read and Finished tabs and a two-column grid of book covers."></div>
+          <figcaption><b>Library</b>Categories, real covers and an Import button.</figcaption>
         </figure>
         <figure class="shot reveal">
-          <div class="frame"><img src="assets/shots/share.webp" width="700" height="1556" loading="lazy"
-            alt="Share sheet preview: a 1080 by 1920 story graphic with the book cover, 21 percent complete, a progress bar and the current chapter."></div>
-          <figcaption><b>Share</b>A 1080&times;1920 story card with cover, progress and chapter.</figcaption>
+          <div class="frame"><img src="assets/shots/reading-page.jpg" width="700" height="1556" loading="lazy"
+            alt="Reader screen showing large white text, the current chapter in the top bar and playback controls at the bottom."></div>
+          <figcaption><b>Reader</b>Large text, clean page and simple playback controls.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/text-highlight.jpg" width="700" height="1556" loading="lazy"
+            alt="Reader screen with a passage selected in purple and a toolbar for copying or sharing the quote."></div>
+          <figcaption><b>Text highlight</b>Select any passage, then copy or share it.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/reading-settings.jpg" width="700" height="1556" loading="lazy"
+            alt="Reading settings page tab with sliders for text size, bold, line spacing and display options."></div>
+          <figcaption><b>Page settings</b>Text size, weight, spacing and page style.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/tts-settings.jpg" width="700" height="1556" loading="lazy"
+            alt="TTS settings page tab with speech speed, speech pitch and voice selection controls."></div>
+          <figcaption><b>TTS settings</b>Speed, pitch and voice choice in one place.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/stats.jpg" width="700" height="1556" loading="lazy"
+            alt="Stats screen showing today's listening time, the current book and the monthly reading view."></div>
+          <figcaption><b>Stats</b>Listening time, current book and this month at a glance.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/backup-restore.jpg" width="700" height="1556" loading="lazy"
+            alt="Stats menu open with Backup progress and Restore progress options."></div>
+          <figcaption><b>Backup and restore</b>Keep your reading progress in a CSV file.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/share-quote.jpg" width="700" height="1556" loading="lazy"
+            alt="Share quote preview with a purple progress card, the quoted passage and the book title."></div>
+          <figcaption><b>Share quote</b>A clean story card for a passage you want to keep.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <div class="frame"><img src="assets/shots/share-finished.jpg" width="700" height="1556" loading="lazy"
+            alt="Finished book share preview showing 100 percent complete, the cover and a short review."></div>
+          <figcaption><b>Finished book</b>Share the last page with a short review.</figcaption>
         </figure>
       </div>
     </section>
@@ -623,13 +659,13 @@
           <h2>Install it in a minute</h2>
           <div class="ver">
             <span class="badge">Latest</span>
-            <b>v0.8.0</b>
-            <span style="color:var(--muted);font-size:.9em">versionCode 25</span>
+            <b>v0.8.1</b>
+            <span style="color:var(--muted);font-size:.9em">versionCode 26</span>
           </div>
           <div class="cta" style="margin-top:0">
-            <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.0.apk" download>
+            <a class="btn btn-primary" href="assets/apk/G-Book-v0.8.1.apk" download>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-              Download G-Book-v0.8.0.apk
+              Download G-Book-v0.8.1.apk
             </a>
             <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book/releases/latest" rel="noopener">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 3.4H13L3.6 12.8a2 2 0 0 0 0 2.8l5.8 5.8a2 2 0 0 0 2.8 0l9.4-9.4V4.4a1 1 0 0 0-1-1Z"/><circle cx="16.4" cy="7.6" r="1.3"/></svg>
@@ -644,7 +680,7 @@
           </ul>
           <div class="sha">
             SHA-256
-            <code>43601e9e69f8c9d7529a4c46418cdc9deac74f983dde2755dcced1ac64e04904</code>
+            <code>b25502d40b4a7fee22536812c70e2e04028e2d416e408dac108fc3964605b237</code>
           </div>
         </div>
         <div>
@@ -659,9 +695,12 @@
             to be certain the file arrived intact. G-Book asks for no account and no internet permission
             to read.
             <br><br>
-            <b>Upgrading from the earlier debug build?</b> The signing key changed, so Android will refuse
-            to install over it. Back up your progress from Stats, uninstall the old copy, then install
+            <b>Upgrading from a debug test build?</b> The signing key is different, so Android will refuse
+            to install over it. Back up your progress from Stats, uninstall the test copy, then install
             this one and restore.
+            <br><br>
+            <b>Voice languages:</b> TTS currently supports English (US and UK) and Bahasa Indonesia.
+            Other voices may show up in your system voice list, but they are not supported yet.
           </p>
         </div>
       </div>
@@ -675,8 +714,12 @@
       </div>
       <div class="log">
         <div class="log-item reveal">
-          <h3>v0.8.0<small>latest</small></h3>
-          <p>Long book titles and author names now fit the long-press menu instead of stopping mid-word. The whole app asks for the fastest display refresh rate, even during the launch fade, and reader scrolling no longer re-scans every sentence in the book on each frame. Cover art is downsampled into a bounded, memory-aware cache; the TTS watchdog can no longer outlive its service, and the wake lock is held only while playback is active.</p>
+          <h3>v0.8.1<small>latest</small></h3>
+          <p>Chapter names are cleaned up from EPUB and PDF tables of contents, with duplicates merged and front matter left out of the count. The picker shows titles only. Opening a book goes straight to a stable loading screen with no black flash and no jumping text. The notification keeps the TTS controls but drops the seek bar. Share cards show the current chapter below the progress bar, fit long titles, and leave out the old footer. Reading progress stays in step across the reader, library, stats, share cards and CSV backups, and the whole app was checked again for smooth scrolling and steady memory use.</p>
+        </div>
+        <div class="log-item reveal">
+          <h3>v0.8.0</h3>
+          <p>Long book titles and author names now fit the long-press menu instead of stopping mid-word. The whole app asks for the fastest display refresh rate, even during the launch fade, and reader scrolling no longer re-scans every sentence in the book on each frame. Cover art is downsampled into a bounded, memory-aware cache. The TTS watchdog can no longer outlive its service, and the wake lock is held only while playback is active.</p>
         </div>
         <div class="log-item reveal">
           <h3>v0.7.5</h3>
@@ -684,7 +727,7 @@
         </div>
         <div class="log-item reveal">
           <h3>v0.6.3</h3>
-          <p>Reader top bar no longer clips in fullscreen &mdash; stable safe-area padding keeps the title, chapter, Share and Settings clear of the status bar and display cutout. Opening a book is now a soft cross-dissolve on the same paper instead of a blank white flash, and it respects Android's Reduce Motion setting. Repo root tidied with a per-version phone-test folder.</p>
+          <p>Reader top bar no longer clips in fullscreen. Stable safe-area padding keeps the title, chapter, Share and Settings clear of the status bar and display cutout. Opening a book is now a soft cross-dissolve on the same paper instead of a blank white flash, and it respects Android's Reduce Motion setting. Repo root tidied with a per-version phone-test folder.</p>
         </div>
         <div class="log-item reveal">
           <h3>v0.6.2</h3>

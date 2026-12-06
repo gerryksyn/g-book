@@ -4,9 +4,9 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.0.apk](docs/assets/apk/G-Book-v0.8.0.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.8.1.apk](docs/assets/apk/G-Book-v0.8.1.apk) · 18.7 MB · Android 8.0+
 
-<img src="docs/assets/shots/library.webp" width="200" alt="G-Book library screen"> <img src="docs/assets/shots/reader.webp" width="200" alt="G-Book reader with sentence highlight"> <img src="docs/assets/shots/stats.webp" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share.webp" width="200" alt="G-Book share card">
+<img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
 ---
 
@@ -37,10 +37,11 @@ why it suits people who never touch an accessibility setting.
 
 - **Reads aloud, properly.** TTS runs in a foreground service with a media session, so
   playback survives screen-off and shows a notification with cover art, book title,
-  chapter, and previous / play / next-sentence controls.
+  chapter, and previous / play / next-sentence controls. Voice support currently covers
+  English (US and UK) and Bahasa Indonesia.
 - **Sentence-level highlight.** The spoken sentence is lit in light purple and kept in
   view as the reader auto-scrolls.
-- **Type you actually control.** 16–44sp, font weight and line spacing in quarter
+- **Type you actually control.** 16 to 44sp, font weight and line spacing in quarter
   increments, serif or sans, centred or justified, one to three blank lines between
   paragraphs.
 - **True black, real contrast.** AMOLED-black surface by default, with an ink-on-paper
@@ -69,12 +70,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.0 (versionCode 25) |
+| Version | 0.8.1 (versionCode 26) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `43601e9e69f8c9d7529a4c46418cdc9deac74f983dde2755dcced1ac64e04904` |
+| SHA-256 | `b25502d40b4a7fee22536812c70e2e04028e2d416e408dac108fc3964605b237` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -178,14 +179,24 @@ PdfBox-Android · Gson · JUnit.
 
 ## Changelog
 
-**0.8.0**: long-press menu header no longer clips long titles or author names — text shrinks to
-fit and wraps instead of stopping mid-word. The whole app now asks for the display's fastest
-refresh rate, including the launch fade, and scrolling at 120Hz no longer re-scans every sentence
-in the book on each recomposition. Cover art is downsampled and cached with a bounded,
-memory-pressure-aware cache; the TTS watchdog can no longer outlive its service, and the wake lock
+**0.8.1**: chapter names are now cleaned up from EPUB and PDF tables of contents, with duplicate
+and near-duplicate entries merged and front matter left out of the chapter count. The chapter
+picker shows titles only, and reading progress stays in step across the reader, library, stats,
+notification, share cards and CSV backups. Opening a book goes straight to a stable loading
+screen with no black flash and no jumping text. The notification keeps the TTS controls but drops
+the seek bar, and lock-screen controls still work. Share cards now show the current chapter below
+the progress bar, fit long titles, and leave out the old footer and divider. Scrolling, transitions
+and menus were checked again for smooth 120Hz behaviour, with cover decoding and TTS cleanup
+tightened up across the app.
+
+**0.8.0**: long-press menu header no longer clips long titles or author names. Text shrinks to fit
+and wraps instead of stopping mid-word. The whole app now asks for the display's fastest refresh
+rate, including the launch fade, and scrolling at 120Hz no longer re-scans every sentence in the
+book on each recomposition. Cover art is downsampled and cached with a bounded,
+memory-pressure-aware cache. The TTS watchdog can no longer outlive its service, and the wake lock
 is held only while playback is active.
 
-**0.7.5**: large update — haptic feedback, a book-opening animation, floating bottom navigation,
+**0.7.5**: large update with haptic feedback, a book-opening animation, floating bottom navigation,
 modern dark mode with an AMOLED reading page, free-form quote selection, a redesigned share card,
 dynamic font scaling for long quotes and reviews, backup/restore fixes, synced chapter progress,
 and a chapter-aware media notification. Later passes refined TTS scrolling so the highlight walks
@@ -193,7 +204,7 @@ down the page and the page steps only when it reaches the bottom, fixed long-pre
 and truncation, and repaired EPUB chapter parsing for files with unbound namespace prefixes or an
 external DOCTYPE.
 
-**0.6.3**: reader top bar no longer clips when fullscreen is toggled — stable safe-area padding
+**0.6.3**: reader top bar no longer clips when fullscreen is toggled. Stable safe-area padding
 keeps the title, chapter, Share and Settings clear of the status bar and display cutout, and the
 chrome now fades in place instead of sliding off the top edge. Opening a book is a soft
 cross-dissolve rather than a full-height slide: the book title appears on the same paper while the
@@ -222,7 +233,8 @@ synchronised chapter identity.
 - Signed with a self-generated release key, not a Play Store key, so no store distribution.
 - Installing this build over an earlier debug-signed one requires an uninstall first.
 - EPUB and PDF only. No MOBI, AZW3 or CBZ.
-- TTS quality and available voices depend on the voices installed on the device.
+- TTS currently supports English (US and UK) and Bahasa Indonesia. Voice quality depends on the
+  voices installed on the device.
 - No sync between devices; progress lives on the phone and in CSV backups.
 
 ## License
