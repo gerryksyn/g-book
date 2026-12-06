@@ -65,6 +65,20 @@ class ChapterCatalogTest {
     }
 
     @Test
+    fun nearDuplicatesAtTheSameTargetKeepTheDescriptiveTitle() {
+        val raw = listOf(
+            chapter("Chapter Thirteen: Alicia", 120, id = "ch13-full"),
+            chapter("Chapter Thirteen", 120, id = "ch13-short"),
+            chapter("Chapter Fourteen", 130, id = "ch14")
+        )
+        val map = ChapterCatalog.build(raw, 200)
+
+        assertEquals(listOf("Chapter Thirteen: Alicia", "Chapter Fourteen"), map.labels)
+        assertEquals("ch13-full", map.navigationId(0))
+        assertEquals(2, map.count)
+    }
+
+    @Test
     fun frontAndBackMatterAreNotCountedAsStoryChapters() {
         val raw = listOf(
             chapter("Cover", 0),

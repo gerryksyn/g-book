@@ -223,7 +223,15 @@ internal fun ReaderScreen(
     val reduceMotion = rememberReduceMotion()
 
     // ---- source data (parsed on a background thread) -------------------------------
-    val paragraphs by produceState<List<String>?>(initialValue = null, book.id, book.textPath) {
+    // The loading page must own the very first frame after a tap. Wait one frame before starting
+    // the disk read, so a fast parse cannot finish before the loader has actually been painted.
+    var loaderPainted by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id) {
+        withFrameNanos { }
+        loaderPainted = true
+    }
+    val paragraphs by produceState<List<String>?>(initialValue = null, book.id, book.textPath, loaderPainted) {
+        if (!loaderPainted) return@produceState
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val split = splitParagraphs(store.text(book))
@@ -1190,22 +1198,11 @@ private fun LoadingPage(
     val accent = if (highContrast) Color(0xFF17171A) else Color(0xFFCDB7FF)
     val reduceMotion = rememberReduceMotion()
 
-    // Gentle entrance so the screen does not pop in: the content settles upward as it fades in.
-    // Kept short (220ms) on purpose — the destination transition in AppHost already fades and
-    // scales the whole reader in over 300ms, and two stacked fades would leave the icon dim for
-    // most of the time it is on screen.
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
-    val enterAlpha by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(if (reduceMotion) 0 else 220, easing = FastOutSlowInEasing),
-        label = "openingAlpha"
-    )
-    val enterRise by animateFloatAsState(
-        targetValue = if (entered) 0f else 18f,
-        animationSpec = tween(if (reduceMotion) 0 else 340, easing = FastOutSlowInEasing),
-        label = "openingRise"
-    )
+    // No entrance fade: the first frame after a tap must already show the title and the icon.
+    // An alpha ramp starting at zero looked like a blank black screen before the loader appeared.
+    // The screen still has a distinct exit animation, which is the part readers actually see.
+    val enterAlpha = 1f
+    val enterRise = 0f
     // Exit: content fades out and drifts up a touch, as though the page is settling into place.
     val exitAlpha by animateFloatAsState(
         targetValue = if (exiting) 0f else 1f,

@@ -78,14 +78,30 @@ internal object ChapterCatalog {
         val authored = normalised.filterNot(::isStructural).ifEmpty { normalised }
 
         // Nested entries are part of the authored hierarchy and count towards progress, so keep
-        // every depth. Only repeated anchors for the same chapter are collapsed below.
+        // every depth. Two more kinds of duplicates remain:
+        //  1. several nav anchors pointing at the SAME paragraph/anchor, where one title is a
+        //     fuller version of the other ("Chapter Thirteen: Alicia" / "Chapter Thirteen");
+        //  2. the same title repeated elsewhere in the TOC.
+        val merged = mutableListOf<Chapter>()
+        authored.sortedBy { it.startParagraph }.forEach { chapter ->
+            val targetTwin = merged.indexOfFirst { existing ->
+                existing.startParagraph == chapter.startParagraph &&
+                    ((existing.navigationId.isNotBlank() &&
+                        existing.navigationId == chapter.navigationId) ||
+                        isPrefixTitle(existing.title, chapter.title))
+            }
+            when {
+                targetTwin < 0 -> merged += chapter
+                keyOf(chapter.title).length > keyOf(merged[targetTwin].title).length ->
+                    merged[targetTwin] = chapter // keep the more descriptive name
+                else -> Unit
+            }
+        }
+
         val unique = mutableListOf<Chapter>()
         val seen = HashSet<String>()
-        authored.forEach { chapter ->
+        merged.forEach { chapter ->
             val key = keyOf(chapter.title)
-            // A repeated nav anchor for the same chapter keeps its first, earliest position.
-            // Titles that genuinely repeat in the book (e.g. "Chapter One" in two parts) are
-            // indistinguishable to the reader here, and the picker must not show twins.
             if (seen.add(key)) unique += chapter
         }
 
@@ -134,4 +150,12 @@ internal object ChapterCatalog {
 
     /** Case, punctuation and spelling of "Twenty-One" vs "Twenty-one" must not create twins. */
     private fun keyOf(title: String): String = KEY_NOISE.replace(title.lowercase(), "")
+
+    /** True when one title is the other with extra detail, e.g. "Chapter 13" / "Chapter 13: Alicia". */
+    private fun isPrefixTitle(a: String, b: String): Boolean {
+        val first = keyOf(a)
+        val second = keyOf(b)
+        return first.isNotBlank() && second.isNotBlank() &&
+            (first.startsWith(second) || second.startsWith(first))
+    }
 }

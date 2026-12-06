@@ -451,18 +451,22 @@ private fun drawProgressPanel(
         fraction = if (finished) 1f else progress.fraction,
         showBookmark = !finished
     )
-    val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF7EBDD.toInt()
-        textSize = 32f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textAlign = Paint.Align.CENTER
-    }
     val infoText = if (finished) {
         "All chapters read"
     } else {
         progress.chapterTitle
     }
-    canvas.drawText(ellipsizeForPaint(infoText, infoPaint, metaRight - metaLeft), metaCenter, metaTop + 300f, infoPaint)
+    drawFittedChapterTitle(
+        canvas = canvas,
+        text = infoText,
+        color = 0xFFF7EBDD.toInt(),
+        centerX = metaCenter,
+        topY = metaTop + 264f,
+        maxWidth = metaRight - metaLeft,
+        maxHeight = 76f,
+        baseSize = 32f,
+        typeface = Typeface.SERIF
+    )
 
     // ---- divider under the cover row ---------------------------------------------
     var y = coverRect.bottom + dividerGap
@@ -688,26 +692,27 @@ private fun drawQuotePanel(
     val metaRight = card.right - 58f
     val metaCenter = (metaLeft + metaRight) / 2f
     drawCenteredText(canvas, "${progress.percent}%", ACCENT, 104f, card.top + 164f, Typeface.NORMAL, metaCenter)
-    drawCenteredText(
-        canvas,
-        progress.chapterTitle.uppercase(),
-        0xFFF7EBDD.toInt(),
-        28f,
-        card.top + 218f,
-        Typeface.BOLD,
-        metaCenter
+    drawFittedChapterTitle(
+        canvas = canvas,
+        text = progress.chapterTitle,
+        color = 0xFFF7EBDD.toInt(),
+        centerX = metaCenter,
+        topY = card.top + 192f,
+        maxWidth = metaRight - metaLeft,
+        maxHeight = 52f,
+        baseSize = 28f,
+        typeface = Typeface.DEFAULT_BOLD
     )
-    val chapterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xDDF8F0FF.toInt()
-        textSize = 30f
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        textAlign = Paint.Align.CENTER
-    }
-    canvas.drawText(
-        ellipsizeForPaint(progress.chapterTitle, chapterPaint, metaRight - metaLeft),
-        metaCenter,
-        card.top + 268f,
-        chapterPaint
+    drawFittedChapterTitle(
+        canvas = canvas,
+        text = progress.chapterTitle,
+        color = 0xDDF8F0FF.toInt(),
+        centerX = metaCenter,
+        topY = card.top + 244f,
+        maxWidth = metaRight - metaLeft,
+        maxHeight = 60f,
+        baseSize = 30f,
+        typeface = Typeface.SERIF
     )
     drawConceptProgressBar(
         canvas,
@@ -944,6 +949,49 @@ private fun centerCropRect(srcW: Int, srcH: Int, outW: Int, outH: Int): Rect {
     }
 }
 
+
+/**
+ * Draws a chapter name with wrapping and dynamic font scaling instead of a single-line ellipsis.
+ * The chapter line is the one piece of text publishers make arbitrarily long ("Chapter Nineteen:
+ * Alicia Berenson's Diary, Part Two"), so it needs more room than the fixed-size metadata rows.
+ */
+private fun drawFittedChapterTitle(
+    canvas: Canvas,
+    text: String,
+    color: Int,
+    centerX: Float,
+    topY: Float,
+    maxWidth: Float,
+    maxHeight: Float,
+    baseSize: Float,
+    typeface: Typeface,
+    lineSpacing: Float = 1.18f
+) {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        this.typeface = typeface
+        textAlign = Paint.Align.CENTER
+    }
+    val clean = text.replace(Regex("\\s+"), " ").trim().ifEmpty { " " }
+    var lines = listOf(clean)
+    var size = baseSize
+    while (size >= 12f) {
+        paint.textSize = size
+        lines = wrapText(clean, paint, maxWidth)
+        if (lines.size * size * lineSpacing <= maxHeight) break
+        size -= 2f
+    }
+    if (size < 12f) {
+        paint.textSize = 12f
+        lines = wrapText(clean, paint, maxWidth)
+    }
+    val lineHeight = paint.textSize * lineSpacing
+    var baseline = topY + paint.textSize
+    lines.forEach { line ->
+        canvas.drawText(line, centerX, baseline, paint)
+        baseline += lineHeight
+    }
+}
 
 private fun ellipsizeForPaint(text: String, paint: Paint, maxWidth: Float): String {
     if (paint.measureText(text) <= maxWidth) return text

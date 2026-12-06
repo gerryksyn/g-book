@@ -175,10 +175,13 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         if (finished) "All chapters read"
                         else progress.chapterTitle,
                         color = Color(0xFFF7EBDD),
-                        fontSize = fs(32f),
+                        fontSize = fs(28f),
+                        lineHeight = fs(36f),
                         fontFamily = FontFamily.Serif,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
+                        // Long authored titles wrap here instead of being cut mid-word. The
+                        // rendered PNG uses drawFittedChapterTitle with the same rule.
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
