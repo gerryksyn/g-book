@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
+import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHapticAction
@@ -275,7 +276,7 @@ private fun CategoryPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = CategoryContentTopPadding, bottom = 128.dp)
         ) {
-            items(books, key = { it.id }) { book ->
+            items(books, key = { it.id }, contentType = { "book" }) { book ->
                 ListBook(
                     book,
                     onOpen,
@@ -298,7 +299,7 @@ private fun CategoryPage(
             // different height than the first. Every card is now identical, so position alone
             // communicates order — with "Most recently read" the last-opened book is top-left,
             // the next is top-right, then the second row, and so on.
-            items(books, key = { it.id }) { book ->
+            items(books, key = { it.id }, contentType = { "book" }) { book ->
                 GridBook(
                     book,
                     FIXED_ASPECT,
@@ -549,6 +550,12 @@ private fun DetailRow(label: String, value: String) {
  * Shrinks text in half-sp increments until every complete word fits inside its measured bounds.
  * Ellipsis is enabled only after the minimum readable size has been tried, avoiding premature
  * truncation on narrow screens while keeping pathological metadata safely bounded.
+ *
+ * `hasVisualOverflow` is the only public overflow signal Compose 1.5 exposes here. It already
+ * includes the "needs one line too many" case (`didExceedMaxLines`) as well as horizontal spill,
+ * so a single check covers both a long word and a long title. The loop steps down in half-sp
+ * increments until the whole string fits or [minFontSize] is reached; ellipsis is applied only at
+ * that floor, where shrinking further would hurt readability more than a short ellipsis would.
  */
 @Composable
 private fun AutoSizeText(
@@ -573,6 +580,9 @@ private fun AutoSizeText(
             ),
             maxLines = maxLines,
             softWrap = true,
+            // Ellipsis only once the smallest readable size has been tried. Before that, the text
+            // is clipped *and* the shrink loop below reacts to the line count, so the clipping is
+            // transient and is resolved within a frame or two.
             overflow = if (atMinimum) TextOverflow.Ellipsis else TextOverflow.Clip,
             onTextLayout = { result ->
                 if (result.hasVisualOverflow && !atMinimum) {
@@ -647,21 +657,26 @@ private fun BookOptionsMenu(
                     .padding(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 20.dp)
             ) {
                 // Header: which book these actions apply to.
+                //
+                // The title and author are given two lines each and are allowed to shrink, so a
+                // long book name shows in full instead of stopping mid-word. The cover is 36dp
+                // rather than 40dp: every dp the cover gives up is a dp the text column gets, and
+                // the text is the part that was truncating.
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Cover(
                         book,
                         Modifier
-                            .width(40.dp)
+                            .width(36.dp)
                             .aspectRatio(0.70f)
                             .clip(RoundedCornerShape(6.dp))
                     )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         AutoSizeText(
                             text = book.title,
                             style = MaterialTheme.typography.titleMedium.copy(
@@ -669,7 +684,7 @@ private fun BookOptionsMenu(
                                 fontWeight = FontWeight.Bold
                             ),
                             maxFontSize = 18.sp,
-                            minFontSize = 13.sp,
+                            minFontSize = 12.sp,
                             maxLines = 2
                         )
                         AutoSizeText(
@@ -677,9 +692,13 @@ private fun BookOptionsMenu(
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
-                            maxFontSize = 13.sp,
+                            maxFontSize = 14.sp,
                             minFontSize = 11.sp,
-                            maxLines = 1
+                            // Two lines: a long author name ("Gabriel Garcia Marquez de la
+                            // Fuente") was clipped to a single line and cut mid-word. The author
+                            // is subordinate to the title, so it shrinks to stay tidy rather than
+                            // taking the title's room.
+                            maxLines = 2
                         )
                     }
                 }
@@ -766,10 +785,26 @@ private fun BookOptionRow(
 
 // ---- Cover ---------------------------------------------------------------
 
-/** Cover thumbnail; styled title-card fallback when no cover file is present. */
+/**
+ * Cover thumbnail; styled title-card fallback when no cover file is present.
+ *
+ * The bitmap comes from [CoverImageLoader], which downsamples to the size the tile is actually
+ * drawn at and keeps a byte-bounded cache. The old code decoded the file at full resolution and
+ * held it in a `remember()`, so a shelf of books kept every original cover (megabytes each) alive
+ * at once — the largest single memory sink in the app, and a visible stutter as tiles scrolled
+ * into view.
+ */
 @Composable
 internal fun Cover(book: Book, modifier: Modifier) {
-    val bmp = remember(book.coverPath) { book.coverPath?.let { BitmapFactory.decodeFile(it) } }
+    // The tile is at most ~220 dp wide; at 3x density that is ~660 px. Sampling to 512 px keeps
+    // it crisp on a high-density screen without carrying the original's pixels.
+    val density = LocalDensity.current
+    val targetPx = remember(density.density, book.coverPath) {
+        (220 * density.density).toInt().coerceAtLeast(64)
+    }
+    val bmp = remember(book.coverPath, targetPx) {
+        CoverImageLoader.load(book.coverPath, targetPx)
+    }
     if (bmp != null) {
         Image(bmp.asImageBitmap(), book.title, modifier, contentScale = ContentScale.Crop)
     } else {

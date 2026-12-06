@@ -196,13 +196,11 @@ internal class TtsEngine(context: Context) {
         handler.postDelayed(pendingFlushGuard, UTTERANCE_TIMEOUT_MS)
     }
 
-    /** Stops (flushes) any pending speech. Completion of the flushed id is reported to the reader
-     *  (via onStop/onError or the guard) so continuous playback unwinds cleanly on an explicit
-     *  pause rather than skipping ahead.
-     */
-    /** Stops (flushes) any pending speech. Suppresses the engine's own completion callback for the
-     *  interrupted utterance so an explicit pause does NOT auto-advance to the next sentence.
-     *  Call [clearStopSuppress] before speaking again. */
+    /** Stops (flushes) any pending speech.
+     *
+     * Suppresses the engine's completion callback for the interrupted utterance so an explicit
+     * pause does NOT auto-advance to the next sentence. Call [clearStopSuppress] before speaking
+     * again. A stalled engine's guard is cancelled here too, so it cannot fire after a pause. */
     fun stop() {
         suppressCompletion = true
         handler.removeCallbacks(pendingFlushGuard)
@@ -215,20 +213,31 @@ internal class TtsEngine(context: Context) {
         suppressCompletion = false
     }
 
+    /**
+     * The "engine never initialised" watchdog.
+     *
+     * It is held in a field rather than posted as an inline lambda so [release] can cancel it.
+     * An inline lambda posted on [handler] cannot be removed, so it would survive [release] and
+     * keep the engine — and through it the playback service — reachable for five seconds after
+     * the reader was closed.
+     */
+    private val initWatchdog = Runnable {
+        if (initState == -1 && tts != null && !ready) {
+            // init never delivered SUCCESS within 5s -> treat as engine missing
+            listener?.onError("No usable text-to-speech engine found.")
+        }
+    }
+
     fun release() {
         suppressCompletion = true
         handler.removeCallbacks(pendingFlushGuard)
+        handler.removeCallbacks(initWatchdog)
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
     }
 
     init {
-        handler.postDelayed({
-            if (initState == -1 && tts != null && !ready) {
-                // init never delivered SUCCESS within 5s → treat as engine missing
-                listener?.onError("No usable text-to-speech engine found.")
-            }
-        }, 5000)
+        handler.postDelayed(initWatchdog, 5000)
     }
 
     companion object {
@@ -258,10 +267,66 @@ internal fun splitSentences(text: String): List<String> {
  */
 internal data class SentenceIndex(val sentences: List<Sentence>) {
     val size: Int get() = sentences.size
-    fun firstSentenceOf(para: Int): Int = sentences.indexOfFirst { it.paraIndex == para }
+
+    // Paragraph -> sentence lookups, precomputed.
+    //
+    // These used to be `sentences.indexOfFirst { it.paraIndex == para }`, which is a linear scan
+    // over EVERY sentence in the book. The reading page calls `firstSentenceOf` once per visible
+    // paragraph on every recomposition, so a 3000-sentence book was doing ~30,000 comparisons per
+    // frame — a real source of dropped frames while scrolling at 120Hz.
+    //
+    // The index is built once when the book is opened and every lookup is then O(1).
+    private val firstSentenceOfPara: Map<Int, Int> = buildParaBounds(first = true)
+    private val lastSentenceOfPara: Map<Int, Int> = buildParaBounds(first = false)
+
+    private fun buildParaBounds(first: Boolean): Map<Int, Int> {
+        val map = HashMap<Int, Int>(sentences.size)
+        sentences.forEachIndexed { i, s ->
+            // Keeping the first occurrence on the "first" pass makes them identical to the
+            // original indexOfFirst / indexOfLast results.
+            if (!first || !map.containsKey(s.paraIndex)) map[s.paraIndex] = i
+        }
+        return map
+    }
+
+    /** First sentence belonging to [para], or -1 if the paragraph has no sentences. */
+    fun firstSentenceOf(para: Int): Int = firstSentenceOfPara[para] ?: -1
+
+    /** Last sentence belonging to [para], or -1 if the paragraph has no sentences. */
+    fun lastSentenceOf(para: Int): Int = lastSentenceOfPara[para] ?: -1
+
+    /**
+     * The flat indices of every sentence belonging to [para], in order.
+     *
+     * The sentences of a paragraph are a contiguous slice of the flat list, so this returns the
+     * slice directly instead of scanning the whole book. Empty when the paragraph has no
+     * sentences (a blank spacer paragraph).
+     */
+    fun sentenceRangeOf(para: Int): IntRange {
+        val start = firstSentenceOfPara[para] ?: return IntRange.EMPTY
+        val end = lastSentenceOfPara[para] ?: return IntRange.EMPTY
+        return start..end
+    }
+
     /** First playable sentence at [para] or the next non-empty paragraph. */
-    fun firstSentenceAtOrAfter(para: Int): Int = sentences.indexOfFirst { it.paraIndex >= para }
-    fun lastSentenceOf(para: Int): Int = sentences.indexOfLast { it.paraIndex == para }
+    fun firstSentenceAtOrAfter(para: Int): Int {
+        // `sentences` is sorted by paragraph index by construction, so the first sentence whose
+        // paragraph is >= para can be found by binary search over the paragraph indices.
+        var low = 0
+        var high = sentences.size - 1
+        var answer = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val midPara = sentences[mid].paraIndex
+            if (midPara >= para) {
+                answer = mid
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+        return answer
+    }
 }
 
 internal fun buildSentenceIndex(paragraphs: List<String>): SentenceIndex =

@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -71,6 +72,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import id.gerry.gbook.ui.library.LibraryScreen
 import id.gerry.gbook.ui.library.LibraryTopBar
+import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
@@ -167,6 +169,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         preferHighestRefreshRate()
+    }
+
+    /**
+     * Releases the cached cover bitmaps when the system is short on memory.
+     *
+     * The covers are the app's largest memory consumer — a shelf of full-resolution covers is
+     * tens of megabytes — and the cache is only a cache: every bitmap can be re-decoded from the
+     * book file. When Android tells us memory is tight, the right move is to hand it back and
+     * pay the small re-decode cost later, rather than let the process be killed.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            CoverImageLoader.clear()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

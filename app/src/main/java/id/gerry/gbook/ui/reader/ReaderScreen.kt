@@ -903,8 +903,8 @@ internal fun ReaderScreen(
                     selectionRange = paragraphSelection,
                     geometry = paragraphGeometry,
                     onActiveSentenceLayout = { top, bottom ->
-                        // Always update the bounds so the auto-scroll LaunchedEffect can
-                        // center the active sentence during TTS playback.
+                        // Always update the bounds so the bottom-edge follower can tell when
+                        // the spoken sentence crosses the comfort line during TTS playback.
                         activeSentenceBounds = top to bottom
                         if (!restoredSentenceRevealed && playback.bookId == book.id) {
                             restoredSentenceRevealed = true
@@ -1106,7 +1106,9 @@ private fun paragraphLower(
     var g = index.firstSentenceOf(para)
     if (g < 0) {
         // Empty paragraph (spacer) -> play from the next sentence at/after this para.
-        g = index.sentences.indexOfFirst { it.paraIndex >= para }
+        // Binary search rather than a linear scan: this runs once per visible paragraph on every
+        // recomposition, so an O(n) scan over every sentence was costing real frames.
+        g = index.firstSentenceAtOrAfter(para)
     }
     if (g < 0) {
         // Paragraphs with no sentences in the flat index at all -> fall back to the last globe.
@@ -1485,16 +1487,26 @@ private fun ParagraphItem(
     val headGlobal = remember(sentenceIndex, index) { sentenceIndex.firstSentenceOf(index) }
     val speakFrom = if (headGlobal >= 0) headGlobal else paraLower
     val paragraphSentences = remember(sentenceIndex, index, text) {
-        var searchFrom = 0
-        sentenceIndex.sentences.withIndex()
-            .filter { it.value.paraIndex == index }
-            .mapNotNull { indexed ->
-                val start = text.indexOf(indexed.value.text, startIndex = searchFrom)
-                if (start < 0) null else {
-                    searchFrom = start + indexed.value.text.length
-                    indexed.index to (start until searchFrom)
+        // Only this paragraph's sentences are needed, so ask the index for their range instead of
+        // scanning the whole book's sentence list. The old filter iterated EVERY sentence in the
+        // book for every visible paragraph, on every recomposition — with a few thousand sentences
+        // that is tens of thousands of comparisons per frame while scrolling.
+        val range = sentenceIndex.sentenceRangeOf(index)
+        if (range.isEmpty()) {
+            emptyList()
+        } else {
+            var searchFrom = 0
+            range.map { globalIndex ->
+                val sentenceText = sentenceIndex.sentences[globalIndex].text
+                val start = text.indexOf(sentenceText, startIndex = searchFrom)
+                if (start < 0) {
+                    null
+                } else {
+                    searchFrom = start + sentenceText.length
+                    globalIndex to (start until searchFrom)
                 }
-            }
+            }.filterNotNull()
+        }
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var textTopInRoot by remember { mutableStateOf<Float?>(null) }

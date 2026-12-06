@@ -49,6 +49,8 @@ class SplashActivity : ComponentActivity() {
             .setDuration(700L)
             .start()
 
+        preferHighestRefreshRate()
+
         handler.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 startActivity(Intent(this, MainActivity::class.java))
@@ -56,6 +58,31 @@ class SplashActivity : ComponentActivity() {
                 finish()
             }
         }, SPLASH_HOLD_MS)
+    }
+
+    /**
+     * Selects the fastest display mode that preserves the current resolution.
+     *
+     * The splash is the first window the user sees, and the fade that opens the app happens
+     * while it is still on screen. If the app opens at 60Hz and only asks for 120Hz once
+     * [MainActivity] resumes, that opening fade is visibly choppier than the rest of the app —
+     * the first impression is the one animation that stutters.
+     *
+     * Mirrors the same call in `MainActivity` so the whole launch sequence runs at the panel's
+     * native rate.
+     */
+    private fun preferHighestRefreshRate() {
+        val display = window.decorView.display ?: return
+        val current = display.mode
+        val fastest = display.supportedModes
+            .asSequence()
+            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+            ?: return
+        window.attributes = window.attributes.apply {
+            preferredDisplayModeId = fastest.modeId
+            preferredRefreshRate = fastest.refreshRate
+        }
     }
 
     override fun onDestroy() {

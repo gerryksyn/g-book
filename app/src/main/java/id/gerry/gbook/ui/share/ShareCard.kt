@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
+import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.ui.theme.GBookColors
@@ -51,13 +52,23 @@ internal const val SHARE_ASPECT = 0.5625f // 1080x1920 story
 
 private const val PREVIEW_SCALE = 0.3125f // 600dp preview of a 1920px canvas
 
+/**
+ * Target width for the cover used as the share card's background wash.
+ *
+ * The card is rasterised at 1080x1920, but the cover is drawn behind a 70% black gradient and
+ * cropped, so it never needs more than about a third of that width to look sharp. Sampling to
+ * 512 px instead of decoding the original (often 1600x2400, ~15 MB) keeps the card generation
+ * fast and the footprint small.
+ */
+private const val SHARE_COVER_TARGET_PX = 512
+
 private fun p(value: Float) = (value * PREVIEW_SCALE).dp
 private fun fs(value: Float) = (value * PREVIEW_SCALE).sp
 
 @Composable
 internal fun ShareProgressCard(book: Book, review: String? = null) {
     val accent = GBookColors.Accent
-    val bmp = book.coverPath?.let { BitmapFactory.decodeFile(it) }
+    val bmp = CoverImageLoader.load(book.coverPath, SHARE_COVER_TARGET_PX)
     val progress = readingProgress(book)
     val finished = book.finished || book.category == BookCategory.Finished
     val hasReview = !review.isNullOrBlank()

@@ -20,6 +20,7 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import id.gerry.gbook.Book
+import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.MainActivity
 import android.widget.RemoteViews
@@ -41,11 +42,24 @@ class ReaderPlaybackService : Service() {
     private lateinit var mediaSession: MediaSessionCompat
     private var wakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * Polls the TTS engine until it reports ready.
+     *
+     * The poll is bounded: without a limit, an engine that never becomes ready (a device with no
+     * installed voice, a vendor TTS service that hangs) would leave this Runnable re-posting
+     * itself every 100 ms for the whole life of the service — a permanent 10 Hz wake-up that
+     * drains the battery and keeps the service alive. After [READINESS_PROBE_TIMEOUT_MS] the
+     * probe gives up and the engine's own error path takes over.
+     */
+    private var readinessProbeAttempts = 0
     private val readinessProbe = object : Runnable {
         override fun run() {
             publishState(Companion.state.value.speaking)
             if (!engine.ready) {
-                handler.postDelayed(this, 100)
+                if (readinessProbeAttempts++ < READINESS_PROBE_TIMEOUT_MS / 100) {
+                    handler.postDelayed(this, 100)
+                }
             } else {
                 pendingSentenceUntilReady?.let { speakSentence(it) }
             }
@@ -245,7 +259,13 @@ class ReaderPlaybackService : Service() {
 
     private fun acquirePlaybackWakeLock() {
         val lock = wakeLock ?: return
-        if (!lock.isHeld) runCatching { lock.acquire() }
+        if (!lock.isHeld) {
+            // Acquired WITH a timeout. The lock is normally released as soon as playback pauses,
+            // but an unbounded PARTIAL_WAKE_LOCK that is somehow never released keeps the CPU
+            // awake with the screen off and drains the battery. Ten minutes is far longer than any
+            // reading session between pauses, so it never fires in normal use.
+            runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+        }
     }
 
     private fun releasePlaybackWakeLock() {
@@ -449,7 +469,8 @@ class ReaderPlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-    private fun loadCoverBitmap(path: String?): Bitmap? = path?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+    private fun loadCoverBitmap(path: String?): Bitmap? =
+        CoverImageLoader.load(path, NOTIFICATION_COVER_TARGET_PX)
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -471,6 +492,22 @@ class ReaderPlaybackService : Service() {
     companion object {
         private const val CHANNEL_ID = "gbook_reader_playback"
         private const val NOTIFICATION_ID = 4101
+
+        /**
+         * Target width for the cover shown as the notification's album art.
+         *
+         * The notification's large icon is a small square on the shade, so a full-resolution
+         * cover was being decoded (megabytes) and then scaled down to something barely larger
+         * than a thumbnail. 256 px is ample and costs a fraction of the memory.
+         */
+        private const val NOTIFICATION_COVER_TARGET_PX = 256
+
+        /** Safety timeout on the playback wake lock, in milliseconds. */
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
+
+        /** How long the engine-readiness poll may run before it gives up. */
+        private const val READINESS_PROBE_TIMEOUT_MS = 10_000L
+
         const val ACTION_LOAD = "id.gerry.gbook.reader.LOAD"
         const val ACTION_PLAY_SENTENCE = "id.gerry.gbook.reader.PLAY_SENTENCE"
         const val ACTION_SEEK_SENTENCE = "id.gerry.gbook.reader.SEEK_SENTENCE"
