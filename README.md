@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.6.apk](docs/assets/apk/G-Book-v0.8.6.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.8.7.apk](docs/assets/apk/G-Book-v0.8.7.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.6 (versionCode 31) |
+| Version | 0.8.7 (versionCode 32) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `c501adf1cc76308e314c37d67cec5057b99d872233ae2be6c50196288b92492b` |
+| SHA-256 | `81649c81b0367dbbefe43530ea313929c395a3ac3fb0eb6174c43c88a7e15eb2` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,11 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.8.7**: the active TTS sentence now stays fully inside the readable area. Auto-scroll reserves
+space for the top bar and the floating player, so the highlight no longer disappears behind the
+header or gets clipped at the top edge. Long sentences start at the safe top, and the smooth
+top-to-bottom reading flow stays the same.
 
 **0.8.6**: the contents now includes readable sections such as Introduction, Preface, Foreword,
 Prologue, Interlude, Epilogue, Afterword and Appendix. Only technical pages such as Cover,

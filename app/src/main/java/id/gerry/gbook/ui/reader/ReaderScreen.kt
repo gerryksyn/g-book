@@ -300,6 +300,29 @@ internal fun ReaderScreen(
     val scope = rememberCoroutineScope()
     var scrollJob by remember { mutableStateOf<Job?>(null) }
     var readerViewport by remember { mutableStateOf(0f to 0f) }
+    // Measured chrome heights. The follower must never treat text under the top bar or behind the
+    // floating player as readable space; those are exactly the places where the highlight used to
+    // be clipped. The measurements change only when the chrome is shown or hidden, never per frame.
+    var topChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
+    var bottomChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    val readableViewport = remember(
+        readerViewport,
+        topChromeHeightPx,
+        bottomChromeHeightPx,
+        chromeInsets,
+        density
+    ) {
+        val topPadding = maxOf(
+            topChromeHeightPx + with(density) { 16.dp.toPx() },
+            with(density) { (chromeInsets.top + 80.dp).toPx() }
+        )
+        val bottomPadding = maxOf(
+            bottomChromeHeightPx + with(density) { 16.dp.toPx() },
+            with(density) { 96.dp.toPx() }
+        )
+        (readerViewport.first + topPadding) to (readerViewport.second - bottomPadding)
+    }
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
     // Active sentence's pixel bounds in root coordinates, tagged with the sentence they belong
@@ -453,21 +476,21 @@ internal fun ReaderScreen(
         }
         val bounds = activeSentenceBounds?.takeIf { it.sentence == sentence } ?: return
 
-        val height = readerViewport.second - readerViewport.first
+        val height = readableViewport.second - readableViewport.first
         if (height <= 0f) return
 
-        val focusLine = readerViewport.first + height * FollowFocusFraction
-        val bandTop = readerViewport.first + height * FollowBandTopFraction
-        val comfortLine = readerViewport.first + height * FollowComfortFraction
-        val comfortable = bounds.top >= bandTop && bounds.bottom <= comfortLine
-        if (comfortable && !refocus) return
-
-        // Move the sentence's first line to the focus line. Clamped to a screen so a pathological
-        // measurement glides instead of teleporting. Duration grows with the distance so a small
-        // nudge stays quick and a full page step still reads as a movement, not a jump.
-        val target = (bounds.top - focusLine).coerceIn(-height * 0.95f, height * 0.95f)
+        // The focus line sits just inside the readable area, below the top bar and above the
+        // player. A new sentence is never allowed to start under the chrome; the shared geometry
+        // helper also handles the opposite edge and sentences taller than the whole viewport.
+        val focusTop = readableViewport.first + with(density) { 12.dp.toPx() }
+        val target = sentenceScrollDelta(
+            box = SentenceBox(bounds.top, bounds.bottom),
+            viewport = SentenceViewport(readableViewport.first, readableViewport.second),
+            focusTop = focusTop,
+            force = refocus
+        )
         val distance = kotlin.math.abs(target)
-        if (distance < height * 0.02f) return
+        if (distance < 2f) return
         val duration = (170 + 300 * (distance / height)).toInt().coerceIn(170, 470)
         runCatching {
             listState.animateScrollBy(
@@ -686,7 +709,7 @@ internal fun ReaderScreen(
     // stopping clears the "already followed" mark, which is what gives free scrolling while
     // paused, and starting clears it again and asks for a re-focus, which is what puts the page
     // back on the highlight when play is pressed.
-    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readerViewport) {
+    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readableViewport) {
         if (!playback.speaking || playback.bookId != book.id) {
             wasSpeaking = false
             followedSentence = -1
@@ -694,7 +717,7 @@ internal fun ReaderScreen(
         }
         val sentence = playback.activeSentence
         if (sentence < 0) return@LaunchedEffect
-        val viewportHeight = readerViewport.second - readerViewport.first
+        val viewportHeight = readableViewport.second - readableViewport.first
         if (viewportHeight <= 0f) return@LaunchedEffect
 
         // A fresh play press always re-focuses, even when the highlight is already comfortable:
@@ -945,7 +968,13 @@ internal fun ReaderScreen(
                         if (!restoredSentenceRevealed && playback.bookId == book.id) {
                             restoredSentenceRevealed = true
                             scope.launch {
-                                revealSentence(listState, readerViewport, top, bottom)
+                                revealSentence(
+                                    listState,
+                                    readableViewport,
+                                    top,
+                                    bottom,
+                                    with(density) { 12.dp.toPx() }
+                                )
                             }
                         }
                     },
@@ -1009,7 +1038,9 @@ internal fun ReaderScreen(
             visible = chrome && contentReady,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onGloballyPositioned { topChromeHeightPx = it.size.height.toFloat() }
         ) {
             TopBar(
                 book = book,
@@ -1054,7 +1085,9 @@ internal fun ReaderScreen(
             visible = chrome && contentReady && selection == null,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onGloballyPositioned { bottomChromeHeightPx = it.size.height.toFloat() }
         ) {
             PlayerBar(
                 speaking = playback.speaking,
@@ -1475,24 +1508,52 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
 
 // ---- TTS follow geometry ---------------------------------------------------------
 
-/**
- * Where the spoken sentence sits once the page has stepped.
- *
- * Near the top of the page, not the middle and not the bottom edge. The highlight is allowed to
- * walk down the page, and when it reaches the bottom area the page moves it back up here, so the
- * text always reads from the top downwards instead of starting halfway down the screen. The small
- * gap above leaves room for the top bar when the chrome is showing.
- */
-private const val FollowFocusFraction = 0.16f
-
-/** Above this line the highlight counts as having scrolled out of the top of the page. */
-private const val FollowBandTopFraction = 0.10f
-
-/** Below this line the page steps, bringing the highlight back to [FollowFocusFraction]. */
-private const val FollowComfortFraction = 0.80f
-
 /** Root-space bounds of the sentence being spoken, tagged with that sentence's flat index. */
 private data class SpokenBounds(val sentence: Int, val top: Float, val bottom: Float)
+
+/** The part of the root coordinate space where text is not covered by reader chrome. */
+internal data class SentenceViewport(val top: Float, val bottom: Float)
+
+/** Vertical bounds of one highlighted sentence in root coordinates. */
+internal data class SentenceBox(val top: Float, val bottom: Float)
+
+/**
+ * How far to scroll so a highlighted sentence is fully inside the readable viewport.
+ *
+ * The old follower used percentages of the whole screen, so the top bar and the floating player
+ * were counted as reading space. A sentence whose first line sat at 10% of the screen was already
+ * behind the header, and a long sentence could straddle both edges with no single line fully
+ * visible. This works from measured bounds instead:
+ *
+ *  - a sentence already inside the readable area is left alone, so it can walk down the page;
+ *  - one that crosses the top or bottom edge is moved the shortest distance that brings the whole
+ *    block back inside, with a little focus padding at the top;
+ *  - one taller than the readable area is aligned to its top, which is the best possible result;
+ *  - [force] is used when playback starts, so the reader is placed on the sentence immediately.
+ *
+ * The result is passed to [LazyListState.animateScrollBy]: positive scrolls the page forward, so
+ * the sentence moves up; negative scrolls it back, so the sentence moves down.
+ */
+internal fun sentenceScrollDelta(
+    box: SentenceBox,
+    viewport: SentenceViewport,
+    focusTop: Float,
+    force: Boolean = false
+): Float {
+    val viewportHeight = viewport.bottom - viewport.top
+    val sentenceHeight = box.bottom - box.top
+    if (viewportHeight <= 0f || sentenceHeight <= 0f) return 0f
+    if (!force && box.top >= viewport.top && box.bottom <= viewport.bottom) return 0f
+
+    val desiredTop = when {
+        sentenceHeight >= viewportHeight -> viewport.top
+        force || box.top < viewport.top ->
+            focusTop.coerceIn(viewport.top, viewport.bottom - sentenceHeight)
+        box.bottom > viewport.bottom -> viewport.bottom - sentenceHeight
+        else -> return 0f
+    }
+    return box.top - desiredTop
+}
 
 // ---- A single paragraph = one scrollable row with double-tap-to-speak -------------
 @Composable
@@ -1702,16 +1763,14 @@ private suspend fun revealSentence(
     listState: LazyListState,
     viewport: Pair<Float, Float>,
     sentenceTop: Float,
-    sentenceBottom: Float
+    sentenceBottom: Float,
+    focusTop: Float
 ) {
-    val margin = 24f
-    val visibleTop = viewport.first + margin
-    val visibleBottom = viewport.second - margin
-    val delta = when {
-        sentenceTop < visibleTop -> sentenceTop - visibleTop
-        sentenceBottom > visibleBottom -> sentenceBottom - visibleBottom
-        else -> 0f
-    }
+    val delta = sentenceScrollDelta(
+        box = SentenceBox(sentenceTop, sentenceBottom),
+        viewport = SentenceViewport(viewport.first, viewport.second),
+        focusTop = focusTop
+    )
     if (delta != 0f) listState.scrollBy(delta)
 }
 
