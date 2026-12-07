@@ -13,19 +13,8 @@ import org.junit.Test
  */
 class SentenceLineLayoutTest {
 
-    /** Sentence ranges the same way the reader builds them: ordered, non-overlapping. */
-    private fun ranges(paragraph: String): List<IntRange> {
-        var searchFrom = 0
-        return splitSentences(paragraph).mapNotNull { sentence ->
-            val start = paragraph.indexOf(sentence, searchFrom)
-            if (start < 0) {
-                null
-            } else {
-                searchFrom = start + sentence.length
-                start until searchFrom
-            }
-        }
-    }
+    /** Sentence ranges exactly as the reader builds them: straight from the tokenizer. */
+    private fun ranges(paragraph: String): List<IntRange> = TextSentences.ranges(paragraph)
 
     @Test
     fun `every sentence starts on its own line`() {

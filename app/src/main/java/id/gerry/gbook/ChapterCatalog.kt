@@ -33,6 +33,16 @@ internal object ChapterCatalog {
     private val KEY_NOISE = Regex("[^a-z0-9]+")
 
     /**
+     * A heading that starts a new division of the book: `Part Two`, `Book III`, `Volume 2`,
+     * `Act One`. Numbering often restarts inside each of these, so a chapter name only has to be
+     * unique *within* its division.
+     */
+    private val PART_TITLE = Regex(
+        "^\\s*(?:part|book|volume|vol|act|section|division|movement|tome)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
      * A scroll frame calls readingProgress() several times. Rebuilding a 200-entry TOC — regex,
      * sort, dedupe and boundary scan — on each of those calls was the scroll jank. The result is
      * immutable and depends only on the chapter list instance and paragraph count, so cache it.
@@ -76,6 +86,16 @@ internal object ChapterCatalog {
         }
 
         val authored = normalised.filterNot(::isStructural).ifEmpty { normalised }
+        val ordered = authored.sortedBy { it.startParagraph }
+
+        // Where each entry sits in the book's division hierarchy.
+        //
+        // Multi-part books restart their chapter numbering inside every part ("Part One" ->
+        // "Chapter One, Chapter Two" then "Part Two" -> "Chapter One, Chapter Two"). Deduplicating
+        // chapter names across the whole TOC therefore deleted every part after the first: the
+        // picker showed Part One's chapters and silently dropped the rest, even though the text
+        // was all there. A chapter name only has to be unique inside its own part.
+        val partOf = partKeysOf(ordered)
 
         // Nested entries are part of the authored hierarchy and count towards progress, so keep
         // every depth. Two more kinds of duplicates remain:
@@ -83,29 +103,44 @@ internal object ChapterCatalog {
         //     fuller version of the other ("Chapter Thirteen: Alicia" / "Chapter Thirteen");
         //  2. the same title repeated elsewhere in the TOC.
         val byTarget = mutableListOf<Chapter>()
-        authored.sortedBy { it.startParagraph }.forEach { chapter ->
+        val byTargetPart = mutableListOf<String>()
+        ordered.forEachIndexed { index, chapter ->
+            val part = partOf[index]
             val targetTwin = byTarget.indexOfFirst { existing ->
                 existing.startParagraph == chapter.startParagraph &&
                     existing.navigationId.isNotBlank() &&
                     existing.navigationId == chapter.navigationId
             }
             when {
-                targetTwin < 0 -> byTarget += chapter
-                keyOf(chapter.title).length > keyOf(byTarget[targetTwin].title).length ->
+                targetTwin < 0 -> {
+                    byTarget += chapter
+                    byTargetPart += part
+                }
+                keyOf(chapter.title).length > keyOf(byTarget[targetTwin].title).length -> {
                     byTarget[targetTwin] = chapter // keep the more descriptive name
+                    byTargetPart[targetTwin] = part
+                }
                 else -> Unit
             }
         }
 
         // A publisher often emits TOC entries for both the short and the long form of one
         // chapter ("Thirteen" and "Thirteen: Alicia Berenson's Diary") at slightly different
-        // anchors. Those anchors need not be identical, so merge prefix-related titles across
-        // the whole book, keeping the earlier position and the more descriptive title.
+        // anchors. Those anchors need not be identical, so merge prefix-related titles, keeping
+        // the earlier position and the more descriptive title. Scoped to one part for the same
+        // reason as the exact-title pass below.
         val merged = mutableListOf<Chapter>()
-        byTarget.forEach { chapter ->
-            val twin = merged.indexOfFirst { isPrefixTitle(it.title, chapter.title) }
+        val mergedParts = mutableListOf<String>()
+        byTarget.forEachIndexed { index, chapter ->
+            val part = byTargetPart[index]
+            val twin = merged.indices.firstOrNull { candidate ->
+                mergedParts[candidate] == part && isPrefixTitle(merged[candidate].title, chapter.title)
+            }
             when {
-                twin < 0 -> merged += chapter
+                twin == null -> {
+                    merged += chapter
+                    mergedParts += part
+                }
                 ChapterTitles.clean(chapter.title).length >
                     ChapterTitles.clean(merged[twin].title).length -> {
                     val earlier = merged[twin]
@@ -120,8 +155,10 @@ internal object ChapterCatalog {
 
         val unique = mutableListOf<Chapter>()
         val seen = HashSet<String>()
-        merged.forEach { chapter ->
-            val key = keyOf(chapter.title)
+        merged.forEachIndexed { index, chapter ->
+            // Part-qualified key: "Chapter One" in Part One and "Chapter One" in Part Two are two
+            // different chapters, so both survive.
+            val key = mergedParts[index] + "|" + keyOf(chapter.title)
             if (seen.add(key)) unique += chapter
         }
 
@@ -151,6 +188,38 @@ internal object ChapterCatalog {
             depths = chapters.map { it.depth }.toIntArray(),
             navigationIds = chapters.map { it.navigationId }
         )
+    }
+
+    /**
+     * A key per chapter describing which division of the book it belongs to.
+     *
+     * Two signals are combined because real tables of contents use either one:
+     *
+     *  - nesting depth: an entry's ancestors are every earlier entry with a smaller depth, which
+     *    is how EPUB nav lists and PDF bookmarks express "Part Two > Chapter One";
+     *  - explicit part headings: `Part Two`, `Book III`, `Volume 2` also mark a boundary in a flat
+     *    TOC where every entry sits at depth 0.
+     *
+     * Entries in the same division share a key, so title deduplication can be scoped to it.
+     */
+    private fun partKeysOf(chapters: List<Chapter>): List<String> {
+        val keys = ArrayList<String>(chapters.size)
+        val ancestors = ArrayList<Pair<Int, String>>(4)
+        var currentPart = ""
+        chapters.forEach { chapter ->
+            while (ancestors.isNotEmpty() && ancestors.last().first >= chapter.depth) {
+                ancestors.removeAt(ancestors.lastIndex)
+            }
+            val parentKey = ancestors.joinToString("/") { it.second }
+            val key = if (currentPart.isEmpty()) parentKey else "$currentPart|$parentKey"
+            keys += key
+            // The position is part of the segment so two different "Part One" headings can never
+            // share a key, even if a book repeats the name.
+            val segment = keyOf(chapter.title) + "@" + chapter.startParagraph
+            ancestors += chapter.depth to segment
+            if (PART_TITLE.containsMatchIn(chapter.title)) currentPart = segment
+        }
+        return keys
     }
 
     /** A book with no authored TOC is one continuous chapter, not 24 invented ones. */

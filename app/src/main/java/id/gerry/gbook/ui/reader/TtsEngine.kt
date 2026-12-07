@@ -78,6 +78,9 @@ internal class TtsEngine(context: Context) {
                     if (id != null) finishUtterance(id, guarded = false)
                 }
 
+                // The single-argument onError is deprecated in favour of onError(id, code), but
+                // many engines still deliver only this one, so both are handled.
+                @Suppress("OVERRIDE_DEPRECATION")
                 override fun onError(utteranceId: String?) {
                     val id = utteranceId ?: pendingUtteranceId
                     if (id != null) finishUtterance(id, guarded = false)
@@ -165,10 +168,25 @@ internal class TtsEngine(context: Context) {
      * caller chain to the next sentence.
      */
     fun speak(text: String, utteranceId: String) {
-        if (text.isBlank() || !ready) {
+        // Speech-only cleanup: ellipses become a pause instead of the spoken word "ellipsis",
+        // and unspeakable fragments become empty. The page keeps the original characters.
+        val spoken = TextSentences.forSpeech(text)
+        if (!ready) {
             // Treat a no-op as an instantaneous completion so the caller can move on.
             suppressCompletion = false
             finishUtterance(utteranceId, guarded = false)
+            listener?.onSpeechStart()
+            return
+        }
+        if (spoken.isBlank()) {
+            // Nothing left to say: a scene break ("***"), a lone dash, an ellipsis by itself.
+            // Register the id and complete it on the next main-loop turn, so a run of unspoken
+            // sentences advances through the message queue instead of recursing into itself.
+            suppressCompletion = false
+            pendingUtteranceId = utteranceId
+            lastFlushedId = utteranceId
+            handler.removeCallbacks(pendingFlushGuard)
+            handler.post { finishUtterance(utteranceId, guarded = false) }
             listener?.onSpeechStart()
             return
         }
@@ -179,7 +197,7 @@ internal class TtsEngine(context: Context) {
         lastFlushedId = utteranceId
         handler.removeCallbacks(pendingFlushGuard)
         runCatching {
-            val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            val res = tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if (res != TextToSpeech.SUCCESS) {
                 finishUtterance(utteranceId, guarded = false)
             }
@@ -246,15 +264,17 @@ internal class TtsEngine(context: Context) {
  * into a single ordered list of [Sentence] entries each tagged with the paragraph it came from.
  * [paraIndex] keeps the existing paragraph-based progress / chapter model; the flat list index is
  * the unit the TTS engine advances over. [text] is exactly what is spoken.
+ *
+ * [start] and [endExclusive] are the sentence's offsets inside its paragraph. They are carried
+ * here so the reading page never has to look the sentence up by text again: `indexOf` on a
+ * repeated phrase ("Yes." / "Yes.") could land on the wrong occurrence and shift the highlight.
  */
-internal data class Sentence(val paraIndex: Int, val text: String)
-
-/** Splits running prose into sentences on terminal punctuation . ! ? … (keeps it attached). */
-internal fun splitSentences(text: String): List<String> {
-    if (text.isBlank()) return emptyList()
-    val parts = Regex("(?<=[.!?…]['”’»]?)\\s+(?=\\S)").split(text.trim())
-    return parts.map { it.trim() }.filter { it.isNotBlank() }
-}
+internal data class Sentence(
+    val paraIndex: Int,
+    val text: String,
+    val start: Int,
+    val endExclusive: Int
+)
 
 /**
  * Flattens [paragraphs] into one ordered [Sentence] list. First sentence of each paragraph carries
@@ -327,9 +347,11 @@ internal data class SentenceIndex(val sentences: List<Sentence>) {
 internal fun buildSentenceIndex(paragraphs: List<String>): SentenceIndex =
     SentenceIndex(
         paragraphs.flatMapIndexed { pi, para ->
-            splitSentences(para)
-                // A single-sentence paragraph is still a real paragraph start; keep its flag.
-                .map { Sentence(pi, it) }
+            // One tokenizer for the page and the voice, and the offsets travel with the sentence
+            // so every consumer addresses the original paragraph directly.
+            TextSentences.ranges(para).map { range ->
+                Sentence(pi, para.substring(range.first, range.last + 1), range.first, range.last + 1)
+            }
         }
     )
 

@@ -79,6 +79,31 @@ class ProgressBackupTest {
     }
 
     @Test
+    fun restoreResolvesARepeatedChapterTitleToThePartItWasReadIn() {
+        // "Chapter One" exists in both parts. A backup that carries only the title (an older
+        // export, or one taken before the hierarchy id was added) must not restore the reader
+        // into Part One when they were in Part Two.
+        val multipart = listOf(
+            Chapter("Part One", 0, 0, depth = 0, navigationId = "p1"),
+            Chapter("Chapter One", 1, 9, depth = 1, navigationId = "p1c1"),
+            Chapter("Chapter Two", 10, 19, depth = 1, navigationId = "p1c2"),
+            Chapter("Part Two", 20, 20, depth = 0, navigationId = "p2"),
+            Chapter("Chapter One", 21, 29, depth = 1, navigationId = "p2c1"),
+            Chapter("Chapter Two", 30, 39, depth = 1, navigationId = "p2c2")
+        )
+        val local = book().copy(chapters = multipart, paragraphCount = 40)
+        val csv = """
+            book_id,title,author,current_paragraph,current_sentence,paragraph_scroll_offset,paragraph_count,active_chapter_id,active_chapter_depth,active_chapter_title,finished,listening_ms,last_read_at
+            book,Book,Author,33,-1,0,40,,1,Chapter Two,false,0,0
+        """.trimIndent()
+
+        val restored = restoreProgressCsv(csv, listOf(local)).books.single()
+
+        assertEquals("p2c2", restored.currentChapterId)
+        assertEquals(33, restored.currentParagraph)
+    }
+
+    @Test
     fun restoreSyncsCategoryWhenFinishedFlagChangesFromFalseToTrue() {
         val local = book().copy(category = BookCategory.CurrentlyReading, finished = false)
         val csv = """

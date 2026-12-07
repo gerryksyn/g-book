@@ -110,6 +110,84 @@ class ChapterCatalogTest {
     }
 
     @Test
+    fun everyPartKeepsItsOwnChaptersWhenNumberingRestarts() {
+        // The Silent Patient shape: each part restarts at "Chapter One". Deduplicating titles
+        // across the whole TOC deleted every part after the first.
+        val raw = listOf(
+            chapter("Part One", 0, depth = 0, id = "p1"),
+            chapter("Chapter One", 2, depth = 1, id = "p1c1"),
+            chapter("Chapter Two", 10, depth = 1, id = "p1c2"),
+            chapter("Chapter Three", 18, depth = 1, id = "p1c3"),
+            chapter("Part Two", 26, depth = 0, id = "p2"),
+            chapter("Chapter One", 28, depth = 1, id = "p2c1"),
+            chapter("Chapter Two", 36, depth = 1, id = "p2c2"),
+            chapter("Chapter Three", 44, depth = 1, id = "p2c3")
+        )
+        val map = ChapterCatalog.build(raw, 60)
+
+        assertEquals(8, map.count)
+        assertEquals(
+            listOf(
+                "Part One", "Chapter One", "Chapter Two", "Chapter Three",
+                "Part Two", "Chapter One", "Chapter Two", "Chapter Three"
+            ),
+            map.labels
+        )
+        assertEquals(
+            listOf("p1", "p1c1", "p1c2", "p1c3", "p2", "p2c1", "p2c2", "p2c3"),
+            map.navigationIds
+        )
+        // Each entry still owns its own span of the book.
+        assertEquals(28, map.start(5))
+        assertEquals(35, map.endExclusive(5, 60) - 1)
+    }
+
+    @Test
+    fun partsMarkedOnlyByTheirHeadingAlsoSeparateRestartedChapters() {
+        // A flat TOC: every entry at depth 0, parts marked only by the word "Part".
+        val raw = listOf(
+            chapter("Part One", 0, id = "part1"),
+            chapter("Chapter 1", 2, id = "a1"),
+            chapter("Chapter 2", 10, id = "a2"),
+            chapter("Part Two", 20, id = "part2"),
+            chapter("Chapter 1", 22, id = "b1"),
+            chapter("Chapter 2", 30, id = "b2")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(6, map.count)
+        assertEquals(listOf("a1", "a2", "b1", "b2"), map.navigationIds.filter { it.length == 2 })
+    }
+
+    @Test
+    fun aRepeatedTitleInsideOnePartIsStillOneChapter() {
+        // Same part, so this is the publisher repeating one chapter, not a new part starting.
+        val raw = listOf(
+            chapter("Part One", 0, id = "p1"),
+            chapter("Chapter One", 2, depth = 1, id = "a"),
+            chapter("Chapter One", 3, depth = 1, id = "b"),
+            chapter("Chapter Two", 12, depth = 1, id = "c")
+        )
+        val map = ChapterCatalog.build(raw, 30)
+
+        assertEquals(listOf("Part One", "Chapter One", "Chapter Two"), map.labels)
+    }
+
+    @Test
+    fun chapterTitlesDoNotMergeAcrossParts() {
+        val raw = listOf(
+            chapter("Part One", 0, id = "p1"),
+            chapter("Chapter Thirteen: Alicia", 2, depth = 1, id = "a"),
+            chapter("Part Two", 20, id = "p2"),
+            chapter("Chapter Thirteen", 22, depth = 1, id = "b")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(4, map.count)
+        assertEquals("Chapter Thirteen", map.title(3))
+    }
+
+    @Test
     fun repeatedCallsReuseTheSameCatalog() {
         val raw = listOf(chapter("Chapter One", 0), chapter("Chapter Two", 10))
         val first = ChapterCatalog.build(raw, 30)

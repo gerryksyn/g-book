@@ -1531,26 +1531,23 @@ private fun ParagraphItem(
     val size = fontSizeSansScale.sp
     val headGlobal = remember(sentenceIndex, index) { sentenceIndex.firstSentenceOf(index) }
     val speakFrom = if (headGlobal >= 0) headGlobal else paraLower
-    val paragraphSentences = remember(sentenceIndex, index, text) {
+    val paragraphSentences = remember(sentenceIndex, index) {
         // Only this paragraph's sentences are needed, so ask the index for their range instead of
         // scanning the whole book's sentence list. The old filter iterated EVERY sentence in the
         // book for every visible paragraph, on every recomposition — with a few thousand sentences
         // that is tens of thousands of comparisons per frame while scrolling.
+        //
+        // The ranges come straight out of the sentence index. Re-deriving them with `indexOf` here
+        // meant a repeated line ("Yes." twice in one paragraph) could resolve to the earlier
+        // occurrence and shift the highlight and the quote onto the wrong sentence.
         val range = sentenceIndex.sentenceRangeOf(index)
         if (range.isEmpty()) {
             emptyList()
         } else {
-            var searchFrom = 0
             range.map { globalIndex ->
-                val sentenceText = sentenceIndex.sentences[globalIndex].text
-                val start = text.indexOf(sentenceText, startIndex = searchFrom)
-                if (start < 0) {
-                    null
-                } else {
-                    searchFrom = start + sentenceText.length
-                    globalIndex to (start until searchFrom)
-                }
-            }.filterNotNull()
+                val sentence = sentenceIndex.sentences[globalIndex]
+                globalIndex to (sentence.start until sentence.endExclusive)
+            }
         }
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }

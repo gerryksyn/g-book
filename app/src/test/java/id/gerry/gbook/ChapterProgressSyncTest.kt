@@ -228,4 +228,44 @@ class ChapterProgressSyncTest {
         assertEquals(before.chapterTitle, after.chapterTitle)
         assertEquals(before.percent, after.percent)
     }
+
+    /**
+     * A multi-part book restarts chapter numbering inside each part. Every surface has to agree
+     * that Part Two's "Chapter Two" is a different chapter from Part One's, not a duplicate of it.
+     */
+    @Test
+    fun multiPartBookKeepsEveryChapterOnEverySurface() {
+        val multipart = listOf(
+            Chapter("Part One", 0, 0, depth = 0, navigationId = "p1"),
+            Chapter("Chapter One", 1, 9, depth = 1, navigationId = "p1c1"),
+            Chapter("Chapter Two", 10, 19, depth = 1, navigationId = "p1c2"),
+            Chapter("Part Two", 20, 20, depth = 0, navigationId = "p2"),
+            Chapter("Chapter One", 21, 29, depth = 1, navigationId = "p2c1"),
+            Chapter("Chapter Two", 30, 39, depth = 1, navigationId = "p2c2")
+        )
+        val sample = book(currentParagraph = 33, paragraphCount = 40).copy(chapters = multipart)
+
+        val map = chapterProgress(sample, 40)
+        assertEquals(6, map.count)
+        assertEquals(listOf("p1", "p1c1", "p1c2", "p2", "p2c1", "p2c2"), map.navigationIds)
+
+        val progress = readingProgress(sample)
+        assertEquals(5, progress.chapterIndex)
+        assertEquals("Chapter Two", progress.chapterTitle)
+        assertEquals(6, progress.chapterCount)
+        // The media notification reads the same authored title, it never falls back to another
+        // chapter or to a bare index.
+        assertEquals(
+            "Chapter Two",
+            id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber)
+        )
+        assertEquals(progress.percent, sample.progressPercent)
+
+        val restored = restoreProgressCsv(exportProgressCsv(listOf(sample)), listOf(book().copy(chapters = multipart)))
+            .books.single()
+        assertEquals("p2c2", restored.currentChapterId)
+        assertEquals(33, restored.currentParagraph)
+        assertEquals("Chapter Two", readingProgress(restored).chapterTitle)
+        assertEquals(6, readingProgress(restored).chapterCount)
+    }
 }

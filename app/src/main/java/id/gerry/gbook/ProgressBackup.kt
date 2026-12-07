@@ -95,7 +95,8 @@ fun restoreProgressCsv(csv: String, localBooks: List<Book>): ProgressRestoreResu
             savedId = value("active_chapter_id"),
             savedTitle = value("active_chapter_title"),
             savedDepth = value("active_chapter_depth").toIntOrNull(),
-            legacyNumber = value("active_chapter").toIntOrNull()
+            legacyNumber = value("active_chapter").toIntOrNull(),
+            savedParagraph = savedParagraph
         )
         val localChapterMap = chapterProgress(local, paragraphCount)
         val matchedChapterIndex = chapterId
@@ -148,23 +149,35 @@ fun restoreProgressCsv(csv: String, localBooks: List<Book>): ProgressRestoreResu
 /**
  * Resolve the v0.5.6 hierarchy id, with title/depth and old flat-number fallbacks so backups from
  * earlier G-Book versions remain useful after the EPUB navigation structure is reparsed.
+ *
+ * Title lookups are ambiguous in a multi-part book, where "Chapter One" appears once per part.
+ * [savedParagraph] breaks the tie: the chapter that starts nearest the saved position is the one
+ * the reader was actually in.
  */
 private fun resolveRestoredChapterId(
     local: Book,
     savedId: String,
     savedTitle: String,
     savedDepth: Int?,
-    legacyNumber: Int?
+    legacyNumber: Int?,
+    savedParagraph: Int
 ): String? {
     val chapters = chapterProgress(local)
     chapters.navigationIds.firstOrNull { savedId.isNotBlank() && it == savedId }
         ?.let { return it }
 
+    fun nearest(candidates: List<Int>): String? =
+        candidates.minByOrNull { index ->
+            kotlin.math.abs(chapters.start(index).coerceAtLeast(0) - savedParagraph)
+        }?.let(chapters::navigationId)
+
     if (savedTitle.isNotBlank() && savedDepth != null) {
-        chapters.labels.indices.firstOrNull { index ->
-            chapters.title(index).equals(savedTitle, ignoreCase = true) &&
-                chapters.depth(index) == savedDepth
-        }?.let { return chapters.navigationId(it) }
+        nearest(
+            chapters.labels.indices.filter { index ->
+                chapters.title(index).equals(savedTitle, ignoreCase = true) &&
+                    chapters.depth(index) == savedDepth
+            }
+        )?.let { return it }
     }
 
     legacyNumber
@@ -173,9 +186,12 @@ private fun resolveRestoredChapterId(
         ?.takeIf(String::isNotBlank)
         ?.let { return it }
 
-    return chapters.labels.indices.firstOrNull { index ->
-        savedTitle.isNotBlank() && chapters.title(index).equals(savedTitle, ignoreCase = true)
-    }?.let(chapters::navigationId)
+    if (savedTitle.isBlank()) return null
+    return nearest(
+        chapters.labels.indices.filter { index ->
+            chapters.title(index).equals(savedTitle, ignoreCase = true)
+        }
+    )
 }
 
 private fun parseCsvBoolean(value: String): Boolean? = when (value.trim().lowercase()) {

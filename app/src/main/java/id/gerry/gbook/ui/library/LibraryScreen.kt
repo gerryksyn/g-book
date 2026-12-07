@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.CoverImageLoader
+import id.gerry.gbook.chapterProgress
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHapticAction
@@ -497,7 +498,11 @@ private fun BookDetailsSheet(
                     )
                     DetailRow(
                         "Chapters",
-                        if (book.chapters.isEmpty()) "No table of contents" else book.chapters.size.toString()
+                        // The count the reader, Stats, the notification and the share cards show.
+                        // Reading the raw table of contents here counted front matter, so this
+                        // sheet could disagree with the picker about the same book.
+                        if (book.chapters.isEmpty()) "No table of contents"
+                        else chapterProgress(book).count.toString()
                     )
 
                     TextButton(

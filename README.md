@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.3.apk](docs/assets/apk/G-Book-v0.8.3.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.8.4.apk](docs/assets/apk/G-Book-v0.8.4.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.3 (versionCode 28) |
+| Version | 0.8.4 (versionCode 29) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `657b14c6517c12f871872e15bb76a68c314e6e5b0aa8fe631d4d7b4701f88665` |
+| SHA-256 | `c61522f404627c6f221245e147696f1cc3796a0cd88a35d405b35b95787b8162` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,14 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.8.4**: sentences are split properly. Abbreviations, titles and initials keep their periods,
+so a line no longer reads just "Dr." or "Mrs." with the rest of the sentence on the next line.
+Decimals, dotted acronyms such as U.S. and e.g., and names like J. K. Rowling stay in one piece. An
+ellipsis is spoken as a pause instead of the word "ellipsis", while the page keeps the original
+punctuation. Multi-part books keep every part in the contents: when a part restarts at Chapter One,
+those chapters appear under their own part instead of being dropped as duplicates, and the reader,
+stats, notification, share cards and backups all read the same list.
 
 **0.8.3**: the highlight now starts and resets near the top of the page instead of the middle, so
 reading runs from the top down. The rest of the listening behaviour is unchanged: the highlight
