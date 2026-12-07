@@ -11,7 +11,8 @@ import java.util.LinkedHashMap
  * synthetic grid made the chapter total wrong. There is now a single pipeline:
  *
  *  1. normalise every authored title (HTML entities, ids, capitals);
- *  2. drop front/back matter that is not a chapter;
+ *  2. drop technical front/back matter, while keeping readable sections the author put in the
+ *     contents (Introduction, Preface, Prologue, Epilogue and similar);
  *  3. keep the authored hierarchy (parts and their subsections all count, as before);
  *  4. deduplicate by title and position, so repeated anchors for one chapter stay one chapter;
  *  5. derive boundaries from the surviving entries only.
@@ -21,12 +22,29 @@ import java.util.LinkedHashMap
  */
 internal object ChapterCatalog {
 
-    private val STRUCTURAL = Regex(
+    /**
+     * Pages that exist to produce the book, not to be read as part of it. A readable section is
+     * kept even when publishers file it under front or back matter, so only genuinely technical
+     * pages are listed here.
+     */
+    private val TECHNICAL = Regex(
         "^(cover(\\s+page)?|half(\\s+title)?|title(\\s+page)?|copyright(\\s+page)?|" +
-            "colophon|dedication|acknowledg(e?)ments?|preface|foreword|introduction|" +
-            "table\\s+of\\s+contents|contents|list\\s+of\\s+(illustrations|figures|tables)|" +
-            "about\\s+(the\\s+)?author|author'?s\\s+note|bibliography|glossary|index|" +
-            "appendix|imprint|warning|disclaimer|front\\s*matter|back\\s*matter)$",
+            "colophon|dedication|acknowledg(e?)ments?|table\\s+of\\s+contents|contents|" +
+            "list\\s+of\\s+(illustrations|figures|tables)|about\\s+(the\\s+)?author|" +
+            "bibliography|glossary|index|imprint|warning|disclaimer|" +
+            "front\\s*matter|back\\s*matter)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Authored prose that belongs in the contents even though it does not say "Chapter". The
+     * pattern is a prefix match so titled variants such as "Preface to the Second Edition" and
+     * "Introduction: A Personal History" survive too.
+     */
+    private val READABLE = Regex(
+        "^(preface|foreword|introduction|prologue|epilogue|afterword|prelude|" +
+            "interlude|intermission|coda|postscript|postface|appendix(?:es)?|" +
+            "author'?s\\s+note|note\\s+from\\s+the\\s+author)\\b",
         RegexOption.IGNORE_CASE
     )
     private val NUMBERED = Regex("^\\s*(?:chapter|chap|ch)\\s+\\d+\\b|^\\s*\\d+[.:]\\s", RegexOption.IGNORE_CASE)
@@ -273,7 +291,8 @@ internal object ChapterCatalog {
         val title = chapter.title.trim()
         if (title.isEmpty()) return true
         if (NUMBERED.containsMatchIn(title)) return false
-        return STRUCTURAL.matches(title)
+        if (READABLE.containsMatchIn(title)) return false
+        return TECHNICAL.matches(title)
     }
 
     /** Case, punctuation and spelling of "Twenty-One" vs "Twenty-one" must not create twins. */

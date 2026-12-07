@@ -53,6 +53,38 @@ class ChapterProgressSyncTest {
         assertEquals(4, map.count)
     }
 
+    @Test
+    fun readableIntroductionCountsOnEveryChapterSurface() {
+        // Cover is technical and stays out. Introduction is authored reading and must appear in
+        // the picker, progress, notification, share cards and backup restore alike.
+        val withIntro = listOf(
+            Chapter("Cover", 0, 0, navigationId = "cover"),
+            Chapter("Introduction", 1, 9, navigationId = "intro"),
+            Chapter("One", 10, 19, navigationId = "ch1")
+        )
+        val sample = book(currentParagraph = 12, paragraphCount = 20).copy(chapters = withIntro)
+
+        val map = chapterProgress(sample, 20)
+        assertEquals(listOf("Introduction", "One"), map.labels)
+
+        val progress = readingProgress(sample)
+        assertEquals(2, progress.chapterCount)
+        assertEquals(2, progress.chapterNumber)
+        assertEquals("One", progress.chapterTitle)
+        assertEquals(
+            "One",
+            id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber)
+        )
+
+        val restored = restoreProgressCsv(
+            exportProgressCsv(listOf(sample)),
+            listOf(book().copy(chapters = withIntro))
+        ).books.single()
+        assertEquals("ch1", restored.currentChapterId)
+        assertEquals(2, readingProgress(restored).chapterCount)
+        assertEquals("One", readingProgress(restored).chapterTitle)
+    }
+
     /**
      * The core sync guarantee. The reader reports live scroll state (paragraph + live paragraph
      * count) while Stats, the progress card and the backup export read the persisted snapshot.

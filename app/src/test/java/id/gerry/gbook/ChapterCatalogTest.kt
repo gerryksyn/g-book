@@ -89,7 +89,7 @@ class ChapterCatalogTest {
     }
 
     @Test
-    fun frontAndBackMatterAreNotCountedAsStoryChapters() {
+    fun technicalFrontAndBackMatterAreNotCountedAsChapters() {
         val raw = listOf(
             chapter("Cover", 0),
             chapter("Cover Page", 0),
@@ -97,16 +97,45 @@ class ChapterCatalogTest {
             chapter("Copyright", 2),
             chapter("Dedication", 3),
             chapter("Table of Contents", 4),
-            chapter("Introduction", 5),
+            chapter("Introduction", 5, id = "intro"),
             chapter("Acknowledgments", 6),
             chapter("Chapter One", 7, id = "one"),
             chapter("Chapter Two", 17, id = "two"),
+            chapter("Index", 25),
             chapter("About the Author", 27)
         )
         val map = ChapterCatalog.build(raw, 40)
 
-        assertEquals(listOf("Chapter One", "Chapter Two"), map.labels)
-        assertEquals(2, map.count)
+        assertEquals(listOf("Introduction", "Chapter One", "Chapter Two"), map.labels)
+        assertEquals(3, map.count)
+        assertEquals(listOf("intro", "one", "two"), map.navigationIds)
+    }
+
+    @Test
+    fun readableFrontAndBackSectionsAreChapters() {
+        val raw = listOf(
+            chapter("Preface", 0, id = "preface"),
+            chapter("Foreword to the Second Edition", 2, id = "foreword"),
+            chapter("Introduction: A Personal History", 4, id = "intro"),
+            chapter("Prologue", 6, id = "prologue"),
+            chapter("Chapter One", 8, id = "one"),
+            chapter("Interlude", 18, id = "interlude"),
+            chapter("Epilogue", 20, id = "epilogue"),
+            chapter("Afterword", 22, id = "afterword"),
+            chapter("Appendix A: The Letters", 24, id = "appendix"),
+            chapter("Author's Note", 26, id = "note")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(10, map.count)
+        assertEquals(
+            listOf(
+                "Preface", "Foreword to the Second Edition", "Introduction: A Personal History",
+                "Prologue", "Chapter One", "Interlude", "Epilogue", "Afterword",
+                "Appendix A: The Letters", "Author's Note"
+            ),
+            map.labels
+        )
     }
 
     @Test
