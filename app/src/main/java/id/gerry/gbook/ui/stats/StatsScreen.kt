@@ -30,7 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -218,10 +218,9 @@ private fun CurrentBookBlock(book: Book) {
     val progress = readingProgress(book)
     Text(
         book.title,
-        style = MaterialTheme.typography.bodyLarge,
+        style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Heading),
         fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onBackground,
-        maxLines = 2
+        color = MaterialTheme.colorScheme.onBackground
     )
     Spacer(Modifier.height(12.dp))
     LinearProgressIndicator(
@@ -237,16 +236,17 @@ private fun CurrentBookBlock(book: Book) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Column(Modifier.weight(1f)) {
+        // The chapter title gets the wider column. It is authored text and can be very long, so
+        // it wraps in place instead of being cut with an ellipsis or shrunk to fit one line.
+        Column(Modifier.weight(2f)) {
             Text("Progress", style = MaterialTheme.typography.labelSmall,
                  color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             Text("${progress.percent}%", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             Text(
                 chapterSummary(progress.chapterTitle, progress.chapterCount),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(lineBreak = LineBreak.Heading),
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {

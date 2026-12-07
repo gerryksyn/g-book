@@ -188,6 +188,60 @@ class ChapterCatalogTest {
     }
 
     @Test
+    fun consecutivePartHeadingsAreFoldedButTheirChaptersSurvive() {
+        // Some EPUBs emit a wrapper nav entry with the same name as the part it contains.
+        val raw = listOf(
+            chapter("Part One", 0, depth = 0, id = "p1"),
+            chapter("Part One", 0, depth = 1, id = "p1-wrapper"),
+            chapter("Chapter One", 2, depth = 2, id = "a"),
+            chapter("Chapter Two", 10, depth = 2, id = "b"),
+            chapter("Part Two", 20, depth = 0, id = "p2"),
+            chapter("Chapter One", 22, depth = 1, id = "c")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(
+            listOf("Part One", "Chapter One", "Chapter Two", "Part Two", "Chapter One"),
+            map.labels
+        )
+        assertEquals(1, map.depth(1)) // lifted out of the discarded wrapper level
+        assertEquals(
+            listOf("p1", "a", "b", "p2", "c"),
+            map.navigationIds
+        )
+    }
+
+    @Test
+    fun sameDepthPartCopiesWithDifferentAnchorsAreAlsoFolded() {
+        val raw = listOf(
+            chapter("PART ONE", 0, id = "first"),
+            chapter("Part One", 1, id = "copy"),
+            chapter("Chapter One", 2, depth = 1, id = "a"),
+            chapter("Chapter Two", 12, depth = 1, id = "b")
+        )
+        val map = ChapterCatalog.build(raw, 30)
+
+        assertEquals(listOf("Part One", "Chapter One", "Chapter Two"), map.labels)
+        assertEquals(listOf("first", "a", "b"), map.navigationIds)
+    }
+
+    @Test
+    fun aPartNameThatReturnsLaterIsStillANewDivision() {
+        val raw = listOf(
+            chapter("Part One", 0, id = "p1"),
+            chapter("Chapter One", 2, depth = 1, id = "a"),
+            chapter("Part Two", 10, id = "p2"),
+            chapter("Chapter One", 12, depth = 1, id = "b"),
+            chapter("Part One", 20, id = "p3"),
+            chapter("Chapter One", 22, depth = 1, id = "c")
+        )
+        val map = ChapterCatalog.build(raw, 40)
+
+        assertEquals(6, map.count)
+        assertEquals(listOf("p1", "a", "p2", "b", "p3", "c"), map.navigationIds)
+    }
+
+    @Test
     fun repeatedCallsReuseTheSameCatalog() {
         val raw = listOf(chapter("Chapter One", 0), chapter("Chapter Two", 10))
         val first = ChapterCatalog.build(raw, 30)

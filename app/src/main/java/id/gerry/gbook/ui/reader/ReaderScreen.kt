@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -104,11 +105,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -159,6 +162,7 @@ import id.gerry.gbook.ui.rememberHaptics
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.model.TtsSettings
 import id.gerry.gbook.ui.share.shareQuote
+import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
@@ -1055,7 +1059,6 @@ internal fun ReaderScreen(
             PlayerBar(
                 speaking = playback.speaking,
                 enabled = playback.engineReady,
-                chromeBg = chromeBg,
                 accent = accent,
                 chromeInsets = chromeInsets,
                 onPrev = { skipSentence(-1) },
@@ -1073,7 +1076,6 @@ internal fun ReaderScreen(
         ) {
             SelectionToolbar(
                 accent = accent,
-                chromeBg = chromeBg,
                 chromeInsets = chromeInsets,
                 selectedWordCount = selectionText.trim()
                     .split(Regex("\\s+"))
@@ -2039,18 +2041,64 @@ private fun TopBar(
     }
 }
 
-// ---- Bottom TTS player bar ------------------------------------------------------
+// ---- Floating bottom controls --------------------------------------------------
 
 /**
- * Bottom toolbar shown while a passage is highlighted.
+ * The raised capsule shared by the player and the selection toolbar.
  *
- * It replaces the TTS player bar for the duration of the selection so the controls the user
- * needs (Copy / Share / Cancel) are always exactly where their thumb already is.
+ * Library and Stats use a floating bottom capsule for their navigation (see `HouseTabBar`). The
+ * reader used to end in a full-bleed strip, which read as a different app. Both bottom controls
+ * now use the same inset, gradient, hairline and violet-tinted shadow so the bottom of the screen
+ * feels the same in every tab. The shape is purely visual; every button keeps its original
+ * accessibility label and haptic strength.
  */
+@Composable
+private fun FloatingBottomCapsule(
+    accent: Color,
+    chromeInsets: ChromeSafeInsets,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit
+) {
+    val capsule = RoundedCornerShape(50)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(
+                start = chromeInsets.start + 22.dp,
+                end = chromeInsets.end + 22.dp,
+                top = 10.dp,
+                bottom = chromeInsets.bottom + 10.dp
+            )
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 20.dp,
+                    shape = capsule,
+                    clip = false,
+                    ambientColor = Color.Black,
+                    spotColor = accent.copy(alpha = 0.30f)
+                )
+                .clip(capsule)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(GBookColors.SurfaceHigh, GBookColors.SurfaceLow)
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.08f), capsule)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
+}
+
+/** Floating Copy / Share / Cancel controls shown while a passage is highlighted. */
 @Composable
 private fun SelectionToolbar(
     accent: Color,
-    chromeBg: Color,
     chromeInsets: ChromeSafeInsets,
     selectedWordCount: Int,
     hasSelection: Boolean,
@@ -2059,66 +2107,51 @@ private fun SelectionToolbar(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = chromeBg
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = chromeInsets.start + 6.dp,
-                    end = chromeInsets.end + 6.dp,
-                    top = 10.dp,
-                    bottom = chromeInsets.bottom + 10.dp
-                ),
-            verticalAlignment = Alignment.CenterVertically
+    FloatingBottomCapsule(accent, chromeInsets, modifier) {
+        TextButton(onClick = rememberHapticAction(HapticStyle.Light, onCancel)) {
+            Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(
+            text = if (hasSelection) {
+                "$selectedWordCount word${if (selectedWordCount == 1) "" else "s"}"
+            } else {
+                "Drag the handles"
+            },
+            color = accent,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = rememberHapticAction(HapticStyle.Light, onCopy),
+            enabled = hasSelection
         ) {
-            TextButton(onClick = rememberHapticAction(HapticStyle.Light, onCancel)) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
             Text(
-                text = if (hasSelection) {
-                    "$selectedWordCount word${if (selectedWordCount == 1) "" else "s"}"
-                } else {
-                    "Drag the handles"
-                },
-                color = accent,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f)
+                "Copy",
+                color = if (hasSelection) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
             )
-            TextButton(
-                onClick = rememberHapticAction(HapticStyle.Light, onCopy),
-                enabled = hasSelection
-            ) {
-                Text(
-                    "Copy",
-                    color = if (hasSelection) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                )
-            }
-            TextButton(
-                onClick = rememberHapticAction(HapticStyle.Medium, onShare),
-                enabled = hasSelection
-            ) {
-                Text(
-                    "Share",
-                    color = if (hasSelection) accent else accent.copy(alpha = 0.4f)
-                )
-            }
+        }
+        TextButton(
+            onClick = rememberHapticAction(HapticStyle.Medium, onShare),
+            enabled = hasSelection
+        ) {
+            Text(
+                "Share",
+                color = if (hasSelection) accent else accent.copy(alpha = 0.4f)
+            )
         }
     }
 }
 
+/** Floating TTS transport: previous sentence, play or pause, next sentence. */
 @Composable
 private fun PlayerBar(
     speaking: Boolean,
     enabled: Boolean,
-    chromeBg: Color,
     accent: Color,
     chromeInsets: ChromeSafeInsets,
     onPrev: () -> Unit,
@@ -2126,41 +2159,28 @@ private fun PlayerBar(
     onPlayPause: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(color = chromeBg, modifier = modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = 24.dp + chromeInsets.start,
-                    end = 24.dp + chromeInsets.end,
-                    top = 12.dp,
-                    bottom = chromeInsets.bottom + 12.dp
-                ),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+    FloatingBottomCapsule(accent, chromeInsets, modifier) {
+        IconButton(onClick = rememberHapticAction(HapticStyle.Light, onPrev), enabled = enabled) {
+            Icon(Icons.Filled.SkipPrevious, "Previous sentence", tint = accent, modifier = Modifier.size(30.dp))
+        }
+        Surface(
+            onClick = rememberHapticAction(HapticStyle.Medium, onPlayPause),
+            enabled = enabled,
+            shape = RoundedCornerShape(50),
+            color = accent,
+            modifier = Modifier.size(58.dp)
         ) {
-            IconButton(onClick = rememberHapticAction(HapticStyle.Light, onPrev), enabled = enabled) {
-                Icon(Icons.Filled.SkipPrevious, "Previous sentence", tint = accent, modifier = Modifier.size(30.dp))
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    if (speaking) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (speaking) "Pause" else "Play",
+                    tint = Color(0xFF24153F),
+                    modifier = Modifier.size(30.dp)
+                )
             }
-            Surface(
-                onClick = rememberHapticAction(HapticStyle.Medium, onPlayPause),
-                enabled = enabled,
-                shape = RoundedCornerShape(50),
-                color = accent,
-                modifier = Modifier.size(58.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        if (speaking) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        if (speaking) "Pause" else "Play",
-                        tint = Color(0xFF24153F),
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            }
-            IconButton(onClick = rememberHapticAction(HapticStyle.Light, onNext), enabled = enabled) {
-                Icon(Icons.Filled.SkipNext, "Next sentence", tint = accent, modifier = Modifier.size(30.dp))
-            }
+        }
+        IconButton(onClick = rememberHapticAction(HapticStyle.Light, onNext), enabled = enabled) {
+            Icon(Icons.Filled.SkipNext, "Next sentence", tint = accent, modifier = Modifier.size(30.dp))
         }
     }
 }

@@ -22,8 +22,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.8.4"
+        versionCode = 30
+        versionName = "0.8.5"
     }
 
     signingConfigs {

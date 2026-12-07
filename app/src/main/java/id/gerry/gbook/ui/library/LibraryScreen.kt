@@ -80,6 +80,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -396,9 +397,21 @@ private fun ListBook(
     ) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(book, Modifier.width(52.dp).aspectRatio(0.7f).clip(RoundedCornerShape(8.dp)))
+            // List rows grow with the text. A fixed one or two lines used to cut long titles and
+            // author names mid-word, which is especially unhelpful at G-Book's large type sizes.
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(book.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (book.author.isNotBlank()) Text(book.author, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    book.title,
+                    style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Heading),
+                    fontWeight = FontWeight.Bold
+                )
+                if (book.author.isNotBlank()) {
+                    Text(
+                        book.author,
+                        style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     if (book.finished) "Finished" else "${book.progressPercent}% complete",
                     color = MaterialTheme.colorScheme.primary

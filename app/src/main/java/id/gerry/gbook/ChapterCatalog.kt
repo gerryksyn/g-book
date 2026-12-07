@@ -86,7 +86,7 @@ internal object ChapterCatalog {
         }
 
         val authored = normalised.filterNot(::isStructural).ifEmpty { normalised }
-        val ordered = authored.sortedBy { it.startParagraph }
+        val ordered = collapseConsecutiveParts(authored.sortedBy { it.startParagraph })
 
         // Where each entry sits in the book's division hierarchy.
         //
@@ -221,6 +221,45 @@ internal object ChapterCatalog {
         }
         return keys
     }
+
+    /**
+     * Some EPUBs wrap a part in a second nav entry with the same name ("Part One" at depth 0,
+     * then "Part One" at depth 1) or repeat it at the same depth with a different anchor. Those
+     * are two labels for one division, not two parts, so the picker showed the heading twice.
+     *
+     * Only adjacent part headings are folded. A part name that returns later, after real
+     * chapters, is a new division and stays. When the dropped copy was nested one level deeper,
+     * its descendants are lifted by that amount so their indentation still matches the TOC.
+     */
+    private fun collapseConsecutiveParts(chapters: List<Chapter>): List<Chapter> {
+        val result = ArrayList<Chapter>(chapters.size)
+        var depthShift = 0
+        chapters.forEach { chapter ->
+            if (isPartHeading(chapter.title)) {
+                val previous = result.lastOrNull()
+                if (previous != null && isPartHeading(previous.title) && isSamePart(previous.title, chapter.title)) {
+                    // A nested copy adds a hierarchy level that no longer exists once it is gone.
+                    if (chapter.depth > previous.depth) depthShift += chapter.depth - previous.depth
+                    return@forEach
+                }
+                // A different part starts a fresh hierarchy; accumulated shifts no longer apply.
+                depthShift = 0
+                result += chapter
+            } else {
+                result += if (depthShift == 0) {
+                    chapter
+                } else {
+                    chapter.copy(depth = (chapter.depth - depthShift).coerceAtLeast(0))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun isPartHeading(title: String): Boolean = PART_TITLE.containsMatchIn(title)
+
+    private fun isSamePart(a: String, b: String): Boolean =
+        keyOf(a) == keyOf(b) || isPrefixTitle(a, b)
 
     /** A book with no authored TOC is one continuous chapter, not 24 invented ones. */
     private fun single(title: String): ChapterProgress = ChapterProgress(
