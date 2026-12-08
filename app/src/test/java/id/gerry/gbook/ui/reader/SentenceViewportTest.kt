@@ -1,6 +1,7 @@
 package id.gerry.gbook.ui.reader
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SentenceViewportTest {
@@ -50,6 +51,104 @@ class SentenceViewportTest {
         val box = SentenceBox(100f, 320f)
         val delta = sentenceScrollDelta(box, viewport, focusTop = 5_000f)
         assertEquals(-580f, delta, 0f)
+    }
+
+    @Test
+    fun firstSentenceCanReachTheFocusLineAtScrollZero() {
+        val area = readerSafeArea(
+            viewportTop = 0f,
+            viewportBottom = 1_000f,
+            topChromePx = 0f,
+            bottomChromePx = 0f,
+            topFallbackPx = 80f,
+            bottomFallbackPx = 96f,
+            chromeGapPx = 16f,
+            focusInsetPx = 12f,
+            contentGapPx = 12f
+        )
+
+        // The list's top padding is the focus line, so no scroll is needed at the book start.
+        assertEquals(92f, area.contentTopPx, 0f)
+        assertEquals(92f, area.focusTop, 0f)
+        assertEquals(SentenceViewport(80f, 904f), area.viewport)
+        val firstSentence = SentenceBox(area.focusTop, area.focusTop + 180f)
+        assertEquals(0f, sentenceScrollDelta(firstSentence, area.viewport, area.focusTop), 0f)
+    }
+
+    @Test
+    fun measuredChromeWinsOverTheFallback() {
+        val area = readerSafeArea(
+            viewportTop = 0f,
+            viewportBottom = 1_000f,
+            topChromePx = 100f,
+            bottomChromePx = 90f,
+            topFallbackPx = 80f,
+            bottomFallbackPx = 96f,
+            chromeGapPx = 16f,
+            focusInsetPx = 12f,
+            contentGapPx = 12f
+        )
+
+        assertEquals(SentenceViewport(116f, 894f), area.viewport)
+        assertEquals(128f, area.focusTop, 0f)
+        assertEquals(128f, area.contentTopPx, 0f)
+        assertEquals(118f, area.contentBottomPx, 0f)
+    }
+
+    @Test
+    fun lastSentenceNearBottomReturnsToFocusInsteadOfClipping() {
+        val area = readerSafeArea(
+            viewportTop = 0f,
+            viewportBottom = 1_000f,
+            topChromePx = 0f,
+            bottomChromePx = 0f,
+            topFallbackPx = 80f,
+            bottomFallbackPx = 96f,
+            chromeGapPx = 16f,
+            focusInsetPx = 12f,
+            contentGapPx = 12f
+        )
+        // Its bottom sits exactly at the safe content edge, so the reset line is passed.
+        val lastSentence = SentenceBox(700f, 1_000f - area.contentBottomPx)
+
+        assertEquals(608f, sentenceScrollDelta(lastSentence, area.viewport, area.focusTop), 0f)
+    }
+
+    @Test
+    fun everyTextSizeStaysInsideTheSafeAreaAfterOneCorrection() {
+        listOf(600f, 900f, 1_200f).forEach { screenBottom ->
+            val area = readerSafeArea(
+                viewportTop = 0f,
+                viewportBottom = screenBottom,
+                topChromePx = 0f,
+                bottomChromePx = 0f,
+                topFallbackPx = 80f,
+                bottomFallbackPx = 96f,
+                chromeGapPx = 16f,
+                focusInsetPx = 12f,
+                contentGapPx = 12f
+            )
+            val viewportHeight = area.viewport.bottom - area.viewport.top
+            listOf(40f, 120f, 300f, 700f, 1_000f).forEach { sentenceHeight ->
+                val starts = listOf(
+                    -80f,
+                    area.focusTop,
+                    area.viewport.bottom - sentenceHeight * 0.7f
+                )
+                starts.forEach { start ->
+                    val box = SentenceBox(start, start + sentenceHeight)
+                    val delta = sentenceScrollDelta(box, area.viewport, area.focusTop)
+                    // animateScrollBy moves the content opposite to the scroll delta.
+                    val after = SentenceBox(box.top - delta, box.bottom - delta)
+                    if (sentenceHeight >= viewportHeight) {
+                        assertEquals(area.viewport.top, after.top, 0f)
+                    } else {
+                        assertTrue("top ${after.top} in ${area.viewport}", after.top >= area.viewport.top)
+                        assertTrue("bottom ${after.bottom} in ${area.viewport}", after.bottom <= area.viewport.bottom)
+                    }
+                }
+            }
+        }
     }
 
     @Test

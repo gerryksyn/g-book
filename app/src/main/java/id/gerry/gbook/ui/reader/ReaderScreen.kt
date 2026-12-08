@@ -309,22 +309,38 @@ internal fun ReaderScreen(
     var topChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
     var bottomChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
     val density = LocalDensity.current
-    val readableViewport = remember(
+    // The list's content padding and the follower's safe area come from ONE calculation. They used
+    // to disagree: the list reserved 46dp at the top while the follower expected roughly 90dp. At
+    // the start of a book there is no scrollable content above the first paragraph, so no amount of
+    // scrolling could lift it to the focus line. It stayed under the header and looked clipped.
+    val readerSafeArea = remember(
         readerViewport,
         topChromeHeightPx,
         bottomChromeHeightPx,
         chromeInsets,
         density
     ) {
-        val topPadding = maxOf(
-            topChromeHeightPx + with(density) { 16.dp.toPx() },
-            with(density) { (chromeInsets.top + 80.dp).toPx() }
-        )
-        val bottomPadding = maxOf(
-            bottomChromeHeightPx + with(density) { 16.dp.toPx() },
-            with(density) { 96.dp.toPx() }
-        )
-        (readerViewport.first + topPadding) to (readerViewport.second - bottomPadding)
+        with(density) {
+            readerSafeArea(
+                viewportTop = readerViewport.first,
+                viewportBottom = readerViewport.second,
+                topChromePx = topChromeHeightPx,
+                bottomChromePx = bottomChromeHeightPx,
+                topFallbackPx = (chromeInsets.top + 80.dp).toPx(),
+                bottomFallbackPx = 96.dp.toPx(),
+                chromeGapPx = 16.dp.toPx(),
+                focusInsetPx = 12.dp.toPx(),
+                contentGapPx = 12.dp.toPx()
+            )
+        }
+    }
+    val readerContentPadding = remember(readerSafeArea, density) {
+        with(density) {
+            androidx.compose.foundation.layout.PaddingValues(
+                top = readerSafeArea.contentTopPx.toDp(),
+                bottom = readerSafeArea.contentBottomPx.toDp()
+            )
+        }
     }
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
@@ -475,17 +491,16 @@ internal fun ReaderScreen(
         // using geometry from before a scroll or a highlight change.
         val bounds = activeSentenceGeometry.await(sentence) ?: return
 
-        val height = readableViewport.second - readableViewport.first
+        val height = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
         if (height <= 0f) return
 
-        // The focus line sits just inside the readable area, below the top bar and above the
-        // player. One geometry helper owns every case: start, walk down, near-bottom reset and
-        // sentences taller than the viewport.
-        val focusTop = readableViewport.first + with(density) { 12.dp.toPx() }
+        // One geometry helper owns every case: start, walk down, near-bottom reset and sentences
+        // taller than the viewport. Its focus line and the list's top padding are derived together,
+        // so even the first sentence of a book can actually reach that line.
         fun deltaFor(box: SpokenBounds, force: Boolean) = sentenceScrollDelta(
             box = SentenceBox(box.top, box.bottom),
-            viewport = SentenceViewport(readableViewport.first, readableViewport.second),
-            focusTop = focusTop,
+            viewport = readerSafeArea.viewport,
+            focusTop = readerSafeArea.focusTop,
             force = force
         )
 
@@ -501,14 +516,16 @@ internal fun ReaderScreen(
             }
         }
 
-        // Strict clamp. Measure again after the animation and remove any remainder. This is what
-        // stops a late layout pass or an interrupted animation leaving the highlight above the
-        // header. A touch during the animation wins, so the page is never pulled from the finger.
-        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
-        val settled = activeSentenceGeometry.measure(sentence) ?: return
-        val correction = deltaFor(settled, force = false)
-        val correctionDistance = kotlin.math.abs(correction)
-        if (correctionDistance >= 2f) {
+        // Strict clamp. Measure the rendered sentence again after the animation and remove any
+        // remainder. Two passes are enough for a late layout pass or a clamped list boundary; the
+        // bound stops a pathological layout from looping forever. A touch during the animation
+        // wins, so the page is never pulled out from under the reader's finger.
+        repeat(2) {
+            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
+            val settled = activeSentenceGeometry.measure(sentence) ?: return
+            val correction = deltaFor(settled, force = false)
+            val correctionDistance = kotlin.math.abs(correction)
+            if (correctionDistance < 2f) return
             val correctionDuration = (140 + 160 * (correctionDistance / height)).toInt().coerceIn(140, 300)
             runCatching {
                 listState.animateScrollBy(
@@ -728,7 +745,7 @@ internal fun ReaderScreen(
     // stopping clears the "already followed" mark, which is what gives free scrolling while
     // paused, and starting clears it again and asks for a re-focus, which is what puts the page
     // back on the highlight when play is pressed.
-    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readableViewport) {
+    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readerSafeArea) {
         if (!playback.speaking || playback.bookId != book.id) {
             wasSpeaking = false
             followedSentence = -1
@@ -736,7 +753,7 @@ internal fun ReaderScreen(
         }
         val sentence = playback.activeSentence
         if (sentence < 0) return@LaunchedEffect
-        val viewportHeight = readableViewport.second - readableViewport.first
+        val viewportHeight = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
         if (viewportHeight <= 0f) return@LaunchedEffect
 
         // A fresh play press always re-focuses, even when the highlight is already comfortable:
@@ -957,7 +974,7 @@ internal fun ReaderScreen(
                     val bounds = coordinates.boundsInRoot()
                     readerViewport = bounds.top to bounds.bottom
                 },
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 46.dp, bottom = 88.dp)
+            contentPadding = readerContentPadding
         ) {
             itemsIndexed(
                 bookParagraphs,
@@ -987,10 +1004,10 @@ internal fun ReaderScreen(
                             scope.launch {
                                 revealSentence(
                                     listState,
-                                    readableViewport,
+                                    readerSafeArea.viewport,
                                     top,
                                     bottom,
-                                    with(density) { 12.dp.toPx() }
+                                    readerSafeArea.focusTop
                                 )
                             }
                         }
@@ -1609,6 +1626,44 @@ internal data class SentenceViewport(val top: Float, val bottom: Float)
 /** Vertical bounds of one highlighted sentence in root coordinates. */
 internal data class SentenceBox(val top: Float, val bottom: Float)
 
+/** One consistent set of numbers for the list padding and the TTS follower. */
+internal data class ReaderSafeArea(
+    val viewport: SentenceViewport,
+    val focusTop: Float,
+    val contentTopPx: Float,
+    val contentBottomPx: Float
+)
+
+/**
+ * Derive both the list's content padding and the follower's safe area from the same measurements.
+ *
+ * Keeping these separate caused the top clipping bug at the start of a book. The list only reserved
+ * 46dp above the first paragraph while the follower wanted the first line around 90dp down. At
+ * scroll offset zero there is no content above that paragraph, so the follower could not scroll it
+ * down any further and the highlight stayed under the header. Here the top padding equals the
+ * focus line, so the very first sentence can always reach it.
+ */
+internal fun readerSafeArea(
+    viewportTop: Float,
+    viewportBottom: Float,
+    topChromePx: Float,
+    bottomChromePx: Float,
+    topFallbackPx: Float,
+    bottomFallbackPx: Float,
+    chromeGapPx: Float,
+    focusInsetPx: Float,
+    contentGapPx: Float
+): ReaderSafeArea {
+    val topInset = maxOf(topChromePx + chromeGapPx, topFallbackPx)
+    val bottomInset = maxOf(bottomChromePx + chromeGapPx, bottomFallbackPx)
+    return ReaderSafeArea(
+        viewport = SentenceViewport(viewportTop + topInset, viewportBottom - bottomInset),
+        focusTop = viewportTop + topInset + focusInsetPx,
+        contentTopPx = topInset + focusInsetPx,
+        contentBottomPx = bottomInset + contentGapPx
+    )
+}
+
 /** Once the highlight reaches this share of the readable area, the next sentence resets to top. */
 internal const val SentenceResetBottomFraction = 0.76f
 
@@ -1860,14 +1915,14 @@ private fun ParagraphItem(
 /** Scroll only as far as needed to place the restored sentence inside the readable viewport. */
 private suspend fun revealSentence(
     listState: LazyListState,
-    viewport: Pair<Float, Float>,
+    viewport: SentenceViewport,
     sentenceTop: Float,
     sentenceBottom: Float,
     focusTop: Float
 ) {
     val delta = sentenceScrollDelta(
         box = SentenceBox(sentenceTop, sentenceBottom),
-        viewport = SentenceViewport(viewport.first, viewport.second),
+        viewport = viewport,
         focusTop = focusTop
     )
     if (delta != 0f) listState.scrollBy(delta)
