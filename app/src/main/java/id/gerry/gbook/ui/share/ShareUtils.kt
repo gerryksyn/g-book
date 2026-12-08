@@ -221,7 +221,31 @@ private fun drawBackdrop(canvas: Canvas, cover: Bitmap?) {
     })
 }
 
-/** Centred G-Book lockup: app icon plus wordmark, sitting above the card. */
+/**
+ * Space between the logo tile and the wordmark, in canvas pixels.
+ *
+ * Zero, matching HouseBrandRow in MainActivity. The tile already draws the "G" and the wordmark
+ * starts at the hyphen, whose own left side bearing supplies the small optical space. Any extra
+ * gap made the logo and wordmark read as two separate elements.
+ */
+internal const val brandLockupGap = 0f
+
+/** Baseline every share card draws the lockup on, so all three formats line up. */
+internal const val brandBaseline = 268f
+
+/** Left edge of the icon frame once the whole lockup is centred on [canvasWidth]. */
+internal fun brandHeaderStartX(iconSize: Float, wordWidth: Float, canvasWidth: Int): Float =
+    (canvasWidth - (iconSize + brandLockupGap + wordWidth)) / 2f
+
+/** X where the "-Book" wordmark is drawn: flush against the icon frame. */
+internal fun brandWordX(startX: Float, iconSize: Float): Float = startX + iconSize + brandLockupGap
+
+/**
+ * Centred G-Book lockup: app icon plus wordmark, sitting above the card.
+ *
+ * Shared by renderShareImage (in-progress and finished cards) and renderQuoteImage, so the quote
+ * card cannot drift away from the other two.
+ */
 private fun drawBrandHeader(context: Context, canvas: Canvas) {
     val word = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ACCENT
@@ -231,10 +255,8 @@ private fun drawBrandHeader(context: Context, canvas: Canvas) {
     }
     val wordWidth = word.measureText("-Book")
     val iconSize = 62f
-    val gap = 22f
-    val totalWidth = iconSize + gap + wordWidth
-    val startX = (WIDTH - totalWidth) / 2f
-    val baseline = 268f
+    val startX = brandHeaderStartX(iconSize = iconSize, wordWidth = wordWidth, canvasWidth = WIDTH)
+    val baseline = brandBaseline
 
     val logo = decodeResourceSampled(context, R.drawable.ic_logo, 240, 240)
     val iconTop = baseline - iconSize + 12f
@@ -248,7 +270,7 @@ private fun drawBrandHeader(context: Context, canvas: Canvas) {
         )
         logo.recycle()
     }
-    canvas.drawText("-Book", startX + iconSize + gap, baseline, word)
+    canvas.drawText("-Book", brandWordX(startX = startX, iconSize = iconSize), baseline, word)
 }
 
 /**

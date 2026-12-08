@@ -112,7 +112,11 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             BookLogoBadge(p(62f))
-            Spacer(Modifier.width(p(22f)))
+            // Flush lockup, driven by the same brandLockupGap the canvas renderer uses, so the
+            // preview and the exported PNG cannot drift apart. HouseBrandRow in MainActivity is
+            // the reference: the tile draws the "G", the hyphen carries its own left bearing, and
+            // any explicit gap reads as a broken word.
+            Spacer(Modifier.width(brandLockupGap.dp))
             Text("-Book", color = accent, fontSize = fs(72f), fontFamily = FontFamily.Serif)
         }
 

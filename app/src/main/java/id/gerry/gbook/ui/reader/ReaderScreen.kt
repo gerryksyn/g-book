@@ -538,9 +538,18 @@ internal fun ReaderScreen(
         // small focus inset on oversized sentences. This is an absolute target, so a late layout or
         // an interrupted animation cannot make the page drift further away on the next step.
         suspend fun scrollTo(box: SpokenBounds, targetTop: Float) {
-            val itemTop = activeSentenceGeometry.itemTop(sentence) ?: return
-            val offsetPx = (box.top - itemTop) + (readerSafeArea.focusTop - targetTop)
-            runCatching { listState.animateScrollToItem(paragraph, offsetPx.roundToInt()) }
+            // The row top and the sentence top MUST come from the same measurement. Reading the
+            // row top again here used to mix two layout frames while a scroll animation was still
+            // settling, which produced an offset that was off by exactly the amount the page had
+            // moved in between. On an image row that error is the height of the artwork, so the
+            // next sentence landed far below the readable area.
+            val offsetPx = sentenceScrollOffset(
+                sentenceTop = box.top,
+                itemTop = box.itemTop,
+                focusTop = readerSafeArea.focusTop,
+                targetTop = targetTop
+            )
+            runCatching { listState.animateScrollToItem(paragraph, offsetPx) }
         }
 
         val target = deltaFor(bounds, forceFocus)
@@ -555,7 +564,10 @@ internal fun ReaderScreen(
         repeat(2) {
             if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
             val settled = activeSentenceGeometry.measure(sentence) ?: return
-            val correction = deltaFor(settled, force = false)
+            // Keep the forced focus for the whole correction on an image crossing. Dropping it
+            // here let a sentence that had only been half aligned pass the "comfortably on
+            // screen" check and stay below the focus line, with the plate still filling the page.
+            val correction = deltaFor(settled, force = forceFocus)
             if (kotlin.math.abs(correction) < 2f) return
             scrollTo(settled, settled.top - correction)
         }
@@ -1593,8 +1605,23 @@ private data class SpokenBounds(
     val sentence: Int,
     val top: Float,
     val bottom: Float,
+    /** Root-space top of the whole LazyColumn item, read in the same layout pass as [top]. */
+    val itemTop: Float,
     val version: Long = 0L
 )
+
+/**
+ * Absolute content offset for `LazyListState.animateScrollToItem` that puts a measured sentence
+ * at [targetTop]. `sentenceTop` and `itemTop` must be read in the same layout pass; the offset is
+ * the distance from the item's start to the sentence, plus the difference between the focus line
+ * and where the sentence is meant to end up.
+ */
+internal fun sentenceScrollOffset(
+    sentenceTop: Float,
+    itemTop: Float,
+    focusTop: Float,
+    targetTop: Float
+): Int = ((sentenceTop - itemTop) + (focusTop - targetTop)).roundToInt()
 
 /**
  * Live layout geometry for the highlighted sentence.
@@ -1639,14 +1666,6 @@ private class ActiveSentenceGeometry {
         published.tryEmit(Unit)
     }
 
-    /** Root-space top of the LazyColumn item containing this sentence. */
-    fun itemTop(sentence: Int): Float? {
-        val measurement = latest?.takeIf {
-            it.sentence == sentence && it.itemCoordinates.isAttached
-        } ?: return null
-        return measurement.itemCoordinates.boundsInRoot().top
-    }
-
     /** Current rendered bounds, or null when this sentence has no attached layout yet. */
     fun measure(sentence: Int): SpokenBounds? {
         val measurement = latest?.takeIf {
@@ -1656,11 +1675,17 @@ private class ActiveSentenceGeometry {
         if (layout.lineCount <= 0) return null
         val firstLine = layout.getLineForOffset(measurement.range.first.coerceIn(0, measurement.textLength))
         val lastLine = layout.getLineForOffset(measurement.range.last.coerceIn(0, measurement.textLength))
+        // Read both bounds in one pass. The scroll offset subtracts the row top from the sentence
+        // top, so those two numbers have to describe the same frame. Reading the row top later
+        // made an in-flight image scroll contribute its own displacement to the offset and left
+        // the highlight stranded below the artwork.
         val textTop = measurement.coordinates.boundsInRoot().top
+        val rowTop = measurement.itemCoordinates.boundsInRoot().top
         return SpokenBounds(
             sentence = sentence,
             top = textTop + layout.getLineTop(firstLine),
             bottom = textTop + layout.getLineBottom(lastLine),
+            itemTop = rowTop,
             version = measurement.version
         )
     }
