@@ -126,6 +126,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -168,11 +169,13 @@ import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.math.PI
 import kotlin.math.roundToInt
 
@@ -325,10 +328,10 @@ internal fun ReaderScreen(
     }
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
-    // Active sentence's pixel bounds in root coordinates, tagged with the sentence they belong
-    // to. The tag matters: the follower must never act on the previous sentence's numbers, and
-    // without it a page step could be computed from stale geometry right after a highlight move.
-    var activeSentenceBounds by remember { mutableStateOf<SpokenBounds?>(null) }
+    // Live layout coordinates of the active sentence. The follower asks this for the sentence's
+    // current root bounds instead of trusting a cached number from an earlier frame. That is the
+    // difference between "probably still there" and "measured where it is right now".
+    val activeSentenceGeometry = remember(book.id) { ActiveSentenceGeometry() }
 
     DisposableEffect(book.id) {
         val connection = object : ServiceConnection {
@@ -467,36 +470,52 @@ internal fun ReaderScreen(
             runCatching { listState.animateScrollToItem(paragraph) }
         }
 
-        // Wait for the row to publish bounds for THIS sentence. One or two frames is typical; the
-        // cap only exists so a paragraph that never lays out cannot park a coroutine here.
-        var frames = 0
-        while (activeSentenceBounds?.sentence != sentence && frames < 10) {
-            withFrameNanos { }
-            frames++
-        }
-        val bounds = activeSentenceBounds?.takeIf { it.sentence == sentence } ?: return
+        // Ask the paragraph for the sentence's CURRENT rendered bounds. This reads live layout
+        // coordinates, not a cached number from an earlier frame, so the page can never be moved
+        // using geometry from before a scroll or a highlight change.
+        val bounds = activeSentenceGeometry.await(sentence) ?: return
 
         val height = readableViewport.second - readableViewport.first
         if (height <= 0f) return
 
         // The focus line sits just inside the readable area, below the top bar and above the
-        // player. A new sentence is never allowed to start under the chrome; the shared geometry
-        // helper also handles the opposite edge and sentences taller than the whole viewport.
+        // player. One geometry helper owns every case: start, walk down, near-bottom reset and
+        // sentences taller than the viewport.
         val focusTop = readableViewport.first + with(density) { 12.dp.toPx() }
-        val target = sentenceScrollDelta(
-            box = SentenceBox(bounds.top, bounds.bottom),
+        fun deltaFor(box: SpokenBounds, force: Boolean) = sentenceScrollDelta(
+            box = SentenceBox(box.top, box.bottom),
             viewport = SentenceViewport(readableViewport.first, readableViewport.second),
             focusTop = focusTop,
-            force = refocus
+            force = force
         )
+
+        val target = deltaFor(bounds, refocus)
         val distance = kotlin.math.abs(target)
-        if (distance < 2f) return
-        val duration = (170 + 300 * (distance / height)).toInt().coerceIn(170, 470)
-        runCatching {
-            listState.animateScrollBy(
-                target,
-                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
-            )
+        if (distance >= 2f) {
+            val duration = (170 + 300 * (distance / height)).toInt().coerceIn(170, 470)
+            runCatching {
+                listState.animateScrollBy(
+                    target,
+                    animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+
+        // Strict clamp. Measure again after the animation and remove any remainder. This is what
+        // stops a late layout pass or an interrupted animation leaving the highlight above the
+        // header. A touch during the animation wins, so the page is never pulled from the finger.
+        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
+        val settled = activeSentenceGeometry.measure(sentence) ?: return
+        val correction = deltaFor(settled, force = false)
+        val correctionDistance = kotlin.math.abs(correction)
+        if (correctionDistance >= 2f) {
+            val correctionDuration = (140 + 160 * (correctionDistance / height)).toInt().coerceIn(140, 300)
+            runCatching {
+                listState.animateScrollBy(
+                    correction,
+                    animationSpec = tween(durationMillis = correctionDuration, easing = FastOutSlowInEasing)
+                )
+            }
         }
     }
 
@@ -961,10 +980,8 @@ internal fun ReaderScreen(
                     paraLower = paragraphLower(i, sentenceIndex),
                     selectionRange = paragraphSelection,
                     geometry = paragraphGeometry,
-                    onActiveSentenceLayout = { sentenceId, top, bottom ->
-                        // Tag the measurement with its sentence so the follower never steps the
-                        // page using the previous sentence's geometry.
-                        activeSentenceBounds = SpokenBounds(sentenceId, top, bottom)
+                    activeSentenceGeometry = activeSentenceGeometry,
+                    onActiveSentenceLayout = { top, bottom ->
                         if (!restoredSentenceRevealed && playback.bookId == book.id) {
                             restoredSentenceRevealed = true
                             scope.launch {
@@ -1509,7 +1526,82 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
 // ---- TTS follow geometry ---------------------------------------------------------
 
 /** Root-space bounds of the sentence being spoken, tagged with that sentence's flat index. */
-private data class SpokenBounds(val sentence: Int, val top: Float, val bottom: Float)
+private data class SpokenBounds(
+    val sentence: Int,
+    val top: Float,
+    val bottom: Float,
+    val version: Long = 0L
+)
+
+/**
+ * Live layout geometry for the highlighted sentence.
+ *
+ * A cached top/bottom value is only true for the frame that produced it. Holding the actual
+ * [LayoutCoordinates] and [TextLayoutResult] instead lets the follower ask for the sentence's
+ * current root bounds at the moment it decides, and again after it scrolls. The shared flow is
+ * only a wake-up signal waiting for a sentence that has not laid out yet, never a source of
+ * position values and never a frame counter.
+ */
+private class ActiveSentenceGeometry {
+    private class Measurement(
+        val sentence: Int,
+        val coordinates: LayoutCoordinates,
+        val layout: TextLayoutResult,
+        val range: IntRange,
+        val textLength: Int,
+        val version: Long
+    )
+
+    private var latest: Measurement? = null
+    private val published = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    fun publish(
+        sentence: Int,
+        coordinates: LayoutCoordinates,
+        layout: TextLayoutResult,
+        range: IntRange,
+        textLength: Int
+    ) {
+        latest = Measurement(
+            sentence = sentence,
+            coordinates = coordinates,
+            layout = layout,
+            range = range,
+            textLength = textLength,
+            version = (latest?.version ?: 0L) + 1L
+        )
+        published.tryEmit(Unit)
+    }
+
+    /** Current rendered bounds, or null when this sentence has no attached layout yet. */
+    fun measure(sentence: Int): SpokenBounds? {
+        val measurement = latest?.takeIf {
+            it.sentence == sentence && it.coordinates.isAttached
+        } ?: return null
+        val layout = measurement.layout
+        if (layout.lineCount <= 0) return null
+        val firstLine = layout.getLineForOffset(measurement.range.first.coerceIn(0, measurement.textLength))
+        val lastLine = layout.getLineForOffset(measurement.range.last.coerceIn(0, measurement.textLength))
+        val textTop = measurement.coordinates.boundsInRoot().top
+        return SpokenBounds(
+            sentence = sentence,
+            top = textTop + layout.getLineTop(firstLine),
+            bottom = textTop + layout.getLineBottom(lastLine),
+            version = measurement.version
+        )
+    }
+
+    /** Wait for the first real layout of [sentence], without polling frames. */
+    suspend fun await(sentence: Int): SpokenBounds? {
+        measure(sentence)?.let { return it }
+        return runCatching {
+            withTimeout(1_000L) {
+                published.first { measure(sentence) != null }
+                measure(sentence)
+            }
+        }.getOrNull()
+    }
+}
 
 /** The part of the root coordinate space where text is not covered by reader chrome. */
 internal data class SentenceViewport(val top: Float, val bottom: Float)
@@ -1579,7 +1671,8 @@ private fun ParagraphItem(
     paraLower: Int,
     selectionRange: IntRange?,
     geometry: ParagraphGeometry,
-    onActiveSentenceLayout: (sentenceIndex: Int, topInRoot: Float, bottomInRoot: Float) -> Unit,
+    activeSentenceGeometry: ActiveSentenceGeometry,
+    onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
     onSingleTap: () -> Unit,
     onDoubleTapSentence: (Int) -> Unit,
     onLongPressAt: (charOffset: Int, sentenceRanges: List<IntRange>) -> Unit
@@ -1621,7 +1714,7 @@ private fun ParagraphItem(
         }
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var textTopInRoot by remember { mutableStateOf<Float?>(null) }
+    var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var textBoundsInRoot by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val latestSingleTap by rememberUpdatedState(onSingleTap)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapSentence)
@@ -1670,18 +1763,17 @@ private fun ParagraphItem(
         onDispose { geometry.remove(index) }
     }
 
-    fun publishActiveSentenceLayout(layout: TextLayoutResult?, textTop: Float?) {
+    fun publishActiveSentenceLayout(layout: TextLayoutResult?, coordinates: LayoutCoordinates?) {
         val range = activeRange ?: return
         val result = layout ?: return
-        val rootTop = textTop ?: return
+        val coords = coordinates ?: return
         if (result.lineCount <= 0) return
-        val firstLine = result.getLineForOffset(range.first.coerceIn(0, lines.length))
-        val lastLine = result.getLineForOffset(range.last.coerceIn(0, lines.length))
-        latestActiveSentenceLayout(
-            activeSentenceIndex,
-            rootTop + result.getLineTop(firstLine),
-            rootTop + result.getLineBottom(lastLine)
-        )
+        activeSentenceGeometry.publish(activeSentenceIndex, coords, result, range, lines.length)
+        // The restored-position reveal still needs one concrete measurement. Everything else reads
+        // the live coordinates above, so it cannot act on a stale copy.
+        activeSentenceGeometry.measure(activeSentenceIndex)?.let { measured ->
+            latestActiveSentenceLayout(measured.top, measured.bottom)
+        }
     }
 
     Box(
@@ -1750,16 +1842,16 @@ private fun ParagraphItem(
             onTextLayout = {
                 textLayout = it
                 publishGeometry()
-                publishActiveSentenceLayout(it, textTopInRoot)
+                publishActiveSentenceLayout(it, textCoordinates)
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned {
-                    val bounds = it.boundsInRoot()
-                    textTopInRoot = bounds.top
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInRoot()
+                    textCoordinates = coordinates
                     textBoundsInRoot = bounds
                     publishGeometry()
-                    publishActiveSentenceLayout(textLayout, textTopInRoot)
+                    publishActiveSentenceLayout(textLayout, coordinates)
                 }
         )
     }

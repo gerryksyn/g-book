@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.7.apk](docs/assets/apk/G-Book-v0.8.7.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.8.8.apk](docs/assets/apk/G-Book-v0.8.8.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.7 (versionCode 32) |
+| Version | 0.8.8 (versionCode 33) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `675cbb316f1377b9043025b91c973d8c53e1d1b5431e0b0e87de72abcd59dbf5` |
+| SHA-256 | `e22852be2425130c2bdfc338019b07ad875583a14bf408ac97f19aaa1b077b40` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,11 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.8.8**: the reading page now measures the highlighted sentence from its live layout coordinates
+and checks again after each scroll, so it cannot drift above the header. The highlight still walks
+down sentence by sentence and returns near the top when it nears the bottom. A sentence that fills
+most of the screen is reset immediately.
 
 **0.8.7**: the active TTS sentence now starts and resets near the top of the readable area, safely
 below the header. It then moves down sentence by sentence. When it nears the bottom, the page steps
