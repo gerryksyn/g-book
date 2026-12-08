@@ -52,8 +52,8 @@ private const val PREVIEW_SCALE = 0.3125f // 600dp preview of a 1920px canvas
 /**
  * Target width for the cover used as the share card's background wash.
  *
- * The card is rasterised at 1080x1920, but the cover is drawn behind a 70% black gradient and
- * cropped, so it never needs more than about a third of that width to look sharp. Sampling to
+ * The card is rasterised at 1080x1920, but the cover is drawn behind a dark scrim and cropped,
+ * so it never needs more than about a third of that width to look sharp. Sampling to
  * 512 px instead of decoding the original (often 1600x2400, ~15 MB) keeps the card generation
  * fast and the footprint small.
  */
@@ -87,7 +87,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = 0.34f },
+                    .graphicsLayer { alpha = 0.52f },
                 contentScale = ContentScale.Crop
             )
         }
@@ -95,10 +95,10 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     listOf(
-                        Color.Black.copy(alpha = 0.70f),
-                        Color.Black.copy(alpha = 0.30f),
-                        Color.Black.copy(alpha = 0.62f),
-                        Color.Black.copy(alpha = 0.92f)
+                        Color.Black.copy(alpha = 0.59f),
+                        Color.Black.copy(alpha = 0.22f),
+                        Color.Black.copy(alpha = 0.44f),
+                        Color.Black.copy(alpha = 0.85f)
                     )
                 )
             )
@@ -113,7 +113,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
         ) {
             BookLogoBadge(p(62f))
             Spacer(Modifier.width(p(22f)))
-            Text("G-Book", color = accent, fontSize = fs(72f), fontFamily = FontFamily.Serif)
+            Text("-Book", color = accent, fontSize = fs(72f), fontFamily = FontFamily.Serif)
         }
 
         Column(

@@ -1,5 +1,7 @@
 package id.gerry.gbook.ui.stats
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,6 +75,8 @@ internal fun StatsScreen(
     Column(
         Modifier
             .fillMaxSize()
+            // Middle tier of the AMOLED hierarchy, between black chrome and black nav capsule.
+            .background(GBookColors.ContentCharcoal)
             .verticalScroll(rememberScrollState())
             // Bottom padding clears the floating navigation capsule.
             .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 122.dp),
@@ -167,28 +172,51 @@ private fun StatsHeader(onBackup: () -> Unit, onRestore: () -> Unit) {
     }
 }
 
-/** White-on-black section card shell: purple section title, grey caption, content below. */
+/** A shaded AMOLED section with its own accent rail and divider, so every stat reads as one tidy block. */
 @Composable
 private fun StatCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
     Card(
         colors = CardDefaults.cardColors(
-            // Layered surface one step above the gradient backdrop, so cards read as raised
-            // rather than as holes punched in the background.
-            containerColor = GBookColors.SurfaceMid,
+            containerColor = GBookColors.SurfaceLow,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, GBookColors.OutlineSoft, shape)
     ) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(28.dp)
+                        .background(GBookColors.Accent, RoundedCornerShape(2.dp))
                 )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(GBookColors.OutlineSoft)
+            )
             Spacer(Modifier.height(14.dp))
             content()
         }

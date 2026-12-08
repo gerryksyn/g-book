@@ -183,20 +183,20 @@ private fun drawBackdrop(canvas: Canvas, cover: Bitmap?) {
     })
 
     if (cover != null) {
-        // The book's own art is still the scene, but pushed right down in contrast: it should
-        // read as atmosphere behind the card, never as a second focal point competing with it.
+        // The book's own art is the scene. It is visible enough to be recognisable, while the
+        // scrim below and the solid card panels keep the reading text the focal point.
         val bgSrc = centerCropRect(cover.width, cover.height, WIDTH, HEIGHT)
         canvas.drawBitmap(
             cover,
             bgSrc,
             Rect(-80, -120, WIDTH + 80, HEIGHT / 2 + 260),
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 84 }
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 132 }
         )
         canvas.drawBitmap(
             cover,
             bgSrc,
             Rect(-120, HEIGHT - 760, WIDTH + 120, HEIGHT + 140),
-            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 62 }
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 104 }
         )
     }
 
@@ -214,7 +214,7 @@ private fun drawBackdrop(canvas: Canvas, cover: Bitmap?) {
     canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
             0f, 0f, 0f, HEIGHT.toFloat(),
-            intArrayOf(0xB3000000.toInt(), 0x4D000000, 0x8A000000.toInt(), 0xE6000000.toInt()),
+            intArrayOf(0x96000000.toInt(), 0x38000000, 0x70000000.toInt(), 0xD9000000.toInt()),
             floatArrayOf(0f, 0.30f, 0.62f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -229,7 +229,7 @@ private fun drawBrandHeader(context: Context, canvas: Canvas) {
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         setShadowLayer(14f, 0f, 4f, 0x80000000.toInt())
     }
-    val wordWidth = word.measureText("G-Book")
+    val wordWidth = word.measureText("-Book")
     val iconSize = 62f
     val gap = 22f
     val totalWidth = iconSize + gap + wordWidth
@@ -248,7 +248,7 @@ private fun drawBrandHeader(context: Context, canvas: Canvas) {
         )
         logo.recycle()
     }
-    canvas.drawText("G-Book", startX + iconSize + gap, baseline, word)
+    canvas.drawText("-Book", startX + iconSize + gap, baseline, word)
 }
 
 /**

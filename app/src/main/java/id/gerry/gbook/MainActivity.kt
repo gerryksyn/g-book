@@ -52,12 +52,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -256,6 +256,12 @@ private fun AppHost(
 ) {
     val store = remember { GBookStore(activity.applicationContext) }
     var books by remember { mutableStateOf(store.books()) }
+    // A background metadata migration can finish after the first snapshot was taken. Reload once
+    // when it commits so the Library never keeps showing a placeholder author.
+    val libraryRevision by store.libraryRevision.collectAsState()
+    LaunchedEffect(libraryRevision) {
+        if (libraryRevision > 0L) books = store.books()
+    }
     var listView by remember { mutableStateOf(store.viewIsList()) }
     var recentSort by remember { mutableStateOf(store.sortIsRecent()) }
     var importBusy by remember { mutableStateOf(false) }
@@ -654,12 +660,10 @@ private fun HouseTabBar(
                     spotColor = accent.copy(alpha = 0.30f)
                 )
                 .clip(capsule)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(GBookColors.SurfaceHigh, GBookColors.SurfaceLow)
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.08f), capsule)
+                // Deepest tier: the floating capsule matches the brand strip at the top while
+                // the content area behind it stays one shade brighter.
+                .background(GBookColors.ChromeBlack)
+                .border(1.dp, GBookColors.Accent.copy(alpha = 0.16f), capsule)
                 .padding(horizontal = 8.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically

@@ -18,6 +18,7 @@ import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.zip.ZipFile
 
 /**
@@ -35,11 +36,14 @@ class GBookStore(private val context: Context) {
     private val booksDir = File(context.filesDir, "books").apply { mkdirs() }
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /** Bumped when a background migration changes the library so the UI reloads its snapshot. */
+    val libraryRevision = MutableStateFlow(0L)
+
     // Books imported before v0.9.1 stored paragraph indexes from a regex that split after
     // abbreviations. The text file itself is unchanged, so remap those indexes once instead of
     // forcing a re-import that would lose reading progress. The work touches every paragraph of
     // every book, so it must never run on the thread that is drawing the launch screen.
-    init { startParagraphParserMigration() }
+    init { startLibraryMigrations() }
 
     // ---- presentation prefs -----------------------------------------------------------
 
@@ -111,29 +115,79 @@ class GBookStore(private val context: Context) {
      * writing the library. Any failure is logged and the version flag is left unset, so the next
      * launch can try again without the user losing access to the app.
      */
-    private fun startParagraphParserMigration() {
-        val version = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0)
-        if (version >= PARAGRAPH_PARSER_VERSION_CURRENT) {
-            Log.i(TAG, "Paragraph parser migration already at version $version")
+    private fun startLibraryMigrations() {
+        val paragraphVersion = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0)
+        val authorVersion = prefs.getInt(PDF_AUTHOR_VERSION, 0)
+        if (paragraphVersion >= PARAGRAPH_PARSER_VERSION_CURRENT &&
+            authorVersion >= PDF_AUTHOR_VERSION_CURRENT
+        ) {
+            Log.i(TAG, "Library migrations already current")
             return
         }
         if (!PARAGRAPH_MIGRATION_STARTED.compareAndSet(false, true)) {
-            Log.i(TAG, "Paragraph parser migration already running")
+            Log.i(TAG, "Library migration already running")
             return
         }
-        Log.i(TAG, "Starting paragraph parser migration in background")
+        Log.i(TAG, "Starting library migrations in background")
         Thread {
             try {
+                // Sequential: both migrations write the same books JSON.
                 migrateParagraphParser()
+                migratePdfAuthors()
             } catch (t: Throwable) {
-                Log.w(TAG, "Paragraph parser migration failed", t)
+                Log.w(TAG, "Library migration failed", t)
             } finally {
                 PARAGRAPH_MIGRATION_STARTED.set(false)
             }
         }.apply {
-            name = "gbook-parser-migration"
+            name = "gbook-library-migration"
             isDaemon = true
         }.start()
+    }
+
+    /**
+     * Fills in authors for PDFs imported before author discovery existed. The source PDF is kept
+     * next to the extracted text, so metadata can be re-read without re-importing the book. Only
+     * the author string changes: text, chapter indexes, images and reading position are copied
+     * through untouched. The version flag is committed in the same editor as the books.
+     */
+    private fun migratePdfAuthors() {
+        if (prefs.getInt(PDF_AUTHOR_VERSION, 0) >= PDF_AUTHOR_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        val candidates = stored.filter {
+            it.format.equals("PDF", ignoreCase = true) && isGenericAuthor(it.author)
+        }
+        if (candidates.isEmpty()) {
+            prefs.edit().putInt(PDF_AUTHOR_VERSION, PDF_AUTHOR_VERSION_CURRENT).commit()
+            Log.i(TAG, "PDF author migration found no candidates")
+            return
+        }
+        val refreshed = candidates.map { book ->
+            val source = File(booksDir, "${book.id}.pdf")
+            if (!source.exists()) return@map book
+            // Older imports renamed the source to the book id, so the original filename only
+            // survives in the title when the PDF had no authored title. Use it as the last hint.
+            val found = runCatching { PdfBookParser.extractAuthor(context, source) }.getOrNull()
+                ?: authorFromFilename(book.title)
+            if (found.isNullOrBlank()) book else book.copy(author = found)
+        }
+        val merged = stored.map { book -> refreshed.firstOrNull { it.id == book.id } ?: book }
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            if (latest != stored) {
+                Log.i(TAG, "PDF author migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(merged, synchronous = true, markAuthorVersion = true)
+            }
+        }
+        if (committed) libraryRevision.value++
+        Log.i(
+            TAG,
+            "PDF author migration ${if (committed) "complete" else "deferred"} for " +
+                "${candidates.size} book(s) in ${System.currentTimeMillis() - startedAt}ms"
+        )
     }
 
     /**
@@ -164,6 +218,7 @@ class GBookStore(private val context: Context) {
             }
         }
         if (committed) {
+            libraryRevision.value++
             Log.i(TAG, "Paragraph parser migration complete for ${migrated.size} book(s)")
         } else {
             Log.i(TAG, "Paragraph parser migration deferred to the next launch")
@@ -324,7 +379,8 @@ class GBookStore(private val context: Context) {
     private fun writeBooksLocked(
         books: List<Book>,
         synchronous: Boolean,
-        markParserVersion: Boolean = false
+        markParserVersion: Boolean = false,
+        markAuthorVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -368,6 +424,9 @@ class GBookStore(private val context: Context) {
         val editor = prefs.edit().putString("books", array.toString())
         if (markParserVersion) {
             editor.putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT)
+        }
+        if (markAuthorVersion) {
+            editor.putInt(PDF_AUTHOR_VERSION, PDF_AUTHOR_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -459,7 +518,7 @@ class GBookStore(private val context: Context) {
         val parsed: ParsedBook = runCatching {
             when (ext) {
                 "epub" -> parseEpub(source, id)
-                "pdf" -> parsePdf(source, id)
+                "pdf" -> parsePdf(source, id, displayName)
                 "html", "htm", "xhtml" -> ParsedText(stripHtml(source.readText()))
                 else -> ParsedText(source.readText())
             }
@@ -959,8 +1018,10 @@ class GBookStore(private val context: Context) {
 
     // ---- PDF --------------------------------------------------------------------------
 
-    private fun parsePdf(file: File, id: String): ParsedText =
-        PdfBookParser.parse(context, file, id, booksDir)
+    private fun parsePdf(file: File, id: String, displayName: String): ParsedText =
+        // The source was copied to an id-named file before parsing. Pass the picked file's name
+        // through so the "Title (Author).pdf" fallback can still use it.
+        PdfBookParser.parse(context, file, id, booksDir, displayName)
 
     // ---- covers -----------------------------------------------------------------------
 
@@ -1030,6 +1091,9 @@ class GBookStore(private val context: Context) {
         /** Bumped when persisted paragraph indexes need remapping onto a new splitter. */
         const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
         const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
+        /** Set once PDF authors have been re-read from metadata for older books. */
+        const val PDF_AUTHOR_VERSION = "pdf_author_version"
+        const val PDF_AUTHOR_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val PARAGRAPH_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */

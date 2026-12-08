@@ -57,13 +57,26 @@ internal object PdfBookParser {
     /** Bound on extracted illustrations, so an image-heavy PDF cannot stall an import. */
     private const val MAX_IMAGES = 120
 
-    fun parse(context: Context, file: File, id: String, booksDir: File): ParsedText {
+    /** XMP packets are small. Cap the read so a malformed metadata stream cannot eat memory. */
+    private const val MAX_XMP_BYTES = 256 * 1024
+
+    /** Author clues are looked for on the title and copyright pages only. */
+    private const val AUTHOR_SCAN_PAGES = 3
+
+    fun parse(
+        context: Context,
+        file: File,
+        id: String,
+        booksDir: File,
+        filenameHint: String? = null
+    ): ParsedText {
         if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
 
         var chapters: List<Chapter> = emptyList()
         var images: List<BookImage> = emptyList()
         var text = ""
         var title: String? = null
+        var author: String? = null
 
         runCatching {
             PDDocument.load(file).use { document ->
@@ -81,6 +94,12 @@ internal object PdfBookParser {
                 val collector = LineCollector()
                 collector.sortByPosition = true
                 runCatching { collector.getText(document) }
+                author = pickPdfAuthor(
+                    documentAuthor = runCatching { document.documentInformation.author }.getOrNull(),
+                    xmp = readXmp(document),
+                    firstPages = firstPageText(collector.lines),
+                    filename = filenameHint ?: file.name
+                )
                 val reflow = PdfReflow.reflow(collector.lines, pageSizes)
 
                 val captured = if (pageCount > 0) collectImages(document) else emptyList()
@@ -93,11 +112,55 @@ internal object PdfBookParser {
         return ParsedText(
             rawText = text,
             title = title,
+            author = author,
             coverPath = renderCover(file, id, booksDir),
             chapters = chapters,
             images = images
         )
     }
+
+    /**
+     * Re-reads just the author of an existing PDF. Used by the store's one-time metadata upgrade,
+     * which only touches books whose author is blank or a placeholder and never changes their
+     * text, chapters, images or saved position.
+     */
+    fun extractAuthor(context: Context, file: File): String? {
+        if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
+        return runCatching {
+            PDDocument.load(file).use { document ->
+                val collector = LineCollector()
+                collector.sortByPosition = true
+                collector.startPage = 1
+                collector.endPage = minOf(AUTHOR_SCAN_PAGES, document.numberOfPages).coerceAtLeast(1)
+                runCatching { collector.getText(document) }
+                pickPdfAuthor(
+                    documentAuthor = runCatching { document.documentInformation.author }.getOrNull(),
+                    xmp = readXmp(document),
+                    firstPages = firstPageText(collector.lines),
+                    filename = file.name
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun readXmp(document: PDDocument): String? = runCatching {
+        val metadata = document.documentCatalog?.metadata ?: return@runCatching null
+        metadata.exportXMPMetadata().use { input ->
+            val buffer = ByteArray(MAX_XMP_BYTES)
+            var total = 0
+            while (total < buffer.size) {
+                val read = input.read(buffer, total, buffer.size - total)
+                if (read <= 0) break
+                total += read
+            }
+            if (total == 0) null else String(buffer, 0, total, Charsets.UTF_8)
+        }
+    }.getOrNull()
+
+    private fun firstPageText(lines: List<PdfTextLine>): String = lines.asSequence()
+        .filter { it.pageIndex < AUTHOR_SCAN_PAGES }
+        .sortedWith(compareBy<PdfTextLine> { it.pageIndex }.thenBy { it.y }.thenBy { it.x })
+        .joinToString("\n") { it.text }
 
     // ---- text -------------------------------------------------------------------------
 

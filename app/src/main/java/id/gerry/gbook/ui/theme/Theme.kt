@@ -11,7 +11,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +42,14 @@ object GBookColors {
     val BackdropMid = Color(0xFF15111F)
     val BackdropBottom = Color(0xFF09080E)
 
+    /**
+     * Three-tier AMOLED chrome for the Library and Stats pages. The top bar and the floating
+     * navigation capsule share true black; the content between them is one step brighter so the
+     * page reads as layered without turning grey.
+     */
+    val ChromeBlack = Color(0xFF000000)
+    val ContentCharcoal = Color(0xFF14111D)
+
     /** Layered surface elevation: each step is a little lighter than the one beneath it. */
     val SurfaceLow = Color(0xFF12101A)
     val SurfaceMid = Color(0xFF17141F)
@@ -55,23 +62,6 @@ object GBookColors {
     /** The one surface that must never change: the reading page. */
     val ReaderPaper = Color(0xFF000000)
 }
-
-/** Vertical backdrop brush shared by the Library, Stats and every sheet behind them. */
-val AppBackdropBrush: Brush = Brush.verticalGradient(
-    0f to GBookColors.BackdropTop,
-    0.42f to GBookColors.BackdropMid,
-    1f to GBookColors.BackdropBottom
-)
-
-/**
- * Soft violet bloom anchored near the top of the screen. Painted over [AppBackdropBrush] it stops
- * the gradient from looking like a flat grey wash and ties the chrome back to the accent colour.
- */
-private val AppGlowBrush: Brush = Brush.verticalGradient(
-    0f to GBookColors.Accent.copy(alpha = 0.10f),
-    0.30f to GBookColors.AccentDeep.copy(alpha = 0.035f),
-    1f to Color.Transparent
-)
 
 // Modern dark scheme: layered charcoal/violet surfaces with the original purple accent.
 private val ModernDarkColors = darkColorScheme(
@@ -156,15 +146,13 @@ fun GBookTheme(highContrast: Boolean = false, content: @Composable () -> Unit) {
 }
 
 /**
- * The app's house backdrop: a charcoal-to-violet gradient with a soft accent bloom at the top.
+ * The app's house backdrop: true AMOLED black behind the top bar and the floating navigation.
  *
- * Use this as the first child of a full-screen `Box` for Library, Stats and any surface that is
- * *not* the reading page. The reading page keeps its own solid [GBookColors.ReaderPaper] so OLED
- * black stays untouched.
+ * The content area paints [GBookColors.ContentCharcoal] on top of this, giving the Library and
+ * Stats pages three distinct tiers without washing the chrome grey. The reading page keeps its
+ * own solid [GBookColors.ReaderPaper] so OLED black stays untouched there too.
  */
 @Composable
 fun GBookBackdropSurface(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxSize().background(AppBackdropBrush)) {
-        Box(Modifier.fillMaxSize().background(AppGlowBrush))
-    }
+    Box(modifier.fillMaxSize().background(GBookColors.ChromeBlack))
 }

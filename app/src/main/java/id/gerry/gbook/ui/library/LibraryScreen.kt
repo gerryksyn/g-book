@@ -96,6 +96,7 @@ import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
+import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookMotion
 import kotlinx.coroutines.launch
 
@@ -270,6 +271,9 @@ private fun CategoryPage(
     onOpen: (Book) -> Unit,
     options: @Composable (Book, () -> Unit) -> Unit
 ) {
+    // Middle tier of the AMOLED hierarchy: the brand strip and tab row above stay true black,
+    // while the books themselves sit on a distinct elevated charcoal surface.
+    Box(Modifier.fillMaxSize().background(GBookColors.ContentCharcoal)) {
     if (books.isEmpty()) {
         EmptyCategory()
     } else if (listView) {
@@ -311,6 +315,7 @@ private fun CategoryPage(
                 )
             }
         }
+    }
     }
 }
 

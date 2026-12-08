@@ -488,7 +488,12 @@ internal fun ReaderScreen(
      * A drag that is still in progress wins. The follower backs off rather than fighting the
      * finger; the next sentence will place the page again.
      */
-    suspend fun followSpokenSentence(sentence: Int, paragraph: Int, refocus: Boolean) {
+    suspend fun followSpokenSentence(
+        sentence: Int,
+        paragraph: Int,
+        forceFocus: Boolean,
+        imageTransition: Boolean
+    ) {
         val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
         if (holdRemaining > 0) {
             delay(holdRemaining)
@@ -496,16 +501,24 @@ internal fun ReaderScreen(
         }
 
         val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == paragraph }
-        if (!onScreen) {
-            // The highlight left the composed window entirely. Bring the paragraph back, then
-            // measure it: a long paragraph can hold the sentence below the fold even after this.
+        if (!onScreen || imageTransition) {
+            // A large illustration can keep the next paragraph technically on screen while its
+            // first sentence is far below the readable area. Bring the row to the focus line
+            // before measuring, so the image cannot hold the page in place.
             runCatching { listState.animateScrollToItem(paragraph) }
         }
 
         // Ask the paragraph for the sentence's CURRENT rendered bounds. This reads live layout
         // coordinates, not a cached number from an earlier frame, so the page can never be moved
         // using geometry from before a scroll or a highlight change.
-        val bounds = activeSentenceGeometry.await(sentence) ?: return
+        var bounds = activeSentenceGeometry.await(sentence)
+        if (bounds == null) {
+            // The row may have entered composition only after the scroll above. Ask it to lay out
+            // once more instead of abandoning the sentence and leaving the page on the image.
+            runCatching { listState.animateScrollToItem(paragraph) }
+            bounds = activeSentenceGeometry.await(sentence)
+        }
+        bounds = bounds ?: return
 
         val height = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
         if (height <= 0f) return
@@ -530,7 +543,7 @@ internal fun ReaderScreen(
             runCatching { listState.animateScrollToItem(paragraph, offsetPx.roundToInt()) }
         }
 
-        val target = deltaFor(bounds, refocus)
+        val target = deltaFor(bounds, forceFocus)
         if (kotlin.math.abs(target) >= 2f) {
             scrollTo(bounds, bounds.top - target)
         }
@@ -775,12 +788,27 @@ internal fun ReaderScreen(
         wasSpeaking = true
         if (sentence == followedSentence && !resumed) return@LaunchedEffect
 
+        val previousParagraph = sentenceIndex.sentences.getOrNull(followedSentence)?.paraIndex ?: -1
+        val imageTransition = followedSentence >= 0 && imageFocusRequired(
+            previousParagraph = previousParagraph,
+            activeParagraph = playback.activeParagraph,
+            images = imagesByParagraph
+        )
         followedSentence = sentence
         val paragraph = playback.activeParagraph.coerceAtLeast(0)
 
+        // A new utterance supersedes any correction still animating for the old one. Otherwise a
+        // long image row can keep the previous scroll running and pin the page to the artwork.
         scrollJob?.cancel()
         scrollJob = scope.launch {
-            runCatching { followSpokenSentence(sentence, paragraph, resumed) }
+            runCatching {
+                followSpokenSentence(
+                    sentence = sentence,
+                    paragraph = paragraph,
+                    forceFocus = resumed || imageTransition,
+                    imageTransition = imageTransition
+                )
+            }
         }
     }
 
@@ -1654,6 +1682,25 @@ internal data class SentenceViewport(val top: Float, val bottom: Float)
 
 /** Vertical bounds of one highlighted sentence in root coordinates. */
 internal data class SentenceBox(val top: Float, val bottom: Float)
+
+/**
+ * Whether a step between two spoken paragraphs crosses an inline illustration.
+ *
+ * An image stored After a paragraph sits between that paragraph's last sentence and the next
+ * row's first sentence. An image stored Before a paragraph sits above its first sentence. In both
+ * cases the follower must place the new sentence explicitly instead of letting the artwork hold
+ * the viewport in place. Sentences inside the same row never cross an image.
+ */
+internal fun imageFocusRequired(
+    previousParagraph: Int,
+    activeParagraph: Int,
+    images: Map<Int, List<BookImage>>
+): Boolean {
+    if (activeParagraph < 0 || previousParagraph == activeParagraph) return false
+    if (images[activeParagraph].orEmpty().any { it.placement == ImagePlacement.Before }) return true
+    if (previousParagraph < 0) return false
+    return images[previousParagraph].orEmpty().any { it.placement == ImagePlacement.After }
+}
 
 /** One consistent set of numbers for the list padding and the TTS follower. */
 internal data class ReaderSafeArea(
