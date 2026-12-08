@@ -174,4 +174,68 @@ class TextSentencesTest {
         }
         assertEquals("I waited… then he spoke.Fine.", rebuilt)
     }
+
+    @Test
+    fun anEmbeddedLineBreakDoesNotSplitAnAbbreviation() {
+        assertEquals(
+            listOf("Mrs.\nMacauley was waiting.", "She held a letter."),
+            split("Mrs.\nMacauley was waiting. She held a letter.")
+        )
+        assertEquals(
+            listOf("Dr.\r\nSiti arrived.", "Dia membawa buku."),
+            split("Dr.\r\nSiti arrived. Dia membawa buku.")
+        )
+    }
+
+    @Test
+    fun nonBreakingSpacesAndEntitiesDoNotSplitAnAbbreviation() {
+        assertEquals(
+            listOf("Mrs.\u00A0Macauley was waiting.", "She held a letter."),
+            split("Mrs.\u00A0Macauley was waiting. She held a letter.")
+        )
+        assertEquals(
+            listOf("Prof.&nbsp;Bakri berkata.", "Semua setuju."),
+            split("Prof.&nbsp;Bakri berkata. Semua setuju.")
+        )
+    }
+
+    @Test
+    fun inlineHtmlWhitespaceDoesNotSplitAnAbbreviation() {
+        assertEquals(
+            listOf("Mrs.<br>Macauley was waiting.", "She held a letter."),
+            split("Mrs.<br>Macauley was waiting. She held a letter.")
+        )
+        assertEquals(
+            listOf("Mr.<span> Hale left.", "Nobody followed."),
+            split("Mr.<span> Hale left.</span> Nobody followed.")
+        )
+    }
+
+    @Test
+    fun smartQuotesKeepTheAbbreviatedNameWithItsSentence() {
+        assertEquals(
+            listOf("“Mrs. Macauley was waiting.”", "She held a letter."),
+            split("“Mrs. Macauley was waiting.” She held a letter.")
+        )
+    }
+
+    @Test
+    fun normalizedOffsetsStillPointAtTheOriginalCharacters() {
+        val paragraph = "Mrs.\nMacauley\u00A0left. She stayed."
+        val ranges = TextSentences.ranges(paragraph)
+
+        assertEquals(2, ranges.size)
+        assertEquals("Mrs.\nMacauley\u00A0left.", paragraph.substring(ranges[0]))
+        assertEquals("She stayed.", paragraph.substring(ranges[1]))
+        assertTrue(ranges[0].last < ranges[1].first)
+    }
+
+    @Test
+    fun speechTextStripsResidualMarkupAndEntities() {
+        assertEquals("Mrs. Macauley left", TextSentences.forSpeech("Mrs.<br>Macauley&nbsp;left…"))
+        assertEquals(
+            "Dr. Siti masuk.",
+            TextSentences.forSpeech("Dr.\u00A0Siti masuk.")
+        )
+    }
 }

@@ -43,6 +43,11 @@ class GBookStore(private val context: Context) {
     private val booksDir = File(context.filesDir, "books").apply { mkdirs() }
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // Books imported before v0.9.1 stored paragraph indexes from a regex that split after
+    // abbreviations. The text file itself is unchanged, so remap those indexes once instead of
+    // forcing a re-import that would lose reading progress.
+    init { migrateParagraphParser() }
+
     // ---- presentation prefs -----------------------------------------------------------
 
     fun viewIsList(): Boolean = prefs.getString("library_view", "grid") == "list"
@@ -104,6 +109,55 @@ class GBookStore(private val context: Context) {
     // ---- books CRUD -------------------------------------------------------------------
 
     fun books(): List<Book> = synchronized(BOOKS_LOCK) { readBooksLocked() }
+
+    /**
+     * One-time remap from the old paragraph splitter to the shared sentence-aware one.
+     *
+     * Sentence splits are never persisted: the reader and TTS service both call
+     * [splitParagraphs] and [buildSentenceIndex] from the stored text on every open. The saved
+     * paragraph count, chapter boundaries and last paragraph are the only stale values, so this
+     * migration keeps the source file and progress while moving their indexes onto the new list.
+     */
+    private fun migrateParagraphParser() {
+        if (prefs.getInt(PARAGRAPH_PARSER_VERSION, 0) >= PARAGRAPH_PARSER_VERSION_CURRENT) return
+        val stored = readBooksLocked()
+        val migrated = stored.map(::migrateBookParagraphParser)
+        writeBooksLocked(migrated, synchronous = true)
+        prefs.edit().putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT).apply()
+    }
+
+    private fun migrateBookParagraphParser(book: Book): Book {
+        val rawText = runCatching { File(book.textPath).readText() }.getOrNull() ?: return book
+        val oldRanges = legacyParagraphRanges(rawText)
+        val newRanges = paragraphRanges(rawText)
+        val paragraphCount = newRanges.size.coerceAtLeast(1)
+
+        if (oldRanges == newRanges) {
+            return if (book.paragraphCount == paragraphCount) {
+                book
+            } else {
+                book.copy(paragraphCount = paragraphCount)
+            }
+        }
+
+        val oldParagraph = book.currentParagraph.coerceIn(0, oldRanges.lastIndex.coerceAtLeast(0))
+        val newParagraph = mapParagraphIndex(oldParagraph, oldRanges, newRanges)
+        val positionMoved = newParagraph != oldParagraph
+        val chapters = book.chapters.map { chapter ->
+            val start = mapParagraphIndex(chapter.startParagraph, oldRanges, newRanges)
+            val end = mapParagraphIndex(chapter.endParagraph, oldRanges, newRanges)
+            chapter.copy(startParagraph = start, endParagraph = end.coerceAtLeast(start))
+        }
+        return book.copy(
+            currentParagraph = newParagraph,
+            // The old sentence number belongs to a paragraph that may no longer exist in the
+            // same form. Starting that paragraph again is safer than speaking the wrong text.
+            currentSentence = if (positionMoved) -1 else book.currentSentence,
+            paragraphScrollOffset = if (positionMoved) 0 else book.paragraphScrollOffset,
+            paragraphCount = paragraphCount,
+            chapters = chapters
+        )
+    }
 
     private fun readBooksLocked(): List<Book> = runCatching {
         val data = JSONArray(prefs.getString("books", "[]"))
@@ -873,6 +927,9 @@ class GBookStore(private val context: Context) {
 
     private companion object {
         const val PREFS = "gbook"
+        /** Bumped when persisted paragraph indexes need remapping onto a new splitter. */
+        const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
+        const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
         val IMPORTABLE_EXTS = setOf("epub", "pdf", "txt", "html", "htm", "xhtml")

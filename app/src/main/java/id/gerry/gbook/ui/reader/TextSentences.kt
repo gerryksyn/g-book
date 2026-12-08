@@ -21,9 +21,12 @@ import java.util.Locale
  * its own spoken utterance. `Mrs. Macauley` is the same case: the boundary after `Mrs.` must be
  * ignored so the name stays on one line.
  *
- * [ranges] returns offsets into the *original* text, so every caller keeps addressing the source
- * paragraph. [forSpeech] is the separate, speech-only cleanup: it never touches what the page
- * shows.
+ * Android's ICU `BreakIterator` and the desktop JVM's do not agree on every whitespace shape.
+ * EPUB text can carry embedded newlines, non-breaking spaces, `&nbsp;` entities, or inline tags
+ * between an abbreviation and the name that follows it. [ranges] therefore builds a temporary
+ * segmentation view where all of those become ordinary spaces, runs the boundary detection on
+ * that view, and maps every result back to offsets in the *original* paragraph. Nothing the page
+ * shows is rewritten. [forSpeech] is the separate, speech-only cleanup.
  */
 internal object TextSentences {
 
@@ -61,27 +64,127 @@ internal object TextSentences {
     private val ELLIPSIS = Regex("…|\\.{2,}")
     private val WHITESPACE = Regex("\\s+")
 
+    /** Inline markup left behind by a poorly sanitised EPUB. Only whole tags are treated as gaps. */
+    private val HTML_TAG = Regex("</?[A-Za-z][^>]*>")
+
+    /** Whitespace entities that survive HTML stripping on some Android versions. */
+    private val SPACE_ENTITY = Regex("&(?:nbsp|#160|#x0*a0);", RegexOption.IGNORE_CASE)
+
+    /**
+     * A boundary view of one paragraph.
+     *
+     * Every character in [normalized] carries the original [start]/[end] span it came from. A run
+     * of whitespace, markup or a whitespace entity collapses to a single ordinary space whose span
+     * covers the whole run, so sentence boundaries can be found without depending on which
+     * whitespace flavour the device's ICU happens to recognise.
+     */
+    private class SegmentationText private constructor(
+        val normalized: String,
+        private val start: IntArray,
+        private val end: IntArray
+    ) {
+        companion object {
+            fun of(original: String): SegmentationText {
+                val normalized = StringBuilder(original.length)
+                val starts = ArrayList<Int>(original.length)
+                val ends = ArrayList<Int>(original.length)
+                val gapEndAt = IntArray(original.length)
+
+                // Mark whole tags/entities first so the main loop stays linear even for a long
+                // paragraph containing many markup runs.
+                HTML_TAG.findAll(original).forEach { gapEndAt[it.range.first] = it.range.last + 1 }
+                SPACE_ENTITY.findAll(original).forEach { match ->
+                    val at = match.range.first
+                    if (gapEndAt[at] == 0) gapEndAt[at] = match.range.last + 1
+                }
+
+                var gapStart = -1
+                var gapEnd = -1
+
+                fun flushGap() {
+                    if (gapStart < 0) return
+                    normalized.append(' ')
+                    starts += gapStart
+                    ends += gapEnd
+                    gapStart = -1
+                    gapEnd = -1
+                }
+
+                fun includeGap(from: Int, to: Int) {
+                    if (gapStart < 0) gapStart = from
+                    gapEnd = maxOf(gapEnd, to)
+                }
+
+                var index = 0
+                while (index < original.length) {
+                    val markedEnd = gapEndAt[index]
+                    if (markedEnd > index) {
+                        includeGap(index, markedEnd)
+                        index = markedEnd
+                        continue
+                    }
+                    val char = original[index]
+                    if (isSegmentationWhitespace(char)) {
+                        includeGap(index, index + 1)
+                        index++
+                        continue
+                    }
+                    flushGap()
+                    normalized.append(when (char) {
+                        '\u2018', '\u2019' -> '\''
+                        '\u201C', '\u201D' -> '"'
+                        else -> char
+                    })
+                    starts += index
+                    ends += index + 1
+                    index++
+                }
+                flushGap()
+                return SegmentationText(normalized.toString(), starts.toIntArray(), ends.toIntArray())
+            }
+
+            private fun isSegmentationWhitespace(char: Char): Boolean =
+                char.isWhitespace() || char == '\u00A0' || char == '\u2007' ||
+                    char == '\u202F' || char == '\uFEFF' || char == '\u200B'
+        }
+
+        /** Maps a view range back to one continuous range in the source paragraph. */
+        fun originalRange(range: IntRange): IntRange? {
+            if (start.isEmpty()) return null
+            val first = range.first.coerceIn(0, start.lastIndex)
+            val last = range.last.coerceIn(first, start.lastIndex)
+            val from = start[first]
+            val to = end[last]
+            return if (to > from) from until to else null
+        }
+    }
+
     /**
      * Sentence ranges in [text], in order, trimmed of surrounding whitespace.
      *
      * Ranges are non-overlapping and cover every character that carries text; the whitespace
      * between two sentences is deliberately not part of either range, so a caller can render
-     * the sentences as separate lines without dragging a stray space along.
+     * the sentences as separate lines without dragging a stray space along. Offsets always refer
+     * to [text], even when a newline, entity or tag was normalised for boundary detection.
      */
     fun ranges(text: String): List<IntRange> {
         if (text.isEmpty()) return emptyList()
+        val view = SegmentationText.of(text)
+        if (view.normalized.isEmpty()) return emptyList()
+
         val breaker = sentenceBreaker
-        breaker.setText(text)
+        breaker.setText(view.normalized)
 
         val raw = ArrayList<IntRange>(4)
         var start = breaker.first()
         var end = breaker.next()
         while (end != BreakIterator.DONE) {
-            trimRange(text, start, end)?.let(raw::add)
+            trimRange(view.normalized, start, end)?.let(raw::add)
             start = end
             end = breaker.next()
         }
-        return mergeProtectedBoundaries(text, raw)
+        return mergeProtectedBoundaries(view.normalized, raw)
+            .mapNotNull(view::originalRange)
     }
 
     /**
@@ -168,7 +271,9 @@ internal object TextSentences {
      */
     fun forSpeech(text: String): String {
         if (text.isEmpty()) return text
-        var spoken = ELLIPSIS.replace(text, ", ")
+        // Reuse the same whitespace/markup view so TTS never reads a tag, entity or stray line
+        // break aloud, while the page keeps the original characters untouched.
+        var spoken = ELLIPSIS.replace(SegmentationText.of(text).normalized, ", ")
         spoken = WHITESPACE.replace(spoken, " ").trim()
         spoken = spoken.trim(',', ';', ':', ' ', '—', '–', '-', '·', '•')
         if (spoken.none { it.isLetterOrDigit() }) return ""

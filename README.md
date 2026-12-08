@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.9.0.apk](docs/assets/apk/G-Book-v0.9.0.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.9.1.apk](docs/assets/apk/G-Book-v0.9.1.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.9.0 (versionCode 35) |
+| Version | 0.9.1 (versionCode 36) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `4a78aa0856e5fda8f485c5950311559dc3becf5c6b5e7efa376f9179bcbb65b5` |
+| SHA-256 | `6f63af6b132eacbc9a00717b6c5101d791e4f511370ed45af172a6b69bba7b6c` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,13 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.9.1**: abbreviation splits are fixed at the source. Paragraph splitting now uses the same
+sentence boundaries as the reader, so a line break, non-breaking space, HTML entity or inline tag
+after `Mrs.` no longer separates it from the name that follows. Sentence boundaries are detected
+on a normalized view and mapped back to the original text, so selection, quotes and TTS still
+address the untouched paragraph. Existing books have their saved paragraph and chapter indexes
+remapped once on first launch, without losing progress.
 
 **0.9.0**: the TTS follower uses the native scroll-to-item API with a measured content offset, so
 it targets an absolute position instead of accumulating scroll corrections. Sentence boundaries
