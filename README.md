@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.8.9.apk](docs/assets/apk/G-Book-v0.8.9.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.9.0.apk](docs/assets/apk/G-Book-v0.9.0.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.8.9 (versionCode 34) |
+| Version | 0.9.0 (versionCode 35) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `abd657102c661874f3e37817c4c556a6ffcae4debd0e6f3f5a5cd2d16d1dcd02` |
+| SHA-256 | `4a78aa0856e5fda8f485c5950311559dc3becf5c6b5e7efa376f9179bcbb65b5` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,11 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.9.0**: the TTS follower uses the native scroll-to-item API with a measured content offset, so
+it targets an absolute position instead of accumulating scroll corrections. Sentence boundaries
+come from the platform's Unicode sentence segmenter. An abbreviation guard keeps Mrs. Macauley,
+J. K. Rowling, U.S. and decimals together on one line instead of splitting them into tiny utterances.
 
 **0.8.9**: the reading page now derives its top and bottom padding from the same safe area the TTS
 follower uses. The first sentence of a book can reach the focus line instead of hiding under the

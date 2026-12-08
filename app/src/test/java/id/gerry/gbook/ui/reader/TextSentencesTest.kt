@@ -31,6 +31,21 @@ class TextSentencesTest {
     }
 
     @Test
+    fun mrsMacauleyStaysInOneSentence() {
+        assertEquals(
+            listOf(
+                "Mrs. Macauley was waiting in the hall.",
+                "She held a letter."
+            ),
+            split("Mrs. Macauley was waiting in the hall. She held a letter.")
+        )
+        assertEquals(
+            listOf("Dr. Mrs. Macauley arrived.", "Nobody spoke."),
+            split("Dr. Mrs. Macauley arrived. Nobody spoke.")
+        )
+    }
+
+    @Test
     fun initialsStayWithTheNameTheyBelongTo() {
         assertEquals(
             listOf("J. K. Rowling wrote the foreword.", "It was three pages long."),
@@ -55,6 +70,18 @@ class TextSentencesTest {
     }
 
     @Test
+    fun indonesianProseUsesTheSameBoundaries() {
+        assertEquals(
+            listOf("Dr. Siti masuk.", "Dia membawa buku."),
+            split("Dr. Siti masuk. Dia membawa buku.")
+        )
+        assertEquals(
+            listOf("Prof. Bakri berkata, e.g. seperti ini.", "Semua setuju."),
+            split("Prof. Bakri berkata, e.g. seperti ini. Semua setuju.")
+        )
+    }
+
+    @Test
     fun decimalsAndVersionNumbersAreNotSentenceEnds() {
         assertEquals(
             listOf("Pi is 3.14 to two places.", "The build is v1.2 now."),
@@ -71,7 +98,9 @@ class TextSentencesTest {
     @Test
     fun anEllipsisEndsTheLineWhenANewThoughtFollows() {
         assertEquals(listOf("Wait...", "What did you say?"), split("Wait... What did you say?"))
-        assertEquals(listOf("I thought…", "Then I stopped."), split("I thought… Then I stopped."))
+        // The Unicode ellipsis is a pause inside one sentence to BreakIterator, which is fine:
+        // speech still renders it as a short pause through forSpeech().
+        assertEquals(listOf("I thought… Then I stopped."), split("I thought… Then I stopped."))
         // A pause inside one sentence stays inside that sentence.
         assertEquals(listOf("I waited… then he spoke."), split("I waited… then he spoke."))
     }

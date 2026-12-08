@@ -1,11 +1,16 @@
 package id.gerry.gbook.ui.reader
 
+import java.text.BreakIterator
+import java.util.Locale
+
 /**
  * The one sentence tokenizer for the whole app.
  *
  * The reading page draws one sentence per line and the TTS engine speaks one sentence per
- * utterance, so both need the same answer to "where does this sentence end?". A naive split on
- * every period gets that answer wrong for the text real books are full of:
+ * utterance, so both need the same answer to "where does this sentence end?". Boundary detection
+ * is delegated to the platform's Unicode `BreakIterator`, the same proven segmentation engine the
+ * SDK uses for text selection. A small abbreviation guard then merges the boundaries it cannot
+ * know about, such as titles and initials that happen to end in a period:
  *
  *  - honorifics and titles: `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Prof.`, `St.`, `Jr.`, `Sr.`, `Rev.`
  *  - common abbreviations: `etc.`, `vs.`, `Fig.`, `Vol.`, `approx.`, `Jan.`
@@ -13,8 +18,8 @@ package id.gerry.gbook.ui.reader
  *  - decimals and version-like numbers: `3.14`, `v1.2`
  *
  * Splitting at any of those used to leave a line containing nothing but `Dr.`, which then became
- * its own spoken utterance. The rules below are ordered so a period is only a sentence end when
- * nothing else explains it.
+ * its own spoken utterance. `Mrs. Macauley` is the same case: the boundary after `Mrs.` must be
+ * ignored so the name stays on one line.
  *
  * [ranges] returns offsets into the *original* text, so every caller keeps addressing the source
  * paragraph. [forSpeech] is the separate, speech-only cleanup: it never touches what the page
@@ -22,11 +27,9 @@ package id.gerry.gbook.ui.reader
  */
 internal object TextSentences {
 
-    /** Characters that can end a sentence. A run of two or more periods is an ellipsis. */
-    private val TERMINATORS = charArrayOf('.', '!', '?', '…')
-
-    /** Closing punctuation that belongs to the sentence it follows. */
-    private const val CLOSERS = ")]}»\"”’'"
+    /** Unicode sentence boundaries for the book text. English rules also cover Indonesian prose. */
+    private val sentenceBreaker: BreakIterator
+        get() = BreakIterator.getSentenceInstance(Locale.ENGLISH)
 
     /**
      * Words whose trailing period does not end a sentence.
@@ -52,7 +55,7 @@ internal object TextSentences {
         "am", "pm", "ad", "bc", "bce", "ce", "phd", "md", "ba", "ma", "bsc", "msc", "mba",
         "llb", "llm", "dds", "dvm", "rn", "cpa", "esq", "jd", "dphil",
         // Places that are abbreviated in running text.
-        "usa", "uk", "eu", "ny", "dc", "sf", "la", "uk"
+        "usa", "uk", "eu", "ny", "dc", "sf", "la"
     )
 
     private val ELLIPSIS = Regex("…|\\.{2,}")
@@ -67,62 +70,63 @@ internal object TextSentences {
      */
     fun ranges(text: String): List<IntRange> {
         if (text.isEmpty()) return emptyList()
-        val out = ArrayList<IntRange>(4)
-        var start = -1
-        var index = 0
-        while (index < text.length) {
-            val char = text[index]
-            if (start < 0 && !char.isWhitespace()) start = index
-            if (char in TERMINATORS) {
-                var end = index + 1
-                // A run of periods is one ellipsis, and "?!" belongs to the same sentence.
-                while (end < text.length && text[end] in TERMINATORS) end++
-                // Closing quotes and brackets belong to the sentence they close.
-                while (end < text.length && text[end] in CLOSERS) end++
-                if (endsSentence(text, index, end)) {
-                    out += start.coerceAtLeast(0) until end
-                    start = -1
-                }
-                index = end
-                continue
-            }
-            index++
+        val breaker = sentenceBreaker
+        breaker.setText(text)
+
+        val raw = ArrayList<IntRange>(4)
+        var start = breaker.first()
+        var end = breaker.next()
+        while (end != BreakIterator.DONE) {
+            trimRange(text, start, end)?.let(raw::add)
+            start = end
+            end = breaker.next()
         }
-        if (start >= 0) {
-            var end = text.length
-            while (end > start && text[end - 1].isWhitespace()) end--
-            if (end > start) out += start until end
-        }
-        return out
+        return mergeProtectedBoundaries(text, raw)
     }
 
     /**
-     * True when the terminator at [terminator] (with [after] pointing past it and any closing
-     * punctuation) ends the sentence.
+     * Join boundaries that belong to one sentence: abbreviations, initials, dotted acronyms and
+     * an ellipsis followed by a lowercase continuation. A boundary is only ever merged forwards,
+     * so the result keeps the original reading order.
      */
-    private fun endsSentence(text: String, terminator: Int, after: Int): Boolean {
-        if (after >= text.length) return true
-        // "3.14", "U.S.A" and "example.com" continue with a non-space character, so the period
-        // cannot be a sentence end.
-        if (!text[after].isWhitespace()) return false
+    private fun mergeProtectedBoundaries(text: String, raw: List<IntRange>): List<IntRange> {
+        if (raw.size < 2) return raw
+        val merged = ArrayList<IntRange>(raw.size)
+        var index = 0
+        while (index < raw.size) {
+            var current = raw[index]
+            while (index + 1 < raw.size && shouldMerge(text, current, raw[index + 1])) {
+                current = current.first until raw[index + 1].last + 1
+                index++
+            }
+            trimRange(text, current.first, current.last + 1)?.let(merged::add)
+            index++
+        }
+        return merged
+    }
 
-        var next = after
-        while (next < text.length && text[next].isWhitespace()) next++
-        if (next >= text.length) return true
+    private fun shouldMerge(text: String, current: IntRange, next: IntRange): Boolean {
+        val end = current.last + 1
+        if (end > current.first && text[end - 1] == '.') {
+            val token = wordBefore(text, end - 1)
+            // "3.14" and "U.S.A" have no whitespace after the period, so BreakIterator already
+            // keeps them together. The guard covers the cases where it does not.
+            if (isAbbreviation(token)) return true
+        }
+        val tail = text.substring(current.first, end).trimEnd()
+        val isEllipsis = tail.endsWith("…") || tail.endsWith("...")
+        if (!isEllipsis) return false
+        val firstNext = text.substring(next.first, next.last + 1).trimStart().firstOrNull()
+        return firstNext?.isLowerCase() == true
+    }
 
-        val char = text[terminator]
-
-        // An ellipsis is a pause, in either form: the single character or a run of periods. It
-        // ends the line only when a new thought follows it, which is what a capital, a quote or a
-        // number signals; "I waited… then he spoke" stays one sentence so the page never starts a
-        // line with a lowercase word.
-        val isEllipsis = char == '…' || (terminator + 1 < text.length && text[terminator + 1] == '.')
-        if (isEllipsis) return !text[next].isLowerCase()
-
-        // Exclamation marks and question marks always end a sentence.
-        if (char != '.') return true
-
-        return !isAbbreviation(wordBefore(text, terminator))
+    /** Trim a Unicode boundary down to the characters that actually carry text. */
+    private fun trimRange(text: String, start: Int, endExclusive: Int): IntRange? {
+        var from = start.coerceAtLeast(0)
+        var to = endExclusive.coerceAtMost(text.length)
+        while (from < to && text[from].isWhitespace()) from++
+        while (to > from && text[to - 1].isWhitespace()) to--
+        return if (from < to) from until to else null
     }
 
     /**
@@ -146,8 +150,7 @@ internal object TextSentences {
         // A single letter is an initial: "J. K. Rowling", "A. A. Milne".
         if (bare.length == 1) return true
 
-        // A dotted acronym: every segment is a single letter or a short word ("Ph.D", "U.S",
-        // "e.g", "a.k.a").
+        // A dotted acronym: every segment is a single letter ("Ph.D", "U.S", "e.g", "a.k.a").
         if (bare.contains('.')) {
             return bare.split('.').all { it.isEmpty() || (it.length == 1 && it[0].isLetter()) }
         }

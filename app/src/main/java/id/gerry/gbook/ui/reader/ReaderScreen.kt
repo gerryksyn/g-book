@@ -504,16 +504,19 @@ internal fun ReaderScreen(
             force = force
         )
 
+        // Use the native scroll-to-item API rather than accumulating scrollBy deltas. The content
+        // offset is the sentence's measured distance into its own paragraph row, adjusted for the
+        // small focus inset on oversized sentences. This is an absolute target, so a late layout or
+        // an interrupted animation cannot make the page drift further away on the next step.
+        suspend fun scrollTo(box: SpokenBounds, targetTop: Float) {
+            val itemTop = activeSentenceGeometry.itemTop(sentence) ?: return
+            val offsetPx = (box.top - itemTop) + (readerSafeArea.focusTop - targetTop)
+            runCatching { listState.animateScrollToItem(paragraph, offsetPx.roundToInt()) }
+        }
+
         val target = deltaFor(bounds, refocus)
-        val distance = kotlin.math.abs(target)
-        if (distance >= 2f) {
-            val duration = (170 + 300 * (distance / height)).toInt().coerceIn(170, 470)
-            runCatching {
-                listState.animateScrollBy(
-                    target,
-                    animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
-                )
-            }
+        if (kotlin.math.abs(target) >= 2f) {
+            scrollTo(bounds, bounds.top - target)
         }
 
         // Strict clamp. Measure the rendered sentence again after the animation and remove any
@@ -524,15 +527,8 @@ internal fun ReaderScreen(
             if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
             val settled = activeSentenceGeometry.measure(sentence) ?: return
             val correction = deltaFor(settled, force = false)
-            val correctionDistance = kotlin.math.abs(correction)
-            if (correctionDistance < 2f) return
-            val correctionDuration = (140 + 160 * (correctionDistance / height)).toInt().coerceIn(140, 300)
-            runCatching {
-                listState.animateScrollBy(
-                    correction,
-                    animationSpec = tween(durationMillis = correctionDuration, easing = FastOutSlowInEasing)
-                )
-            }
+            if (kotlin.math.abs(correction) < 2f) return
+            scrollTo(settled, settled.top - correction)
         }
     }
 
@@ -1563,6 +1559,7 @@ private class ActiveSentenceGeometry {
     private class Measurement(
         val sentence: Int,
         val coordinates: LayoutCoordinates,
+        val itemCoordinates: LayoutCoordinates,
         val layout: TextLayoutResult,
         val range: IntRange,
         val textLength: Int,
@@ -1575,6 +1572,7 @@ private class ActiveSentenceGeometry {
     fun publish(
         sentence: Int,
         coordinates: LayoutCoordinates,
+        itemCoordinates: LayoutCoordinates,
         layout: TextLayoutResult,
         range: IntRange,
         textLength: Int
@@ -1582,12 +1580,21 @@ private class ActiveSentenceGeometry {
         latest = Measurement(
             sentence = sentence,
             coordinates = coordinates,
+            itemCoordinates = itemCoordinates,
             layout = layout,
             range = range,
             textLength = textLength,
             version = (latest?.version ?: 0L) + 1L
         )
         published.tryEmit(Unit)
+    }
+
+    /** Root-space top of the LazyColumn item containing this sentence. */
+    fun itemTop(sentence: Int): Float? {
+        val measurement = latest?.takeIf {
+            it.sentence == sentence && it.itemCoordinates.isAttached
+        } ?: return null
+        return measurement.itemCoordinates.boundsInRoot().top
     }
 
     /** Current rendered bounds, or null when this sentence has no attached layout yet. */
@@ -1770,6 +1777,7 @@ private fun ParagraphItem(
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var paragraphCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var textBoundsInRoot by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val latestSingleTap by rememberUpdatedState(onSingleTap)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapSentence)
@@ -1818,12 +1826,24 @@ private fun ParagraphItem(
         onDispose { geometry.remove(index) }
     }
 
-    fun publishActiveSentenceLayout(layout: TextLayoutResult?, coordinates: LayoutCoordinates?) {
+    fun publishActiveSentenceLayout(
+        layout: TextLayoutResult?,
+        coordinates: LayoutCoordinates?,
+        itemCoordinates: LayoutCoordinates?
+    ) {
         val range = activeRange ?: return
         val result = layout ?: return
         val coords = coordinates ?: return
+        val itemCoords = itemCoordinates ?: return
         if (result.lineCount <= 0) return
-        activeSentenceGeometry.publish(activeSentenceIndex, coords, result, range, lines.length)
+        activeSentenceGeometry.publish(
+            activeSentenceIndex,
+            coords,
+            itemCoords,
+            result,
+            range,
+            lines.length
+        )
         // The restored-position reveal still needs one concrete measurement. Everything else reads
         // the live coordinates above, so it cannot act on a stale copy.
         activeSentenceGeometry.measure(activeSentenceIndex)?.let { measured ->
@@ -1839,6 +1859,10 @@ private fun ParagraphItem(
             // a hole at 16sp. 0.26 of the type size is the same 6dp the page has always used at
             // the default size.
             .padding(vertical = (fontSizeSansScale * 0.26f).dp)
+            .onGloballyPositioned { coordinates ->
+                paragraphCoordinates = coordinates
+                publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)
+            }
             .pointerInput(speakFrom) {
                 // Stable pointer input avoids restarting every visible paragraph's gesture
                 // detector when unrelated reader state changes during a fling.
@@ -1897,7 +1921,7 @@ private fun ParagraphItem(
             onTextLayout = {
                 textLayout = it
                 publishGeometry()
-                publishActiveSentenceLayout(it, textCoordinates)
+                publishActiveSentenceLayout(it, textCoordinates, paragraphCoordinates)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -1906,7 +1930,7 @@ private fun ParagraphItem(
                     textCoordinates = coordinates
                     textBoundsInRoot = bounds
                     publishGeometry()
-                    publishActiveSentenceLayout(textLayout, coordinates)
+                    publishActiveSentenceLayout(textLayout, coordinates, paragraphCoordinates)
                 }
         )
     }
