@@ -77,7 +77,7 @@ This is where G-Book started, so it gets its own section:
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `81649c81b0367dbbefe43530ea313929c395a3ac3fb0eb6174c43c88a7e15eb2` |
+| SHA-256 | `675cbb316f1377b9043025b91c973d8c53e1d1b5431e0b0e87de72abcd59dbf5` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -181,10 +181,10 @@ PdfBox-Android · Gson · JUnit.
 
 ## Changelog
 
-**0.8.7**: the active TTS sentence now stays fully inside the readable area. Auto-scroll reserves
-space for the top bar and the floating player, so the highlight no longer disappears behind the
-header or gets clipped at the top edge. Long sentences start at the safe top, and the smooth
-top-to-bottom reading flow stays the same.
+**0.8.7**: the active TTS sentence now starts and resets near the top of the readable area, safely
+below the header. It then moves down sentence by sentence. When it nears the bottom, the page steps
+smoothly so the next sentence returns to the top focus instead of starting mid-screen. Long
+sentences still start at the safe top, and the top-to-bottom reading flow is unchanged.
 
 **0.8.6**: the contents now includes readable sections such as Introduction, Preface, Foreword,
 Prologue, Interlude, Epilogue, Afterword and Appendix. Only technical pages such as Cover,

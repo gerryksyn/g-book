@@ -1517,18 +1517,21 @@ internal data class SentenceViewport(val top: Float, val bottom: Float)
 /** Vertical bounds of one highlighted sentence in root coordinates. */
 internal data class SentenceBox(val top: Float, val bottom: Float)
 
+/** Once the highlight reaches this share of the readable area, the next sentence resets to top. */
+internal const val SentenceResetBottomFraction = 0.76f
+
 /**
- * How far to scroll so a highlighted sentence is fully inside the readable viewport.
+ * How far to scroll so a highlighted sentence is placed correctly in the readable viewport.
  *
- * The old follower used percentages of the whole screen, so the top bar and the floating player
- * were counted as reading space. A sentence whose first line sat at 10% of the screen was already
- * behind the header, and a long sentence could straddle both edges with no single line fully
- * visible. This works from measured bounds instead:
+ * The page reads like a page, not like a teleprompter. A new sentence starts just below the header
+ * and the highlight walks down from there. When it passes [SentenceResetBottomFraction] of the
+ * readable area, the page steps and the following sentence is brought back to the top focus. The
+ * old rule aligned that sentence to the bottom edge instead, which made every reset start in the
+ * middle or lower half of the screen.
  *
- *  - a sentence already inside the readable area is left alone, so it can walk down the page;
- *  - one that crosses the top or bottom edge is moved the shortest distance that brings the whole
- *    block back inside, with a little focus padding at the top;
- *  - one taller than the readable area is aligned to its top, which is the best possible result;
+ *  - a sentence still above the reset line is left alone, so the walk down stays smooth;
+ *  - one that passes the line, or crosses the top, is aligned to the top focus;
+ *  - one taller than the readable area is aligned to its top, the best possible result;
  *  - [force] is used when playback starts, so the reader is placed on the sentence immediately.
  *
  * The result is passed to [LazyListState.animateScrollBy]: positive scrolls the page forward, so
@@ -1543,14 +1546,18 @@ internal fun sentenceScrollDelta(
     val viewportHeight = viewport.bottom - viewport.top
     val sentenceHeight = box.bottom - box.top
     if (viewportHeight <= 0f || sentenceHeight <= 0f) return 0f
-    if (!force && box.top >= viewport.top && box.bottom <= viewport.bottom) return 0f
 
-    val desiredTop = when {
-        sentenceHeight >= viewportHeight -> viewport.top
-        force || box.top < viewport.top ->
-            focusTop.coerceIn(viewport.top, viewport.bottom - sentenceHeight)
-        box.bottom > viewport.bottom -> viewport.bottom - sentenceHeight
-        else -> return 0f
+    val resetLine = viewport.top + viewportHeight * SentenceResetBottomFraction
+    val shouldReset = force ||
+        sentenceHeight >= viewportHeight ||
+        box.top < viewport.top ||
+        box.bottom > resetLine
+    if (!shouldReset) return 0f
+
+    val desiredTop = if (sentenceHeight >= viewportHeight) {
+        viewport.top
+    } else {
+        focusTop.coerceIn(viewport.top, viewport.bottom - sentenceHeight)
     }
     return box.top - desiredTop
 }

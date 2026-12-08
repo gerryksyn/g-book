@@ -21,9 +21,16 @@ class SentenceViewportTest {
     }
 
     @Test
-    fun aSentencePastTheBottomMovesUpJustEnough() {
+    fun aSentencePastTheBottomReturnsToTheTopFocus() {
         val box = SentenceBox(700f, 980f)
-        assertEquals(80f, sentenceScrollDelta(box, viewport, focusTop), 0f)
+        assertEquals(508f, sentenceScrollDelta(box, viewport, focusTop), 0f)
+    }
+
+    @Test
+    fun aSentenceNearTheBottomReturnsToTheTopFocus() {
+        // It is still fully visible, but it has reached the reset line.
+        val box = SentenceBox(400f, 800f)
+        assertEquals(208f, sentenceScrollDelta(box, viewport, focusTop), 0f)
     }
 
     @Test
