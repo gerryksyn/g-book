@@ -12,6 +12,8 @@ internal sealed class ParsedBook {
     abstract val author: String?
     abstract val coverPath: String?
     open val chapters: List<Chapter> = emptyList()
+    /** Illustrations found in the file, already anchored to paragraph indexes. */
+    open val images: List<BookImage> = emptyList()
 }
 
 /** Flat file (TXT/HTML) or PDF result. */
@@ -20,7 +22,8 @@ internal data class ParsedText(
     override val title: String? = null,
     override val author: String? = null,
     override val coverPath: String? = null,
-    override val chapters: List<Chapter> = emptyList()
+    override val chapters: List<Chapter> = emptyList(),
+    override val images: List<BookImage> = emptyList()
 ) : ParsedBook()
 
 /** Structured EPUB result with metadata + cover. */
@@ -29,7 +32,8 @@ internal data class ParsedEbook(
     override val title: String?,
     override val author: String?,
     override val coverPath: String? = null,
-    override val chapters: List<Chapter> = emptyList()
+    override val chapters: List<Chapter> = emptyList(),
+    override val images: List<BookImage> = emptyList()
 ) : ParsedBook()
 
 // ---- shared text utilities ---------------------------------------------------
@@ -176,11 +180,18 @@ internal fun normalizeText(text: String): String = text
     .replace(Regex("\\n{3,}"), "\n\n")
     .trim()
 
-/** Strips HTML tags/Script/Style down to readable plain text. */
+/**
+ * Strips HTML tags, scripts, styles and document metadata down to readable plain text.
+ *
+ * `<head>` has to go as well as `<script>` and `<style>`. It holds `<title>`, and `Html.fromHtml`
+ * renders that text, so every EPUB chapter used to begin with a duplicate of its own title as a
+ * body paragraph.
+ */
 internal fun stripHtml(value: String): String = Html.fromHtml(
     value
         .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
         .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("<head[\\s\\S]*?</head>", RegexOption.IGNORE_CASE), " ")
         .replace(Regex("</(p|div|h[1-6]|li|blockquote|br)>", RegexOption.IGNORE_CASE), "$0\n\n"),
     Html.FROM_HTML_MODE_LEGACY
 ).toString().trim()

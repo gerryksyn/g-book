@@ -3,20 +3,10 @@ package id.gerry.gbook
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color as AndroidColor
-import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.util.Log
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
-import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
-import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
-import com.tom_roush.pdfbox.text.PDFTextStripper
-import id.gerry.gbook.BookCategory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -245,7 +235,8 @@ class GBookStore(private val context: Context) {
                 lastReadAt = o.optLong("lastReadAt"),
                 chapters = parseChapters(o.optJSONArray("chapters")),
                 currentChapterId = o.optString("currentChapterId").takeIf { it.isNotBlank() },
-                category = category
+                category = category,
+                images = parseImages(o.optJSONArray("images"))
             )
         }
     }.getOrDefault(emptyList())
@@ -260,6 +251,27 @@ class GBookStore(private val context: Context) {
                 o.optInt("endParagraph"),
                 o.optInt("depth", 0).coerceAtLeast(0),
                 o.optString("navigationId")
+            )
+        }
+
+    private fun parseImages(arr: JSONArray?): List<BookImage> =
+        if (arr == null) emptyList()
+        else (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val path = o.optString("path")
+            // A deleted image file is not a reason to show a broken row.
+            if (path.isBlank() || !File(path).exists()) return@mapNotNull null
+            BookImage(
+                path = path,
+                paragraphIndex = o.optInt("paragraphIndex").coerceAtLeast(0),
+                placement = if (o.optString("placement") == ImagePlacement.After.name) {
+                    ImagePlacement.After
+                } else {
+                    ImagePlacement.Before
+                },
+                width = o.optInt("width"),
+                height = o.optInt("height"),
+                alt = o.optString("alt")
             )
         }
 
@@ -326,6 +338,20 @@ class GBookStore(private val context: Context) {
                 put("finished", b.finished); put("listeningMs", b.listeningMs); put("lastReadAt", b.lastReadAt)
                 put("currentChapterId", b.currentChapterId.orEmpty())
                 put("category", b.category.name)
+                if (b.images.isNotEmpty()) {
+                    put("images", JSONArray().apply {
+                        b.images.forEach { image ->
+                            put(JSONObject().apply {
+                                put("path", image.path)
+                                put("paragraphIndex", image.paragraphIndex)
+                                put("placement", image.placement.name)
+                                put("width", image.width)
+                                put("height", image.height)
+                                put("alt", image.alt)
+                            })
+                        }
+                    })
+                }
                 put("chapters", JSONArray().apply {
                     b.chapters.forEach { c ->
                         put(JSONObject().apply {
@@ -356,6 +382,7 @@ class GBookStore(private val context: Context) {
     fun remove(book: Book) {
         runCatching { File(book.textPath).delete() }
         book.coverPath?.let { runCatching { File(it).delete() } }
+        book.images.forEach { image -> runCatching { File(image.path).delete() } }
     }
 
     fun recordListening(startedAt: Long, endedAt: Long) {
@@ -454,7 +481,8 @@ class GBookStore(private val context: Context) {
             coverPath = parsed.coverPath,
             paragraphCount = paragraphCount,
             chapters = parsed.chapters,
-            category = category
+            category = category,
+            images = parsed.images
         )
 
         if (book.coverPath == null) {
@@ -476,8 +504,55 @@ class GBookStore(private val context: Context) {
         var cover: String? = null
         val html = mutableListOf<String>()
         val chapters = mutableListOf<Chapter>()
+        val images = mutableListOf<BookImage>()
+        val imageCounter = IntArray(1)
+        val savedByEntry = HashMap<String, SavedImageFile>()
+
         ZipFile(file).use { zip ->
             val entries = zip.entries().toList()
+            val entriesByName = entries.associateBy { it.name }
+            var coverEntryName: String? = null
+
+            /**
+             * Turns one XHTML document into paragraphs plus the images that sit between them.
+             * The markers only exist here: the stored text never contains them.
+             */
+            fun extract(sourceHtml: String): Pair<EpubDocumentText, List<EpubImageRef>> {
+                val marked = EpubImages.mark(sourceHtml)
+                val text = normalizeText(stripHtml(marked.html))
+                return EpubImages.split(text) to marked.refs
+            }
+
+            /** Saves every image of one document, anchored to the paragraph that follows it. */
+            fun saveDocumentImages(
+                document: EpubDocumentText,
+                refs: List<EpubImageRef>,
+                documentPath: String,
+                paragraphStart: Int
+            ) {
+                if (document.images.isEmpty()) return
+                val folder = documentPath.substringBeforeLast('/', missingDelimiterValue = "")
+                    .let { if (it.isEmpty()) "" else "$it/" }
+                document.images.forEach { anchored ->
+                    if (images.size >= MAX_INLINE_IMAGES) return@forEach
+                    val ref = refs.getOrNull(anchored.refIndex) ?: return@forEach
+                    val path = resolveZipPath(folder, decodeEpubHref(ref.src).substringBefore('#'))
+                    // The cover is already shown as the book's artwork.
+                    if (path == coverEntryName) return@forEach
+                    val entry = entriesByName[path] ?: entriesByName[path.removePrefix("./")]
+                        ?: return@forEach
+                    val saved = saveEpubImage(zip, entry, id, imageCounter, savedByEntry) ?: return@forEach
+                    images += BookImage(
+                        path = saved.path,
+                        paragraphIndex = paragraphStart + anchored.anchor,
+                        placement = ImagePlacement.Before,
+                        width = saved.width,
+                        height = saved.height,
+                        alt = ref.alt
+                    )
+                }
+            }
+
             entries.firstOrNull { it.name.endsWith(".opf", true) }?.let { opfEntry ->
                 val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
                 title = Regex("<dc:title[^>]*>([\\s\\S]*?)</dc:title>", RegexOption.IGNORE_CASE)
@@ -490,6 +565,7 @@ class GBookStore(private val context: Context) {
                 // <manifest><item id=... href=... media-type=image/.../>, to the image file.
                 // The item href is relative to the folder the OPF lives in inside the zip.
                 val coverImageEntry = resolveOpfCover(entries, opfEntry, opf)
+                coverEntryName = coverImageEntry?.name
                 if (coverImageEntry != null) {
                     cover = extractCover(zip, coverImageEntry, id)
                 }
@@ -503,13 +579,16 @@ class GBookStore(private val context: Context) {
                 var paragraphStart = 0
                 orderedDocuments.forEach { entry ->
                     val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
-                    val chapterText = normalizeText(stripHtml(sourceHtml))
-                    if (chapterText.isNotBlank()) {
-                        val paragraphLength = splitParagraphs(chapterText).size.coerceAtLeast(1)
+                    val (document, refs) = extract(sourceHtml)
+                    if (document.paragraphs.isNotEmpty()) {
                         documentStarts[entry.name] = paragraphStart
                         documentSources[entry.name] = sourceHtml
-                        html += chapterText
-                        paragraphStart += paragraphLength
+                        html += document.paragraphs.joinToString("\n\n")
+                        saveDocumentImages(document, refs, entry.name, paragraphStart)
+                        paragraphStart += document.paragraphs.size
+                    } else if (document.images.isNotEmpty()) {
+                        // A plate page: no text, but the illustration still belongs to the book.
+                        saveDocumentImages(document, refs, entry.name, paragraphStart)
                     }
                 }
 
@@ -577,22 +656,61 @@ class GBookStore(private val context: Context) {
                 var paragraphStart = 0
                 entries.filter(::isReadableEpubDocument).forEachIndexed { index, entry ->
                     val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
-                    val chapterText = normalizeText(stripHtml(sourceHtml))
-                    if (chapterText.isNotBlank()) {
-                        val paragraphLength = splitParagraphs(chapterText).size.coerceAtLeast(1)
-                        html += chapterText
+                    val (document, refs) = extract(sourceHtml)
+                    if (document.paragraphs.isNotEmpty()) {
+                        html += document.paragraphs.joinToString("\n\n")
                         chapters += Chapter(
                             extractChapterTitle(sourceHtml, index),
                             paragraphStart,
-                            paragraphStart + paragraphLength - 1,
+                            paragraphStart + document.paragraphs.size - 1,
                             navigationId = "archive:$index"
                         )
-                        paragraphStart += paragraphLength
+                        saveDocumentImages(document, refs, entry.name, paragraphStart)
+                        paragraphStart += document.paragraphs.size
                     }
                 }
             }
         }
-        return ParsedEbook(html.joinToString("\n\n"), title, author, cover, chapters)
+
+        val text = html.joinToString("\n\n")
+        return ParsedEbook(text, title, author, cover, chapters, clampImageAnchors(images, text))
+    }
+
+    /**
+     * Pulls one illustration out of the zip and saves a downsampled copy.
+     *
+     * The cache is keyed on the zip entry, so a book that shows the same plate twice writes one
+     * file and points both anchors at it.
+     */
+    private fun saveEpubImage(
+        zip: ZipFile,
+        entry: ZipEntry,
+        id: String,
+        counter: IntArray,
+        cache: MutableMap<String, SavedImageFile>
+    ): SavedImageFile? {
+        cache[entry.name]?.let { return it }
+        val bytes = runCatching { zip.getInputStream(entry).use { it.readBytes() } }.getOrNull()
+            ?: return null
+        val saved = ImageFiles.decodeAndSave(bytes, File(booksDir, "$id-img-${counter[0]}"))
+            ?: return null
+        counter[0]++
+        cache[entry.name] = saved
+        return saved
+    }
+
+    /** Moves an anchor past the last paragraph onto the end of the book. */
+    private fun clampImageAnchors(images: List<BookImage>, text: String): List<BookImage> {
+        if (images.isEmpty()) return emptyList()
+        val total = splitParagraphs(text).size
+        if (total <= 0) return emptyList()
+        return images.map { image ->
+            if (image.paragraphIndex >= total) {
+                image.copy(paragraphIndex = total - 1, placement = ImagePlacement.After)
+            } else {
+                image
+            }
+        }
     }
 
     /** Resolve OPF manifest + spine into the exact readable document order of this EPUB. */
@@ -705,7 +823,9 @@ class GBookStore(private val context: Context) {
             "<[^>]+\\b(?:id|name)\\s*=\\s*[\"']${Regex.escape(fragment)}[\"'][^>]*>",
             RegexOption.IGNORE_CASE
         ).find(source) ?: return documentStart
-        val paragraphsBeforeAnchor = splitParagraphs(normalizeText(stripHtml(source.substring(0, anchor.range.first)))).size
+        // Markers are not paragraphs in the stored text, so measure the prefix without them.
+        val prefix = EpubImages.stripMarkers(source.substring(0, anchor.range.first))
+        val paragraphsBeforeAnchor = splitParagraphs(normalizeText(stripHtml(prefix))).size
         return documentStart + paragraphsBeforeAnchor
     }
 
@@ -839,98 +959,8 @@ class GBookStore(private val context: Context) {
 
     // ---- PDF --------------------------------------------------------------------------
 
-    private fun parsePdf(file: File, id: String): ParsedText {
-        if (!PDFBoxResourceLoader.isReady()) PDFBoxResourceLoader.init(context)
-        var chapters = emptyList<Chapter>()
-        val text = runCatching {
-            PDDocument.load(file).use { document ->
-                // A page marker lets us translate a bookmark's page into the paragraph index every
-                // progress surface uses, without guessing from the raw text alone.
-                val pages = PdfChapterDetector.splitPages(
-                    PDFTextStripper()
-                        .apply { pageEnd = PdfChapterDetector.PAGE_MARKER }
-                        .getText(document)
-                )
-                val starts = PdfChapterDetector.paragraphStarts(pages)
-                // Bookmarks are authored by the publisher and are far more reliable than heading
-                // detection. Only fall back to scanning text when the PDF has no usable outline.
-                val outline = pdfOutlineChapters(document, starts)
-                val candidates = (if (outline.isNotEmpty()) outline else PdfChapterDetector.detect(pages, starts))
-                    .filter { it.paragraphStart in 0 until starts.last().coerceAtLeast(1) }
-                    .sortedBy { it.paragraphStart }
-                    .distinctBy { it.paragraphStart }
-                chapters = candidates.mapIndexed { index, candidate ->
-                    val next = candidates.drop(index + 1)
-                        .firstOrNull { it.paragraphStart > candidate.paragraphStart }
-                        ?.paragraphStart
-                        ?: starts.last()
-                    Chapter(
-                        title = candidate.title,
-                        startParagraph = candidate.paragraphStart,
-                        endParagraph = (next - 1).coerceAtLeast(candidate.paragraphStart),
-                        depth = candidate.depth,
-                        navigationId = "pdf:$index"
-                    )
-                }
-                pages.joinToString("\n")
-            }
-        }.getOrDefault("")
-        var cover: String? = null
-        runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                PdfRenderer(descriptor).use { renderer ->
-                    if (renderer.pageCount > 0) renderer.openPage(0).use { page ->
-                        val width = 720
-                        val height = (width.toFloat() / page.width * page.height).toInt().coerceAtLeast(960)
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(AndroidColor.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        val out = coverFileFor(id)
-                        out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-                        bitmap.recycle()
-                        cover = out.absolutePath
-                    }
-                }
-            }
-        }
-        return ParsedText(text, coverPath = cover, chapters = chapters)
-    }
-
-    /**
-     * Reads a PDF's bookmark outline into the same chapter shape EPUBs produce.
-     *
-     * Destination page numbers in PDFBox are zero-based. Anything unresolvable is placed at the
-     * start of the book rather than dropped — a slightly misplaced real title is still more useful
-     * than a generated "Chapter N".
-     */
-    private fun pdfOutlineChapters(
-        document: PDDocument,
-        starts: IntArray
-    ): List<PdfChapterCandidate> {
-        val result = mutableListOf<PdfChapterCandidate>()
-
-        fun walk(node: PDOutlineNode, depth: Int) {
-            var item: PDOutlineItem? = runCatching { node.firstChild }.getOrNull()
-            var guard = 0
-            while (item != null && guard++ < 1000) {
-                val current: PDOutlineItem = item
-                val title = ChapterTitles.normalize(
-                    runCatching { current.title }.getOrNull().orEmpty(),
-                    result.size
-                )
-                val pageIndex = runCatching {
-                    (current.destination as? PDPageDestination)?.findPageNumber()
-                }.getOrNull() ?: -1
-                val paragraph = if (pageIndex in 0 until starts.size) starts[pageIndex] else 0
-                result += PdfChapterCandidate(title, paragraph, depth, pageIndex)
-                if (current.hasChildren()) walk(current, depth + 1)
-                item = runCatching { current.nextSibling }.getOrNull()
-            }
-        }
-
-        runCatching { document.documentCatalog.documentOutline?.let { walk(it, 0) } }
-        return result
-    }
+    private fun parsePdf(file: File, id: String): ParsedText =
+        PdfBookParser.parse(context, file, id, booksDir)
 
     // ---- covers -----------------------------------------------------------------------
 
@@ -1005,6 +1035,8 @@ class GBookStore(private val context: Context) {
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
         val IMPORTABLE_EXTS = setOf("epub", "pdf", "txt", "html", "htm", "xhtml")
+        /** Bound on inline illustrations per book, so a plate-heavy import cannot run away. */
+        const val MAX_INLINE_IMAGES = 150
         val COVER_IMAGE_EXTS = listOf(".jpg", ".jpeg", ".png", ".webp")
     }
 }

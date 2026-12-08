@@ -73,6 +73,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import id.gerry.gbook.ui.library.LibraryScreen
 import id.gerry.gbook.ui.library.LibraryTopBar
 import id.gerry.gbook.CoverImageLoader
+import id.gerry.gbook.InlineImageLoader
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
@@ -172,7 +173,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Releases the cached cover bitmaps when the system is short on memory.
+     * Releases the cached cover and illustration bitmaps when the system is short on memory.
      *
      * The covers are the app's largest memory consumer — a shelf of full-resolution covers is
      * tens of megabytes — and the cache is only a cache: every bitmap can be re-decoded from the
@@ -183,6 +184,7 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             CoverImageLoader.clear()
+            InlineImageLoader.clear()
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.IBinder
 import android.os.SystemClock
@@ -30,9 +31,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -42,6 +45,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -151,6 +155,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookImage
+import id.gerry.gbook.ImagePlacement
+import id.gerry.gbook.InlineImageLoader
 import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.GBookStore
@@ -270,6 +277,15 @@ internal fun ReaderScreen(
     }
     val bookParagraphs = paragraphs!!
     val chapterSpan = remember(book.id, bookParagraphs.size) { ChapterSpan.from(book, bookParagraphs.size) }
+
+    // Illustrations are grouped once per book, not filtered per row. Grouping keeps the LazyColumn
+    // item index equal to the paragraph index, which the TTS follower and every progress surface
+    // rely on, so an image can never shift the reading position.
+    val imagesByParagraph = remember(book.id, book.images, bookParagraphs.size) {
+        val last = bookParagraphs.lastIndex.coerceAtLeast(0)
+        book.images.groupBy { it.paragraphIndex.coerceIn(0, last) }
+    }
+    var viewerImage by remember(book.id) { mutableStateOf<BookImage?>(null) }
 
     // ---- reader state ----------------------------------------------------------------
     var chrome by remember { mutableStateOf(true) }
@@ -1021,7 +1037,9 @@ internal fun ReaderScreen(
                     onDoubleTapSentence = { g -> clearSelection(); startSentence(g) },
                     onLongPressAt = { charOffset, sentenceRanges ->
                         beginSelection(i, charOffset, sentenceRanges)
-                    }
+                    },
+                    images = imagesByParagraph[i].orEmpty(),
+                    onOpenImage = { viewerImage = it }
                 )
             }
         }
@@ -1187,6 +1205,10 @@ internal fun ReaderScreen(
             onPick = { i -> gotoChapter(i); showChapters = false },
             onDismiss = { showChapters = false }
         )
+    }
+
+    viewerImage?.let { image ->
+        ImageViewerDialog(image = image, onDismiss = { viewerImage = null })
     }
 }
 
@@ -1737,18 +1759,24 @@ private fun ParagraphItem(
     onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
     onSingleTap: () -> Unit,
     onDoubleTapSentence: (Int) -> Unit,
-    onLongPressAt: (charOffset: Int, sentenceRanges: List<IntRange>) -> Unit
+    onLongPressAt: (charOffset: Int, sentenceRanges: List<IntRange>) -> Unit,
+    images: List<BookImage> = emptyList(),
+    onOpenImage: (BookImage) -> Unit = {}
 ) {
     if (text.isBlank()) {
-        // Blank/structural paragraph -> visual gap; single tap still toggles chrome.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height((fontSizeSansScale * 1.6f).dp)
-                .pointerInput(onSingleTap) {
-                    detectTapGestures(onTap = { onSingleTap() })
-                }
-        )
+        // Blank/structural paragraph -> visual gap; single tap still toggles chrome. An image can
+        // still be anchored here, so the row is not empty when it carries one.
+        Column(Modifier.fillMaxWidth()) {
+            images.forEach { image -> InlineBookImage(image, ink, onOpenImage) }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height((fontSizeSansScale * 1.6f).dp)
+                    .pointerInput(onSingleTap) {
+                        detectTapGestures(onTap = { onSingleTap() })
+                    }
+            )
+        }
         return
     }
     val fontFamily = if (serif) FontFamily.Serif else FontFamily.Default
@@ -1777,7 +1805,10 @@ private fun ParagraphItem(
     }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var paragraphCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Root coordinates of the whole LazyColumn row, which is what `animateScrollToItem` measures
+    // against. It is the outer column, not the text block, so an illustration above the paragraph
+    // is included in the distance the follower computes.
+    var itemCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var textBoundsInRoot by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val latestSingleTap by rememberUpdatedState(onSingleTap)
     val latestDoubleTap by rememberUpdatedState(onDoubleTapSentence)
@@ -1829,17 +1860,17 @@ private fun ParagraphItem(
     fun publishActiveSentenceLayout(
         layout: TextLayoutResult?,
         coordinates: LayoutCoordinates?,
-        itemCoordinates: LayoutCoordinates?
+        itemCoords: LayoutCoordinates?
     ) {
         val range = activeRange ?: return
         val result = layout ?: return
         val coords = coordinates ?: return
-        val itemCoords = itemCoordinates ?: return
+        val item = itemCoords ?: return
         if (result.lineCount <= 0) return
         activeSentenceGeometry.publish(
             activeSentenceIndex,
             coords,
-            itemCoords,
+            item,
             result,
             range,
             lines.length
@@ -1851,88 +1882,260 @@ private fun ParagraphItem(
         }
     }
 
-    Box(
+    val beforeImages = remember(images) { images.filter { it.placement == ImagePlacement.Before } }
+    val afterImages = remember(images) { images.filter { it.placement == ImagePlacement.After } }
+
+    Column(
         Modifier
             .fillMaxWidth()
-            // Paragraph gap scales with the type size. With one sentence per line a paragraph is
-            // a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and read as
-            // a hole at 16sp. 0.26 of the type size is the same 6dp the page has always used at
-            // the default size.
-            .padding(vertical = (fontSizeSansScale * 0.26f).dp)
             .onGloballyPositioned { coordinates ->
-                paragraphCoordinates = coordinates
+                itemCoordinates = coordinates
                 publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)
             }
-            .pointerInput(speakFrom) {
-                // Stable pointer input avoids restarting every visible paragraph's gesture
-                // detector when unrelated reader state changes during a fling.
-                detectTapGestures(
-                    onTap = {
-                        hapticView.performHaptic(HapticStyle.Light)
-                        latestSingleTap()
-                    },
-                    onDoubleTap = { position ->
-                        hapticView.performHaptic(HapticStyle.Light)
-                        // The tap lands on the display text; sentence ranges are addressed in
-                        // the original paragraph, so translate before matching.
-                        val characterOffset = lines.originalOffset(
-                            textLayout?.getOffsetForPosition(position) ?: 0
-                        )
-                        val tappedSentence = paragraphSentences.firstOrNull { (_, range) ->
-                            characterOffset in range
-                        }?.first ?: paragraphSentences.lastOrNull { (_, range) ->
-                            range.first <= characterOffset
-                        }?.first ?: speakFrom
-                        latestDoubleTap(tappedSentence)
-                    },
-                    onLongPress = { position ->
-                        // Long-press starts a free-form selection at the touched character.
-                        // The gesture detector reports the position inside this paragraph, and
-                        // the paragraph already knows its own sentence ranges, so the caller can
-                        // seed a sensible highlight without any text-snapping later on.
-                        hapticView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        val characterOffset = lines.originalOffset(
-                            textLayout?.getOffsetForPosition(position) ?: 0
-                        )
-                        latestLongPress(characterOffset, sentenceRanges)
-                    }
+    ) {
+        beforeImages.forEach { image -> InlineBookImage(image, ink, onOpenImage) }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                // Paragraph gap scales with the type size. With one sentence per line a paragraph
+                // is a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and
+                // read as a hole at 16sp. 0.26 of the type size is the same 6dp the page has
+                // always used at the default size.
+                .padding(vertical = (fontSizeSansScale * 0.26f).dp)
+                .pointerInput(speakFrom) {
+                    // Stable pointer input avoids restarting every visible paragraph's gesture
+                    // detector when unrelated reader state changes during a fling.
+                    detectTapGestures(
+                        onTap = {
+                            hapticView.performHaptic(HapticStyle.Light)
+                            latestSingleTap()
+                        },
+                        onDoubleTap = { position ->
+                            hapticView.performHaptic(HapticStyle.Light)
+                            // The tap lands on the display text; sentence ranges are addressed in
+                            // the original paragraph, so translate before matching.
+                            val characterOffset = lines.originalOffset(
+                                textLayout?.getOffsetForPosition(position) ?: 0
+                            )
+                            val tappedSentence = paragraphSentences.firstOrNull { (_, range) ->
+                                characterOffset in range
+                            }?.first ?: paragraphSentences.lastOrNull { (_, range) ->
+                                range.first <= characterOffset
+                            }?.first ?: speakFrom
+                            latestDoubleTap(tappedSentence)
+                        },
+                        onLongPress = { position ->
+                            // Long-press starts a free-form selection at the touched character.
+                            // The gesture detector reports the position inside this paragraph, and
+                            // the paragraph already knows its own sentence ranges, so the caller
+                            // can seed a sensible highlight without any text-snapping later on.
+                            hapticView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            val characterOffset = lines.originalOffset(
+                                textLayout?.getOffsetForPosition(position) ?: 0
+                            )
+                            latestLongPress(characterOffset, sentenceRanges)
+                        }
+                    )
+                }
+        ) {
+            // TTS highlight first, then the selection overlay on top of it. Both are addressed in
+            // the display string, which is the text Compose actually lays out.
+            val displayText = remember(lines, activeRange, selectionDisplayRange, highlightColor, ink) {
+                buildParagraphText(
+                    paragraph = lines.text,
+                    activeRange = activeRange,
+                    selection = selectionDisplayRange,
+                    ink = ink,
+                    highlightColor = highlightColor
                 )
             }
-    ) {
-        // TTS highlight first, then the selection overlay on top of it. Both are addressed in the
-        // display string, which is the text Compose actually lays out.
-        val displayText = remember(lines, activeRange, selectionDisplayRange, highlightColor, ink) {
-            buildParagraphText(
-                paragraph = lines.text,
-                activeRange = activeRange,
-                selection = selectionDisplayRange,
-                ink = ink,
-                highlightColor = highlightColor
+            Text(
+                displayText,
+                color = ink,
+                fontSize = size,
+                lineHeight = lineHeight,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                onTextLayout = {
+                    textLayout = it
+                    publishGeometry()
+                    publishActiveSentenceLayout(it, textCoordinates, itemCoordinates)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coordinates ->
+                        val bounds = coordinates.boundsInRoot()
+                        textCoordinates = coordinates
+                        textBoundsInRoot = bounds
+                        publishGeometry()
+                        publishActiveSentenceLayout(textLayout, coordinates, itemCoordinates)
+                    }
             )
         }
-        Text(
-            displayText,
-            color = ink,
-            fontSize = size,
-            lineHeight = lineHeight,
-            fontFamily = fontFamily,
-            fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
-            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-            onTextLayout = {
-                textLayout = it
-                publishGeometry()
-                publishActiveSentenceLayout(it, textCoordinates, paragraphCoordinates)
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .onGloballyPositioned { coordinates ->
-                    val bounds = coordinates.boundsInRoot()
-                    textCoordinates = coordinates
-                    textBoundsInRoot = bounds
-                    publishGeometry()
-                    publishActiveSentenceLayout(textLayout, coordinates, paragraphCoordinates)
+        afterImages.forEach { image -> InlineBookImage(image, ink, onOpenImage) }
+    }
+}
+
+/** Longest an illustration may be drawn inside the reading flow, so a tall plate cannot fill the page. */
+private val InlineImageMaxHeight = 460.dp
+
+/**
+ * One illustration in the reading flow.
+ *
+ * The bitmap is decoded off the main thread at the width it will actually be drawn at, and the
+ * space is reserved before it arrives so the page does not jump under the reader's eye while an
+ * image loads. Tapping opens the full-screen viewer; the tap is consumed here so it never also
+ * toggles the reader chrome.
+ */
+@Composable
+private fun InlineBookImage(image: BookImage, ink: Color, onOpen: (BookImage) -> Unit) {
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val targetWidthPx = remember(configuration.screenWidthDp, density) {
+        with(density) { configuration.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(1)
+    }
+    val bitmap by produceState(
+        initialValue = InlineImageLoader.cached(image.path, targetWidthPx),
+        image.path,
+        targetWidthPx
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetWidthPx) }
+        }
+    }
+    val ratio = image.aspectRatio.let { if (it.isFinite() && it > 0.05f) it else 1.5f }
+    // A faint wash keeps white artwork visible on the black page without a hard border.
+    val wash = if (ink.luminance() > 0.5f) Color(0x12000000) else Color(0x16FFFFFF)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val height = (maxWidth / ratio).coerceAtMost(InlineImageMaxHeight)
+        val width = if (height >= InlineImageMaxHeight) height * ratio else maxWidth
+        val current = bitmap
+        if (current != null) {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = image.alt.ifBlank { "Illustration" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .width(width)
+                    .height(height)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(wash)
+                    .pointerInput(image.path) {
+                        detectTapGestures(onTap = { onOpen(image) })
+                    }
+            )
+        } else {
+            Box(
+                Modifier
+                    .width(width)
+                    .height(height)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(wash)
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen illustration viewer with pinch zoom and pan.
+ *
+ * Tap behaviour is layered on purpose: the transform detector sits on the image, where it only
+ * takes over once the finger actually moves, and the tap detector sits on the background behind
+ * it. That way a drag zooms, a tap on the image resets a zoomed view, and a tap on the dark area
+ * closes the viewer.
+ */
+@Composable
+private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val targetPx = remember(configuration.screenWidthDp, density) {
+        with(density) { configuration.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(1)
+    }
+    val bitmap by produceState(
+        initialValue = InlineImageLoader.cached(image.path, targetPx),
+        image.path,
+        targetPx
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetPx) }
+        }
+    }
+    var scale by remember(image.path) { mutableStateOf(1f) }
+    var offset by remember(image.path) { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFF000000))
+                .pointerInput(image.path) {
+                    detectTapGestures(
+                        onTap = {
+                            if (scale > 1f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        onDoubleTap = {
+                            if (scale > 1f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
                 }
-        )
+        ) {
+            val current = bitmap
+            if (current != null) {
+                Image(
+                    bitmap = current.asImageBitmap(),
+                    contentDescription = image.alt.ifBlank { "Illustration" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                        .pointerInput(image.path) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val next = (scale * zoom).coerceIn(1f, 5f)
+                                scale = next
+                                offset = if (next <= 1f) Offset.Zero else offset + pan
+                            }
+                        }
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center),
+                    color = Color.White
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Close image", tint = Color.White)
+            }
+        }
     }
 }
 

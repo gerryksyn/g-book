@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.9.2.apk](docs/assets/apk/G-Book-v0.9.2.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.9.5.apk](docs/assets/apk/G-Book-v0.9.5.apk) · 18.8 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -14,7 +14,7 @@ follows the voice, and an interface that does not look a decade old.
 
 G-Book is a native Android reading app with auto-playing text to speech built in. The
 highlight follows the sentence being spoken, the type scales to 44sp, EPUB and PDF both
-open, and the interface is meant to look like something built this decade.
+open with inline images, and the interface is meant to look like something built this decade.
 
 It is for anyone who would rather listen than squint, and for the readers who need large
 type to read at all. Those are the same app, not two of them.
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.9.2 (versionCode 37) |
+| Version | 0.9.5 (versionCode 38) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 18.7 MB |
-| SHA-256 | `921d06141a2a9091da0d94b2eeac9077a03593972aff70555679db2221037326` |
+| Size | 18.8 MB |
+| SHA-256 | `306dcb8e79d30900ab83ea7997cf4d66e15852ea0881ad494a192d5b2ab142fd` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,8 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.9.5**: PDFs now read like EPUBs. Text is extracted with PDFBox using each line's font size and position, then rebuilt into continuous paragraphs. Words split at a line break are joined again, running headers, footers and lone page numbers are dropped, and bookmarks or detected headings become chapters. PDFs go through the same reader, TTS, stats, share cards and backup path as EPUBs, so sentence highlighting, auto-scroll and saved progress behave the same way in both formats. Embedded images are now shown in the reading flow for both EPUB and PDF, in place and at the right aspect ratio. Tap one to open the fullscreen viewer and pinch to zoom. Images are decoded off the main thread, downsampled and cached with a byte limit, and cleared when memory runs low, so image-heavy books stay smooth. TTS and auto-scroll step past image blocks without losing the sentence position.
 
 **0.9.2**: startup is fixed. The one-time paragraph remap introduced in 0.9.1 now runs on a
 background thread with its own error handling, so a large library can no longer hold the app on the

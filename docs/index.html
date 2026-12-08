@@ -430,12 +430,12 @@
         <p class="lede">
           Auto-playing text to speech, a highlight that follows the voice, and an interface that does
           not look a decade old. Set the type as big as your eyes need, up to 44sp. EPUB and PDF,
-          free, offline, and it never asks for an account.
+          with inline images, free, offline, and it never asks for an account.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="assets/apk/G-Book-v0.9.2.apk" download>
+          <a class="btn btn-primary" href="assets/apk/G-Book-v0.9.5.apk" download>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-            Download APK &middot; v0.9.2
+            Download APK &middot; v0.9.5
           </a>
           <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.1-1.47-1.1-1.47-.9-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.88 1.52 2.34 1.08 2.9.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.9-1.29 2.74-1.02 2.74-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
@@ -443,9 +443,9 @@
           </a>
         </div>
         <div class="meta">
-          <span class="chip"><b>v0.9.2</b> &middot; code 37</span>
+          <span class="chip"><b>v0.9.5</b> &middot; code 38</span>
           <span class="chip">Android <b>8.0+</b></span>
-          <span class="chip"><b>18.7 MB</b> &middot; offline</span>
+          <span class="chip"><b>18.8 MB</b> &middot; offline</span>
           <span class="chip">EPUB &middot; PDF</span>
           <span class="chip">TTS: <b>English (US/UK)</b> &middot; <b>Bahasa Indonesia</b></span>
         </div>
@@ -659,13 +659,13 @@
           <h2>Install it in a minute</h2>
           <div class="ver">
             <span class="badge">Latest</span>
-            <b>v0.9.2</b>
-            <span style="color:var(--muted);font-size:.9em">versionCode 37</span>
+            <b>v0.9.5</b>
+            <span style="color:var(--muted);font-size:.9em">versionCode 38</span>
           </div>
           <div class="cta" style="margin-top:0">
-            <a class="btn btn-primary" href="assets/apk/G-Book-v0.9.2.apk" download>
+            <a class="btn btn-primary" href="assets/apk/G-Book-v0.9.5.apk" download>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-              Download G-Book-v0.9.2.apk
+              Download G-Book-v0.9.5.apk
             </a>
             <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book/releases/latest" rel="noopener">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 3.4H13L3.6 12.8a2 2 0 0 0 0 2.8l5.8 5.8a2 2 0 0 0 2.8 0l9.4-9.4V4.4a1 1 0 0 0-1-1Z"/><circle cx="16.4" cy="7.6" r="1.3"/></svg>
@@ -673,14 +673,14 @@
             </a>
           </div>
           <ul class="specs">
-            <li><span>File size</span><b>18.7 MB</b></li>
+            <li><span>File size</span><b>18.8 MB</b></li>
             <li><span>Requires</span><b>Android 8.0 (API 26) or newer</b></li>
             <li><span>Targets</span><b>Android 14 (API 34)</b></li>
             <li><span>Package</span><b>id.gerry.gbook</b></li>
           </ul>
           <div class="sha">
             SHA-256
-            <code>921d06141a2a9091da0d94b2eeac9077a03593972aff70555679db2221037326</code>
+            <code>306dcb8e79d30900ab83ea7997cf4d66e15852ea0881ad494a192d5b2ab142fd</code>
           </div>
         </div>
         <div>
@@ -714,7 +714,11 @@
       </div>
       <div class="log">
         <div class="log-item reveal">
-          <h3>v0.9.2<small>latest</small></h3>
+          <h3>v0.9.5<small>latest</small></h3>
+          <p>PDFs now read like EPUBs. Text is extracted with PDFBox using each line's font size and position, then rebuilt into continuous paragraphs. Words split at a line break are joined again, running headers, footers and lone page numbers are dropped, and bookmarks or detected headings become chapters. PDFs go through the same reader, TTS, stats, share cards and backup path as EPUBs, so sentence highlighting, auto-scroll and saved progress behave the same way in both formats. Embedded images are now shown in the reading flow for both EPUB and PDF, in place and at the right aspect ratio. Tap one to open the fullscreen viewer and pinch to zoom. Images are decoded off the main thread, downsampled and cached with a byte limit, and cleared when memory runs low, so image-heavy books stay smooth. TTS and auto-scroll step past image blocks without losing the sentence position.</p>
+        </div>
+        <div class="log-item reveal">
+          <h3>v0.9.2</h3>
           <p>Startup is fixed. The one-time paragraph remap that v0.9.1 ran during launch now runs in the background with its own error handling, so a large library can no longer hold the app on the logo or leave it on a black screen. The remap also stopped scanning the whole book with a regular expression, which took minutes on a long novel. The abbreviation fix is unchanged, and it now also holds when the source file contains a hard line break inside a sentence: Mrs. Macauley stays on one line instead of breaking after Mrs.</p>
         </div>
         <div class="log-item reveal">

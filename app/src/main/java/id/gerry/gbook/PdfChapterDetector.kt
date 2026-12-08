@@ -3,27 +3,26 @@ package id.gerry.gbook
 /**
  * Chapter detection for PDFs that have no usable bookmark outline.
  *
- * PDFBox extracts a flat stream of text, so the only evidence of a chapter is a heading line.
- * This is deliberately conservative: a false chapter is worse than falling back to the reader's
- * synthetic map, because it puts a wrong name on a real position. Only three line shapes count:
+ * A PDF without an outline gives no structural hints at all, so the only evidence left is a
+ * paragraph that reads like a heading. This is deliberately conservative: a false chapter puts a
+ * wrong name on a real position, which is worse than the reader's single "Beginning" chapter.
+ * Only three shapes count:
  *
  *  - `Chapter 4`, `CHAPTER IV`, `Part Two: The Journey`
  *  - `4. The Old House` / `12: A Visit`
  *  - a short all-caps line such as `THE OLD HOUSE`
  *
- * Page boundaries are marked with [PAGE_MARKER] during extraction so a heading can be mapped to
- * the paragraph index the reader and every progress surface use.
+ * A table of contents page is the trap: every chapter title appears there, in a burst, and none
+ * of them is the chapter itself. A candidate is therefore only accepted when the paragraph after
+ * it is real prose, which is never true inside a contents list.
  */
 internal data class PdfChapterCandidate(
     val title: String,
     val paragraphStart: Int,
-    val depth: Int = 0,
-    val pageIndex: Int = 0
+    val depth: Int = 0
 )
 
 internal object PdfChapterDetector {
-
-    const val PAGE_MARKER: String = "\u0001GBOOK_PAGE_BREAK\u0001"
 
     private val NUMBERED_HEADING = Regex(
         "^(?:chapter|chap|ch|part|section|book)\\s*\\.?\\s*(\\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\b[\\s:.-]*(.*)$",
@@ -32,51 +31,16 @@ internal object PdfChapterDetector {
     private val LEADING_NUMBER = Regex("^(\\d{1,3})[.:]\\s+([^\\d].{1,70})$")
     private val ALL_CAPS = Regex("^[A-Z][A-Z\\s:'-]{3,70}$")
 
-    fun splitPages(raw: String): List<String> = raw.split(PAGE_MARKER)
-
-    /** Paragraph index at which each page begins, plus a final sentinel entry. */
-    fun paragraphStarts(pages: List<String>): IntArray {
-        val starts = IntArray(pages.size + 1)
-        var running = 0
-        pages.forEachIndexed { index, page ->
-            starts[index] = running
-            running += splitParagraphs(normalizeText(page)).size
-        }
-        starts[pages.size] = running
-        return starts
-    }
-
     /**
-     * Finds one candidate per page at most. A contents page lists every chapter heading, so
-     * taking more than one would create a burst of duplicate, zero-length chapters.
+     * Reads a heading out of a single line, or returns null.
+     *
+     * Shared with [PdfReflow] so the size-based heading test and the text-based one can never
+     * disagree about what a chapter title looks like.
      */
-    fun detect(pages: List<String>, starts: IntArray): List<PdfChapterCandidate> {
-        val result = mutableListOf<PdfChapterCandidate>()
-        for ((pageIndex, page) in pages.withIndex()) {
-            // The first heading on a page is normally the running chapter head; anything later
-            // on the same page is a subheading, which the bookmark path handles when present.
-            val heading = page.lineSequence()
-                .map { it.trim() }
-                .firstOrNull { line -> line.length in 4..90 && titleFrom(line) != null }
-                ?: continue
-            val title = titleFrom(heading) ?: continue
-            val offset = splitParagraphs(normalizeText(page.substring(0, page.indexOf(heading)))).size
-            val paragraphStart = starts.getOrElse(pageIndex) { 0 } + offset
-            val candidate = PdfChapterCandidate(
-                title = ChapterTitles.normalize(title, result.size),
-                paragraphStart = paragraphStart,
-                pageIndex = pageIndex
-            )
-            // A repeated running header must not become a chapter of its own.
-            if (result.none { it.title.equals(candidate.title, ignoreCase = true) }) {
-                result += candidate
-            }
-        }
-        return result
-    }
-
-    private fun titleFrom(line: String): String? {
-        NUMBERED_HEADING.find(line)?.let { match ->
+    fun headingTitle(line: String): String? {
+        val text = line.trim()
+        if (text.isEmpty() || text.contains('\n')) return null
+        NUMBERED_HEADING.find(text)?.let { match ->
             val number = match.groupValues[1]
             val rest = match.groupValues[2].trim()
             return if (rest.isBlank() || ChapterTitles.isPlaceholder(rest)) {
@@ -85,8 +49,40 @@ internal object PdfChapterDetector {
                 "$number: $rest"
             }
         }
-        LEADING_NUMBER.find(line)?.let { return "${it.groupValues[1]}: ${it.groupValues[2].trim()}" }
-        if (ALL_CAPS.matches(line) && !ChapterTitles.isPlaceholder(line)) return line
+        LEADING_NUMBER.find(text)?.let { return "${it.groupValues[1]}: ${it.groupValues[2].trim()}" }
+        if (ALL_CAPS.matches(text) && !ChapterTitles.isPlaceholder(text)) return text
         return null
+    }
+
+    /**
+     * Scans reflowed paragraphs for heading-shaped ones.
+     *
+     * @param paragraphs the book's paragraphs, in order
+     * @return one candidate per distinct title, sorted by position
+     */
+    fun detect(paragraphs: List<String>): List<PdfChapterCandidate> {
+        if (paragraphs.isEmpty()) return emptyList()
+        val result = mutableListOf<PdfChapterCandidate>()
+        val seen = HashSet<String>()
+        for (index in paragraphs.indices) {
+            val paragraph = paragraphs[index].trim()
+            if (paragraph.length < 4 || paragraph.length > 90) continue
+            val title = headingTitle(paragraph) ?: continue
+            // Inside a contents list the next paragraphs are more contents entries, so the
+            // search stops at the next heading-shaped paragraph. A real chapter reaches prose
+            // before that happens, even when a short opening line comes first.
+            val untilNextHeading = paragraphs.asSequence()
+                .drop(index + 1)
+                .filter { it.isNotBlank() }
+                .takeWhile { headingTitle(it) == null }
+                .take(3)
+                .toList()
+            if (untilNextHeading.none { it.length >= 120 }) continue
+            val normalized = ChapterTitles.normalize(title, result.size)
+            if (seen.add(normalized.lowercase())) {
+                result += PdfChapterCandidate(normalized, index)
+            }
+        }
+        return result
     }
 }

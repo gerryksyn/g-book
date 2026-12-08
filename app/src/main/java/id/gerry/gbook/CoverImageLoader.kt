@@ -5,64 +5,36 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 
 /**
- * Shared cover-image loader: downsampled decoding plus a bounded cache.
+ * Downsampled bitmap loading with a byte-bounded cache.
  *
- * ## Why this exists
+ * Covers and inline illustrations have the same two problems, and they used to have separate,
+ * slightly different answers. Decoding at full resolution is both slow and dangerous: an EPUB
+ * cover is typically 1600x2400 (~15 MB at ARGB_8888) and a scanned plate can be larger still,
+ * while both are drawn at a fraction of that size. A shelf of books or a chapter of plates could
+ * therefore hold well over 100 MB of bitmap data for images the user sees at phone width.
  *
- * Covers used to be decoded with a bare `BitmapFactory.decodeFile(path)` in three separate
- * places — the library tile, the share card, and the playback notification. That has two costs:
+ * The fix is one class used twice:
  *
- *  1. **Memory.** An EPUB cover is typically 1600x2400 or larger. At ARGB_8888 that is
- *     ~15 MB *per cover*. The library grid holds every tile's bitmap alive at once (the
- *     `remember(book.coverPath)` in [id.gerry.gbook.ui.library.Cover]), so scrolling a shelf of
- *     books could hold well over 100 MB of bitmap data for images that are displayed at
- *     roughly a tenth of that size. This is the app's single largest memory consumer, and it is
- *     also the one that never shrinks on its own.
- *  2. **Speed.** Decoding a full-resolution PNG/JPEG on the UI thread is slow enough to be
- *     visible as a stutter when a tile scrolls into view, and it was happening on the main
- *     thread inside a composition.
+ *  - **downsample at decode time**, from the requested target width, so a tile asking for 256 px
+ *    never materialises a 1600 px bitmap;
+ *  - **cache by (path, target width)** in an [LruCache] measured in bytes, so eviction actually
+ *    frees pixels and the same file can coexist at two sizes;
+ *  - **bound the cache as a fraction of the heap**, so a low-memory device is not squeezed and a
+ *    large-heap device cannot balloon.
  *
- * ## The fix
- *
- * - **Downsample at decode time.** `inSampleSize` is computed from the requested target size, so
- *   a tile asks for a ~256 px bitmap and gets one, instead of a 1600 px original. The saving is
- *   roughly linear in each dimension: a 6x downsample is ~36x less memory.
- * - **Cache by (path, target size).** An [LruCache] keyed on both, so the same cover at two
- *   different sizes (a grid tile and a share card) does not collide, and the cache is bounded by
- *   *bytes* rather than by entry count.
- *
- * The cache size is a fraction of the app's available heap, capped so a low-memory device is not
- * squeezed.
+ * Two instances exist because the two workloads have different lifetimes: covers stay resident
+ * for a whole library scroll, while illustrations are only needed around the visible page.
  */
-internal object CoverImageLoader {
-
-    /**
-     * Bound on the bitmap cache, as a fraction of the app's heap.
-     *
-     * Covers are the biggest thing this app holds, but they are also fully reconstructible from
-     * disk, so the cache is allowed to be generous. One eighth of the heap is a good balance:
-     * enough to keep a whole shelf of covers resident (no re-decode while scrolling), small
-     * enough to leave the heap room for the book text and the TTS engine.
-     */
-    private const val CACHE_FRACTION = 8
-
-    /** Fallback when the heap size cannot be read. 32 MB is a safe floor for any modern phone. */
-    private const val FALLBACK_CACHE_BYTES = 32L * 1024 * 1024
-
-    /** Upper bound on the cache, so a large-heap device cannot balloon the footprint. */
-    private const val MAX_CACHE_BYTES = 64L * 1024 * 1024
-
-    /**
-     * The decoded-bitmap cache.
-     *
-     * Keyed on "path|targetWidth" so the same cover can coexist at two sizes. The value is
-     * `Bitmap` and the size is measured in bytes, so an eviction actually frees the pixels.
-     */
+internal class SampledBitmapLoader(
+    private val cacheFraction: Int,
+    private val maxCacheBytes: Long,
+    private val fallbackCacheBytes: Long
+) {
     private val cache: LruCache<String, Bitmap> by lazy {
         val maxKb = runCatching {
             val heapBytes = Runtime.getRuntime().maxMemory()
-            (heapBytes / CACHE_FRACTION).coerceIn(1L, MAX_CACHE_BYTES) / 1024L
-        }.getOrDefault(FALLBACK_CACHE_BYTES / 1024L)
+            (heapBytes / cacheFraction).coerceIn(1L, maxCacheBytes) / 1024L
+        }.getOrDefault(fallbackCacheBytes / 1024L)
         object : LruCache<String, Bitmap>(maxKb.toInt()) {
             override fun sizeOf(key: String, value: Bitmap): Int =
                 (value.byteCount / 1024).coerceAtLeast(1)
@@ -70,21 +42,24 @@ internal object CoverImageLoader {
     }
 
     /**
-     * Loads a cover, downsampled to roughly [targetWidth] px wide.
+     * Loads a bitmap, downsampled to roughly [targetWidth] px wide.
      *
-     * @param path cover file path, or null
      * @param targetWidth the width the bitmap will actually be drawn at, in pixels. Pass 0 for
      *   "full size" — used by the share card, which rasterises at 1080 px.
-     * @return the decoded bitmap, or null if there is no cover or it cannot be decoded
      */
     fun load(path: String?, targetWidth: Int): Bitmap? {
         if (path.isNullOrBlank()) return null
         val key = "$path|$targetWidth"
         cache.get(key)?.let { return it }
-
         val decoded = runCatching { decodeSampled(path, targetWidth) }.getOrNull() ?: return null
         cache.put(key, decoded)
         return decoded
+    }
+
+    /** True when the bitmap is already resident, so a caller can avoid a background hop. */
+    fun cached(path: String?, targetWidth: Int): Bitmap? {
+        if (path.isNullOrBlank()) return null
+        return cache.get("$path|$targetWidth")
     }
 
     /**
@@ -108,13 +83,45 @@ internal object CoverImageLoader {
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
-            // Covers are opaque artwork; RGB_565 halves the memory again but would band the
-            // gradients that dominate most covers, so ARGB_8888 is kept.
+            // Artwork is opaque most of the time, but diagrams often carry transparency, so the
+            // higher-fidelity configuration is kept rather than trading banding for memory.
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeFile(path, opts)
     }
 
-    /** Drops every cached cover. Called when the system reports memory pressure. */
     fun clear() = cache.evictAll()
+}
+
+/** Covers: the library grid, the share cards and the playback notification. */
+internal object CoverImageLoader {
+    private val loader = SampledBitmapLoader(
+        cacheFraction = 8,
+        maxCacheBytes = 64L * 1024 * 1024,
+        fallbackCacheBytes = 32L * 1024 * 1024
+    )
+
+    fun load(path: String?, targetWidth: Int): Bitmap? = loader.load(path, targetWidth)
+
+    fun clear() = loader.clear()
+}
+
+/**
+ * Illustrations inside the reading flow.
+ *
+ * Deliberately a smaller cache than covers: a reader shows a handful of images at a time and the
+ * page is what matters, so this must never compete with the text and the TTS engine for heap.
+ */
+internal object InlineImageLoader {
+    private val loader = SampledBitmapLoader(
+        cacheFraction = 10,
+        maxCacheBytes = 48L * 1024 * 1024,
+        fallbackCacheBytes = 24L * 1024 * 1024
+    )
+
+    fun load(path: String?, targetWidth: Int): Bitmap? = loader.load(path, targetWidth)
+
+    fun cached(path: String?, targetWidth: Int): Bitmap? = loader.cached(path, targetWidth)
+
+    fun clear() = loader.clear()
 }

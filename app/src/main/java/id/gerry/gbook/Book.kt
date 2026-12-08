@@ -59,6 +59,38 @@ enum class BookCategory(val label: String, val shortLabel: String) {
     }
 }
 
+/**
+ * An illustration embedded in the running text.
+ *
+ * Images are anchored to a paragraph rather than inserted as their own list row. That keeps the
+ * LazyColumn item index equal to the paragraph index, which every other part of the reader
+ * depends on: the TTS follower, the restored position, chapter jumps, selection geometry and
+ * progress. An image is drawn above or below its anchor paragraph's text, which is exactly where
+ * it sits in the book.
+ *
+ * @property path absolute path of the extracted image file
+ * @property paragraphIndex paragraph the image is attached to
+ * @property placement whether it is drawn before or after that paragraph
+ * @property width intrinsic pixel width, used for the aspect ratio before the bitmap loads
+ * @property height intrinsic pixel height
+ * @property alt text from the source document, used as a description
+ */
+data class BookImage(
+    val path: String,
+    val paragraphIndex: Int,
+    val placement: ImagePlacement = ImagePlacement.Before,
+    val width: Int = 0,
+    val height: Int = 0,
+    val alt: String = ""
+) {
+    /** Width divided by height, or a neutral 3:2 when the size was never recorded. */
+    val aspectRatio: Float
+        get() = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 1.5f
+}
+
+/** Where an image sits relative to its anchor paragraph. */
+enum class ImagePlacement { Before, After }
+
 data class Book(
     val id: String,
     val title: String,
@@ -79,7 +111,9 @@ data class Book(
     /** Last explicitly selected authored TOC entry; disambiguates shared parent/child anchors. */
     val currentChapterId: String? = null,
     /** Library tab this book lives in. Defaults to CurrentlyReading for legacy saves. */
-    val category: BookCategory = BookCategory.CurrentlyReading
+    val category: BookCategory = BookCategory.CurrentlyReading,
+    /** Illustrations embedded in the text, in reading order. Empty for books without images. */
+    val images: List<BookImage> = emptyList()
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float
