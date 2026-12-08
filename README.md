@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v0.9.1.apk](docs/assets/apk/G-Book-v0.9.1.apk) · 18.7 MB · Android 8.0+
+**Download:** [G-Book-v0.9.2.apk](docs/assets/apk/G-Book-v0.9.2.apk) · 18.7 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 0.9.1 (versionCode 36) |
+| Version | 0.9.2 (versionCode 37) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.7 MB |
-| SHA-256 | `6f63af6b132eacbc9a00717b6c5101d791e4f511370ed45af172a6b69bba7b6c` |
+| SHA-256 | `921d06141a2a9091da0d94b2eeac9077a03593972aff70555679db2221037326` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,14 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**0.9.2**: startup is fixed. The one-time paragraph remap introduced in 0.9.1 now runs on a
+background thread with its own error handling, so a large library can no longer hold the app on the
+logo or leave it on a black screen. The remap also stopped scanning the whole book with a regular
+expression, which took minutes on a long novel on Android. The library and the parser version are
+now committed in a single preferences write, so an interrupted remap can never run twice. The
+abbreviation fix is unchanged, and it now also holds when the source file contains a hard line
+break inside a sentence: `Mrs.` followed by a newline and `Macauley` stays on one line.
 
 **0.9.1**: abbreviation splits are fixed at the source. Paragraph splitting now uses the same
 sentence boundaries as the reader, so a line break, non-breaking space, HTML entity or inline tag

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
@@ -25,6 +26,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -45,8 +47,9 @@ class GBookStore(private val context: Context) {
 
     // Books imported before v0.9.1 stored paragraph indexes from a regex that split after
     // abbreviations. The text file itself is unchanged, so remap those indexes once instead of
-    // forcing a re-import that would lose reading progress.
-    init { migrateParagraphParser() }
+    // forcing a re-import that would lose reading progress. The work touches every paragraph of
+    // every book, so it must never run on the thread that is drawing the launch screen.
+    init { startParagraphParserMigration() }
 
     // ---- presentation prefs -----------------------------------------------------------
 
@@ -111,6 +114,39 @@ class GBookStore(private val context: Context) {
     fun books(): List<Book> = synchronized(BOOKS_LOCK) { readBooksLocked() }
 
     /**
+     * Starts the one-time remap on a background thread.
+     *
+     * The constructor is called from the main activity and the playback service, so no parser
+     * work can happen here. A process-wide guard prevents duplicate migration threads from both
+     * writing the library. Any failure is logged and the version flag is left unset, so the next
+     * launch can try again without the user losing access to the app.
+     */
+    private fun startParagraphParserMigration() {
+        val version = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0)
+        if (version >= PARAGRAPH_PARSER_VERSION_CURRENT) {
+            Log.i(TAG, "Paragraph parser migration already at version $version")
+            return
+        }
+        if (!PARAGRAPH_MIGRATION_STARTED.compareAndSet(false, true)) {
+            Log.i(TAG, "Paragraph parser migration already running")
+            return
+        }
+        Log.i(TAG, "Starting paragraph parser migration in background")
+        Thread {
+            try {
+                migrateParagraphParser()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Paragraph parser migration failed", t)
+            } finally {
+                PARAGRAPH_MIGRATION_STARTED.set(false)
+            }
+        }.apply {
+            name = "gbook-parser-migration"
+            isDaemon = true
+        }.start()
+    }
+
+    /**
      * One-time remap from the old paragraph splitter to the shared sentence-aware one.
      *
      * Sentence splits are never persisted: the reader and TTS service both call
@@ -120,10 +156,28 @@ class GBookStore(private val context: Context) {
      */
     private fun migrateParagraphParser() {
         if (prefs.getInt(PARAGRAPH_PARSER_VERSION, 0) >= PARAGRAPH_PARSER_VERSION_CURRENT) return
-        val stored = readBooksLocked()
-        val migrated = stored.map(::migrateBookParagraphParser)
-        writeBooksLocked(migrated, synchronous = true)
-        prefs.edit().putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT).apply()
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        val migrated = stored.map { book ->
+            runCatching { migrateBookParagraphParser(book) }.getOrDefault(book)
+        }
+        Log.i(TAG, "Paragraph parser migration computed ${migrated.size} book(s) in ${System.currentTimeMillis() - startedAt}ms")
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            // A progress write landed while parsing. Leave the version unset and let the next
+            // launch retry rather than overwrite the newer state.
+            if (latest != stored) {
+                Log.i(TAG, "Paragraph parser migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(migrated, synchronous = true, markParserVersion = true)
+            }
+        }
+        if (committed) {
+            Log.i(TAG, "Paragraph parser migration complete for ${migrated.size} book(s)")
+        } else {
+            Log.i(TAG, "Paragraph parser migration deferred to the next launch")
+        }
     }
 
     private fun migrateBookParagraphParser(book: Book): Book {
@@ -247,7 +301,19 @@ class GBookStore(private val context: Context) {
         updated
     }
 
-    private fun writeBooksLocked(books: List<Book>, synchronous: Boolean): Boolean {
+    /**
+     * Writes the library. When [markParserVersion] is set, the paragraph parser version is
+     * committed in the same editor, and therefore in the same preferences file write.
+     *
+     * That matters for the one-time remap: if the books were written but the version flag was not,
+     * the next launch would remap positions that had already been remapped, and a saved position
+     * could drift a second time. One file write makes the migration all or nothing.
+     */
+    private fun writeBooksLocked(
+        books: List<Book>,
+        synchronous: Boolean,
+        markParserVersion: Boolean = false
+    ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
             array.put(JSONObject().apply {
@@ -274,6 +340,9 @@ class GBookStore(private val context: Context) {
             })
         }
         val editor = prefs.edit().putString("books", array.toString())
+        if (markParserVersion) {
+            editor.putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT)
+        }
         return if (synchronous) editor.commit() else {
             editor.apply()
             true
@@ -926,10 +995,13 @@ class GBookStore(private val context: Context) {
     }.getOrNull()
 
     private companion object {
+        const val TAG = "GBookStore"
         const val PREFS = "gbook"
         /** Bumped when persisted paragraph indexes need remapping onto a new splitter. */
         const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
         const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
+        /** Guards the one background migration across every store instance in this process. */
+        val PARAGRAPH_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
         val IMPORTABLE_EXTS = setOf("epub", "pdf", "txt", "html", "htm", "xhtml")

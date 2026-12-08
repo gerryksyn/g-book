@@ -34,36 +34,26 @@ internal data class ParsedEbook(
 
 // ---- shared text utilities ---------------------------------------------------
 
-private val BLANK_LINE = Regex("\\n\\s*\\n")
-
-/** Kept only so existing libraries can be migrated away from the old paragraph boundaries. */
-private val LEGACY_PARAGRAPH_BREAK = Regex("\\n\\s*\\n|(?<=[.!?])\\s+(?=[A-Z])")
-
-private val PARAGRAPH_WHITESPACE = setOf('\u00A0', '\u2007', '\u202F', '\uFEFF', '\u200B')
+/** Candidate sentence break inside one small hard-wrapped block. The abbreviation guard decides. */
+private val WRAPPED_SENTENCE_BREAK = Regex("(?<=[.!?])\\s+(?=[A-Z])")
 
 /**
  * Splits running prose into readable paragraphs.
  *
- * A blank line is always a paragraph break. A single newline is a break only when the shared
- * sentence tokenizer also reports a sentence boundary there. That last rule matters on Android:
- * the old regex split after any period followed by whitespace and a capital, which turned
- * `Mrs.\nMacauley` into two paragraphs before the tokenizer could protect the abbreviation.
+ * A blank line is always a paragraph break. Inside a hard-wrapped block, a newline after a
+ * period and before a capital starts a new paragraph only when the shared abbreviation guard
+ * says the period really ends a sentence. That last rule matters on Android: the old regex split
+ * after any period followed by whitespace and a capital, which turned `Mrs.\nMacauley` into two
+ * paragraphs before the tokenizer could protect the abbreviation. This check is linear, so a
+ * large library can be remapped without stalling the app.
  */
 internal fun splitParagraphs(text: String): List<String> =
     paragraphRanges(text).map { text.substring(it) }
 
 /** Character ranges behind [splitParagraphs], so migrations can remap saved paragraph indexes. */
 internal fun paragraphRanges(text: String): List<IntRange> {
-    val blocks = ArrayList<IntRange>(4)
-    var cursor = 0
-    BLANK_LINE.findAll(text).forEach { match ->
-        addParagraphRange(blocks, text, cursor, match.range.first)
-        cursor = match.range.last + 1
-    }
-    addParagraphRange(blocks, text, cursor, text.length)
-
-    val result = ArrayList<IntRange>(blocks.size)
-    blocks.forEach { block ->
+    val result = ArrayList<IntRange>(4)
+    for (block in blankLineRanges(text)) {
         val relative = splitWrappedBlock(text.substring(block))
         relative.forEach { range ->
             result += (block.first + range.first)..(block.first + range.last)
@@ -72,16 +62,66 @@ internal fun paragraphRanges(text: String): List<IntRange> {
     return result
 }
 
-/** Paragraph ranges produced by the pre-v0.9.1 regex, used only by the one-time migration. */
+/**
+ * Paragraph ranges produced by the pre-v0.9.1 regex, used only by the one-time migration.
+ *
+ * This is a linear scan rather than `Regex.findAll` over the whole book. Android's ICU matcher
+ * copies its input for every match, which made a 30,000-paragraph migration take minutes.
+ */
 internal fun legacyParagraphRanges(text: String): List<IntRange> {
     val result = ArrayList<IntRange>(4)
     var cursor = 0
-    LEGACY_PARAGRAPH_BREAK.findAll(text).forEach { match ->
-        addParagraphRange(result, text, cursor, match.range.first)
-        cursor = match.range.last + 1
+    var index = 0
+    while (index < text.length) {
+        val blankEnd = blankLineEndAt(text, index)
+        if (blankEnd > index) {
+            addParagraphRange(result, text, cursor, index)
+            cursor = blankEnd + 1
+            index = cursor
+            continue
+        }
+        val char = text[index]
+        if (char == '.' || char == '!' || char == '?') {
+            var after = index + 1
+            while (after < text.length && isParagraphWhitespace(text[after])) after++
+            if (after < text.length && text[after].isUpperCase()) {
+                addParagraphRange(result, text, cursor, index + 1)
+                cursor = after
+                index = after
+                continue
+            }
+        }
+        index++
     }
     addParagraphRange(result, text, cursor, text.length)
     return result
+}
+
+/** Blank-line block ranges, found without a whole-book regex scan. */
+private fun blankLineRanges(text: String): List<IntRange> {
+    val result = ArrayList<IntRange>(4)
+    var cursor = 0
+    var index = 0
+    while (index < text.length) {
+        val blankEnd = blankLineEndAt(text, index)
+        if (blankEnd > index) {
+            addParagraphRange(result, text, cursor, index)
+            cursor = blankEnd + 1
+            index = cursor
+            continue
+        }
+        index++
+    }
+    addParagraphRange(result, text, cursor, text.length)
+    return result
+}
+
+/** End index of the second newline when a blank line starts at [index], otherwise -1. */
+private fun blankLineEndAt(text: String, index: Int): Int {
+    if (text[index] != '\n') return -1
+    var cursor = index + 1
+    while (cursor < text.length && text[cursor] != '\n' && isParagraphWhitespace(text[cursor])) cursor++
+    return if (cursor < text.length && text[cursor] == '\n') cursor else -1
 }
 
 /** Maps a paragraph index from the old boundary rules onto the new paragraph list. */
@@ -106,22 +146,15 @@ private fun splitWrappedBlock(block: String): List<IntRange> {
         addParagraphRange(single, block, 0, block.length)
         return single
     }
-    val sentences = TextSentences.ranges(block)
-    if (sentences.size < 2) {
-        val single = ArrayList<IntRange>(1)
-        addParagraphRange(single, block, 0, block.length)
-        return single
-    }
 
     val result = ArrayList<IntRange>(2)
     var start = 0
-    for (index in 1 until sentences.size) {
-        val gapStart = sentences[index - 1].last + 1
-        val gapEnd = sentences[index].first
-        if (gapStart < gapEnd && block.substring(gapStart, gapEnd).any { it == '\n' || it == '\r' }) {
-            addParagraphRange(result, block, start, gapStart)
-            start = gapEnd
-        }
+    WRAPPED_SENTENCE_BREAK.findAll(block).forEach { match ->
+        val gap = block.substring(match.range)
+        if (!gap.any { it == '\n' || it == '\r' }) return@forEach
+        if (TextSentences.isAbbreviationEnd(block, match.range.first - 1)) return@forEach
+        addParagraphRange(result, block, start, match.range.first)
+        start = match.range.last + 1
     }
     addParagraphRange(result, block, start, block.length)
     return result
@@ -135,8 +168,7 @@ private fun addParagraphRange(out: MutableList<IntRange>, text: String, from: In
     if (end - start > 1) out += start until end
 }
 
-private fun isParagraphWhitespace(char: Char): Boolean =
-    char.isWhitespace() || char in PARAGRAPH_WHITESPACE
+private fun isParagraphWhitespace(char: Char): Boolean = TextSentences.isSoftWhitespace(char)
 
 internal fun normalizeText(text: String): String = text
     .replace("\u00A0", " ")

@@ -35,3 +35,6 @@ keystore.properties
 *.keystore
 
 # NOTE: *.apk is deliberately NOT ignored — the debug APK ships in assets/apk/
+
+# ---- local assistant workspace (QA screenshots, notes) ----
+.workbuddy-ai/

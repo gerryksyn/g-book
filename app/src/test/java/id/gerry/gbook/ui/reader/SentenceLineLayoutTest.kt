@@ -108,4 +108,49 @@ class SentenceLineLayoutTest {
         assertEquals("", lines.text)
         assertEquals(0, lines.length)
     }
+
+    @Test
+    fun `a hard wrapped line inside a sentence does not break the page`() {
+        // What a plain TXT or a hard-wrapped EPUB actually contains. The tokenizer keeps this as
+        // one sentence; the page must not turn the source newline into a visible break, or the
+        // reader shows "Mrs." alone on a line again.
+        val paragraph = "Mrs.\r\nMacauley was waiting. She held a letter."
+        val lines = SentenceLineLayout.of(paragraph, ranges(paragraph))
+
+        assertEquals("Mrs. Macauley was waiting.\nShe held a letter.", lines.text)
+    }
+
+    @Test
+    fun `every whitespace flavour inside a sentence becomes one space`() {
+        val paragraph = "Dr.\u00A0Siti\tmasuk. Then she sat."
+        val lines = SentenceLineLayout.of(paragraph, ranges(paragraph))
+
+        assertEquals("Dr. Siti masuk.\nThen she sat.", lines.text)
+    }
+
+    @Test
+    fun `offsets still address the original text after collapsing`() {
+        val paragraph = "Mrs.\r\nMacauley was waiting. She held a letter."
+        val lines = SentenceLineLayout.of(paragraph, ranges(paragraph))
+
+        for (offset in paragraph.indices) {
+            if (paragraph[offset].isWhitespace()) continue
+            val display = lines.displayOffset(offset)
+            assertEquals(paragraph[offset], lines.text[display])
+            assertEquals(offset, lines.originalOffset(display))
+        }
+        assertEquals(paragraph.length, lines.originalOffset(lines.length))
+    }
+
+    @Test
+    fun `a sentence highlight covers one continuous display range`() {
+        val paragraph = "Mrs.\r\nMacauley was waiting. She held a letter."
+        val sentences = ranges(paragraph)
+        val lines = SentenceLineLayout.of(paragraph, sentences)
+
+        val first = lines.displayRange(sentences[0].first, sentences[0].last + 1)
+        assertNotNull(first)
+        assertEquals("Mrs. Macauley was waiting.", lines.text.substring(first!!))
+        assertTrue("highlight should not contain a line break", !lines.text.substring(first).contains('\n'))
+    }
 }

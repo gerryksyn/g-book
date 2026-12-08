@@ -30,9 +30,29 @@ import java.util.Locale
  */
 internal object TextSentences {
 
-    /** Unicode sentence boundaries for the book text. English rules also cover Indonesian prose. */
+    /**
+     * Unicode sentence boundaries for the book text. English rules also cover Indonesian prose.
+     * One instance per thread is reused: a large book can ask for boundaries thousands of times
+     * during import or migration, and creating a fresh ICU breaker each time made that work
+     * needlessly slow. `setText` resets the instance, and breakers are never shared across threads.
+     */
+    private val threadBreaker: ThreadLocal<BreakIterator> = ThreadLocal.withInitial {
+        BreakIterator.getSentenceInstance(Locale.ENGLISH)
+    }
     private val sentenceBreaker: BreakIterator
-        get() = BreakIterator.getSentenceInstance(Locale.ENGLISH)
+        get() = threadBreaker.get()!!
+
+    /**
+     * True for every character that should behave as an ordinary space for boundaries and layout.
+     *
+     * Plain whitespace, non-breaking spaces, narrow and thin spaces, a byte order mark and a zero
+     * width space all appear in real EPUB and TXT files where the author meant a word gap. The
+     * sentence tokenizer, the paragraph splitter and the line layout all need exactly this set, so
+     * it lives in one place instead of three copies drifting apart.
+     */
+    internal fun isSoftWhitespace(char: Char): Boolean =
+        char.isWhitespace() || char == '\u00A0' || char == '\u2007' ||
+            char == '\u202F' || char == '\uFEFF' || char == '\u200B'
 
     /**
      * Words whose trailing period does not end a sentence.
@@ -124,7 +144,7 @@ internal object TextSentences {
                         continue
                     }
                     val char = original[index]
-                    if (isSegmentationWhitespace(char)) {
+                    if (isSoftWhitespace(char)) {
                         includeGap(index, index + 1)
                         index++
                         continue
@@ -142,10 +162,6 @@ internal object TextSentences {
                 flushGap()
                 return SegmentationText(normalized.toString(), starts.toIntArray(), ends.toIntArray())
             }
-
-            private fun isSegmentationWhitespace(char: Char): Boolean =
-                char.isWhitespace() || char == '\u00A0' || char == '\u2007' ||
-                    char == '\u202F' || char == '\uFEFF' || char == '\u200B'
         }
 
         /** Maps a view range back to one continuous range in the source paragraph. */
@@ -185,6 +201,16 @@ internal object TextSentences {
         }
         return mergeProtectedBoundaries(view.normalized, raw)
             .mapNotNull(view::originalRange)
+    }
+
+    /**
+     * True when the period at [periodIndex] is part of a protected token rather than a real
+     * sentence end. Paragraph splitting uses this same abbreviation policy, so `Mrs.\nMacauley`
+     * cannot be broken into two paragraphs before this tokenizer ever sees it.
+     */
+    internal fun isAbbreviationEnd(text: String, periodIndex: Int): Boolean {
+        if (periodIndex !in text.indices || text[periodIndex] != '.') return false
+        return isAbbreviation(wordBefore(text, periodIndex))
     }
 
     /**
