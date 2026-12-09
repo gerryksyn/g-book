@@ -1,19 +1,20 @@
 package id.gerry.gbook.ui.share
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * The G-Book lockup is one word, not two elements.
  *
  * HouseBrandRow in MainActivity is the source of truth: the logo tile already draws the "G", the
- * wordmark starts at the hyphen, and the two sit flush. An explicit spacer used to creep into the
- * share cards, which made the finished and progress cards read as "[G] -Book" while the in-app
- * top bar read as "G-Book". These tests pin the flush lockup so it cannot silently drift again.
+ * wordmark starts at the hyphen, and the two sit flush. These tests pin the horizontal gap at
+ * zero and the vertical centre on the wordmark's cap height, so neither the exported PNG nor the
+ * Compose preview can drift back to a raised icon.
  */
 class BrandLockupTest {
 
-    private val iconSize = 72f
+    private val iconSize = BrandIconSize
 
     @Test
     fun wordmarkStartsExactlyWhereTheIconEnds() {
@@ -36,17 +37,40 @@ class BrandLockupTest {
     }
 
     @Test
-    fun shareCardIconMatchesTheWordmarkCapHeight() {
-        // The icon is sized to the cap height of the 72pt wordmark so it no longer looks smaller
-        // than the capital B in -Book. Drift from this value is visible on every shared card.
+    fun iconSizeMatchesTheWordmarkSize() {
+        // The icon is sized to the 72pt wordmark so it never reads smaller than the capital B.
         assertEquals(72f, iconSize, 0f)
+        assertEquals(72f, BrandWordmarkSize, 0f)
+    }
+
+    @Test
+    fun iconVisualCentreSitsOnTheWordmarkCapCentre() {
+        val baseline = brandBaseline
+        val capHeight = brandCapHeight()
+        val iconTop = brandIconTop(baseline)
+
+        assertEquals(baseline - capHeight / 2f, iconTop + iconSize / 2f, 0.01f)
+        assertEquals(50.4f, capHeight, 0.01f)
+    }
+
+    @Test
+    fun theIconMovesBelowTheOldBottomAlignedPosition() {
+        // Bottom alignment put the icon centre at baseline - 36. The cap centre is at
+        // baseline - 25.2, so the corrected frame has to move down by 10.8px.
+        val baseline = brandBaseline
+        val oldTop = baseline - iconSize
+        val newTop = brandIconTop(baseline)
+        val shift = newTop - oldTop
+
+        assertTrue(shift > 0f)
+        assertEquals(10.8f, shift, 0.01f)
+        assertEquals(brandIconVerticalShift(), shift, 0.01f)
     }
 
     @Test
     fun everyShareCardDrawsTheLockupAtTheSameBaseline() {
         // Progress, quote and finished cards all share drawBrandHeader, so one baseline keeps
         // the three story formats aligned when a user shares several in a row.
-        assertEquals(brandBaseline, brandBaseline, 0f)
         assertEquals(268f, brandBaseline, 0f)
     }
 }

@@ -25,6 +25,7 @@ import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.shareFinished
 import java.io.File
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -41,14 +42,57 @@ private const val ACCENT_2 = 0xFFE7B8FF.toInt()
 private const val WIDTH = 1080
 private const val HEIGHT = 1920
 
-/**
- * Hard ceiling for the progress card's bottom edge.
- *
- * With the old "Read with G-Book" footer gone, the card can use the space down to 1840px and
- * still keep an 80px safe margin on the 1920px story canvas. A long review may grow the card
- * up to here; the review's own font-size search keeps it from needing to.
- */
-private const val MaxCardBottom = 1840f
+/** Shared story geometry for the quote, progress and finished cards. */
+internal const val ShareCanvasWidth = 1080
+internal const val ShareCanvasHeight = 1920
+
+/** Side margin of every story card. Wider cards, still clear of the story UI's edges. */
+internal const val ShareCardMargin = 48f
+
+/** Bottom edge no card may cross, leaving a 64px safe margin on the 1920px canvas. */
+internal const val ShareCardBottomLimit = 1856f
+
+/** Where the progress/finished card and the quote card start. */
+internal const val ShareProgressCardTop = 320f
+internal const val ShareQuoteCardTop = 264f
+
+/** Inner padding and cover size, shared by the canvas renderer and the Compose preview. */
+internal const val ShareCardPad = 64f
+internal const val ShareCoverWidth = 320f
+internal const val ShareCoverHeight = 464f
+internal const val ShareTitleSize = 52f
+internal const val SharePercentSize = 128f
+
+/** Quote card geometry. The card starts higher and can use almost the whole safe height. */
+internal const val ShareQuoteHeaderHeight = 520f
+internal const val ShareQuoteMinCardBottom = 1420f
+internal const val ShareQuoteMaxSize = 66f
+internal const val ShareQuoteMinSize = 32f
+
+/** How a story card occupies the 9:16 canvas. All three kinds use the same side margins. */
+internal enum class StoryCardKind { Quote, Progress, Finished }
+
+/** One measured card boundary, shared by the renderer and the preview. */
+internal data class StoryCardFrame(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottomLimit: Float,
+    val width: Float
+)
+
+/** Card frame for [kind]. Finished and progress share a renderer, quote has its own top inset. */
+internal fun storyCardFrame(kind: StoryCardKind): StoryCardFrame {
+    val left = ShareCardMargin
+    val right = ShareCanvasWidth - ShareCardMargin
+    return StoryCardFrame(
+        left = left,
+        right = right,
+        top = if (kind == StoryCardKind.Quote) ShareQuoteCardTop else ShareProgressCardTop,
+        bottomLimit = ShareCardBottomLimit,
+        width = right - left
+    )
+}
 
 internal fun renderShareImage(context: Context, book: Book, review: String? = null): File? = runCatching {
     val targetDir = File(context.cacheDir, "share").apply { mkdirs() }
@@ -73,7 +117,7 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     // The cover bitmap is owned by CoverImageLoader's bounded cache; never recycle it here.
     bitmap.recycle()
     file
-}.onFailure { it.printStackTrace() }.getOrNull()
+}.getOrNull()
 
 internal fun shareProgress(context: Context, book: Book, review: String? = null) {
     val png = renderShareImage(context, book, review) ?: return
@@ -137,7 +181,7 @@ internal fun renderQuoteImage(
     // The cover bitmap is owned by CoverImageLoader's bounded cache; never recycle it here.
     bitmap.recycle()
     file
-}.onFailure { it.printStackTrace() }.getOrNull()
+}.getOrNull()
 
 /** Generates the quote card and immediately opens Android's native share picker. */
 internal fun shareQuote(
@@ -221,6 +265,85 @@ private fun drawBackdrop(canvas: Canvas, cover: Bitmap?) {
     })
 }
 
+/** How much room a review gets before the card reaches its safe bottom. */
+internal const val ReviewAvailableHeight = 620f
+
+/** Classification used to pick a review's starting type size and spacing. */
+internal enum class ReviewLength { Short, Medium, Long }
+
+/** Pure review block layout, shared by the canvas renderer and the Compose preview. */
+internal data class ReviewLayout(
+    val length: ReviewLength,
+    val textSize: Float,
+    val lineHeight: Float,
+    val maxLines: Int,
+    val labelGap: Float,
+    val labelToBody: Float,
+    val floor: Float,
+    val estimatedLines: Int
+)
+
+/**
+ * Chooses a review size from its word count and the height the card can spare.
+ *
+ * Short reviews stay large and compact, medium ones step down, and long ones start small enough
+ * to keep the whole paragraph inside the card. The renderer still measures the real wrapped text
+ * afterwards, so this is a starting plan rather than a substitute for font metrics.
+ */
+internal fun reviewLayout(
+    wordCount: Int,
+    availableHeight: Float = ReviewAvailableHeight,
+    columnWidth: Float = 840f
+): ReviewLayout {
+    val count = wordCount.coerceAtLeast(0)
+    val length = when {
+        count <= 18 -> ReviewLength.Short
+        count <= 70 -> ReviewLength.Medium
+        else -> ReviewLength.Long
+    }
+    var size = when (length) {
+        ReviewLength.Short -> 46f
+        ReviewLength.Medium -> 38f
+        ReviewLength.Long -> 24f
+    }
+    val lineFactor = 1.36f
+    fun linesAt(textSize: Float): Int {
+        val charsPerLine = maxOf(6f, columnWidth / (textSize * 0.52f))
+        return maxOf(1, ceil(count / charsPerLine).toInt())
+    }
+    var lines = linesAt(size)
+    while (size > 24f && (lines * size * lineFactor > availableHeight.coerceAtLeast(1f) || lines > 16)) {
+        size -= 2f
+        lines = linesAt(size)
+    }
+    val fitting = maxOf(1, (availableHeight / (size * lineFactor)).toInt())
+    return ReviewLayout(
+        length = length,
+        textSize = size,
+        lineHeight = size * lineFactor,
+        maxLines = 16,
+        labelGap = when (length) {
+            ReviewLength.Short -> 44f
+            ReviewLength.Medium -> 50f
+            ReviewLength.Long -> 56f
+        },
+        labelToBody = when (length) {
+            ReviewLength.Short -> 32f
+            ReviewLength.Medium -> 36f
+            ReviewLength.Long -> 40f
+        },
+        floor = 12f,
+        estimatedLines = minOf(lines, fitting)
+    )
+}
+
+/** Word count of a review after the same whitespace normalisation the renderer uses. */
+internal fun reviewWordCount(review: String?): Int {
+    val trimmed = review.orEmpty().trim()
+    if (trimmed.isEmpty()) return 0
+    return trimmed.split(Regex("\\s+")).count { it.isNotEmpty() }
+}
+
 /**
  * Space between the logo tile and the wordmark, in canvas pixels.
  *
@@ -232,6 +355,45 @@ internal const val brandLockupGap = 0f
 
 /** Baseline every share card draws the lockup on, so all three formats line up. */
 internal const val brandBaseline = 268f
+
+/** Wordmark and icon sizes, shared by the canvas renderer and the Compose preview. */
+internal const val BrandWordmarkSize = 72f
+internal const val BrandIconSize = 72f
+
+/**
+ * Cap height of the serif wordmark as a share of its text size.
+ *
+ * Android's Paint exposes ascent and descent, not cap height, so a fixed ratio is the only value
+ * the canvas and the preview can agree on. 0.70 is close to the cap height of the device serif
+ * face at this size and keeps the icon's visual centre on the capital B rather than the line box.
+ */
+internal const val BrandCapHeightRatio = 0.70f
+
+/** Height of the capital letters in a wordmark of [textSize]. */
+internal fun brandCapHeight(textSize: Float = BrandWordmarkSize): Float = textSize * BrandCapHeightRatio
+
+/**
+ * Top of the icon frame that centres the artwork on the wordmark's cap-height centre.
+ *
+ * Bottom-aligning the frame to the baseline put the icon 10.8px too high. Centring the icon and
+ * the cap band on the same line is what makes "-Book" read as one word with its logo.
+ */
+internal fun brandIconTop(
+    baseline: Float,
+    iconSize: Float = BrandIconSize,
+    capHeight: Float = brandCapHeight()
+): Float = baseline - (capHeight + iconSize) / 2f
+
+/**
+ * Downward shift of the icon in the Compose preview.
+ *
+ * The preview uses a centred Row, so it cannot position against a text baseline. Applying this
+ * same delta to the badge gives the preview the alignment the exported PNG actually has.
+ */
+internal fun brandIconVerticalShift(
+    iconSize: Float = BrandIconSize,
+    capHeight: Float = brandCapHeight()
+): Float = (iconSize - capHeight) / 2f
 
 /** Left edge of the icon frame once the whole lockup is centred on [canvasWidth]. */
 internal fun brandHeaderStartX(iconSize: Float, wordWidth: Float, canvasWidth: Int): Float =
@@ -249,21 +411,19 @@ internal fun brandWordX(startX: Float, iconSize: Float): Float = startX + iconSi
 private fun drawBrandHeader(context: Context, canvas: Canvas) {
     val word = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ACCENT
-        textSize = 72f
+        textSize = BrandWordmarkSize
         typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
         setShadowLayer(14f, 0f, 4f, 0x80000000.toInt())
     }
     val wordWidth = word.measureText("-Book")
-    // Size the icon to match the cap height of the 72pt wordmark. The previous 62px tile made
-    // the G-Book logo read smaller than the capital B in -Book on the share cards.
-    val iconSize = 72f
+    val iconSize = BrandIconSize
     val startX = brandHeaderStartX(iconSize = iconSize, wordWidth = wordWidth, canvasWidth = WIDTH)
     val baseline = brandBaseline
 
     val logo = decodeResourceSampled(context, R.drawable.ic_logo, 240, 240)
-    // The icon frame is bottom-aligned with the text baseline so the logo sits on the same line
-    // the wordmark does. The extra 12f offset used before sat the icon below the wordmark.
-    val iconTop = baseline - iconSize
+    // Centre the icon on the wordmark's cap band. The old bottom-aligned frame put its visual
+    // centre above the dash and capital B, which read as a raised icon rather than one lockup.
+    val iconTop = brandIconTop(baseline, iconSize)
     val icon = RectF(startX, iconTop, startX + iconSize, iconTop + iconSize)
     if (logo != null) {
         canvas.drawBitmap(
@@ -298,16 +458,17 @@ private fun drawProgressPanel(
     finished: Boolean,
     review: String? = null
 ) {
-    val pad = 56f
-    val cardLeft = 72f
-    val cardRight = WIDTH - 72f
-    val cardTop = 384f
+    val frame = storyCardFrame(if (finished) StoryCardKind.Finished else StoryCardKind.Progress)
+    val pad = ShareCardPad
+    val cardLeft = frame.left
+    val cardRight = frame.right
+    val cardTop = frame.top
     val contentLeft = cardLeft + pad
     val contentRight = cardRight - pad
     val contentWidth = contentRight - contentLeft
 
-    val coverWidth = 296f
-    val coverHeight = 424f
+    val coverWidth = ShareCoverWidth
+    val coverHeight = ShareCoverHeight
     val coverRect = RectF(contentLeft, cardTop + pad, contentLeft + coverWidth, cardTop + pad + coverHeight)
     val metaLeft = coverRect.right + 46f
     val metaRight = contentRight
@@ -315,7 +476,7 @@ private fun drawProgressPanel(
     // ---- measure: title ----------------------------------------------------------
     val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
-        textSize = 46f
+        textSize = 52f
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
     val titleLines = layoutLines(book.title.ifBlank { "Untitled" }, titlePaint, contentWidth, 2)
@@ -331,36 +492,33 @@ private fun drawProgressPanel(
     val dividerGap = 46f
     val titleGap = 64f
     val authorGap = 44f
-    val reviewLabelGap = 48f
-    val reviewLabelToBody = 34f
 
     // ---- measure: review ---------------------------------------------------------
-    // The review gets the same dynamic scaling as the Share Quote card: try the largest size,
-    // and step down until the whole review fits the line and height budget. Before this, a long
-    // review was hard-capped at six 40f lines, so anything longer was silently ellipsized —
-    // the reader's own words, cut off. Shrinking first is what lets a full paragraph fit.
+    // Word count picks the starting size and spacing; real font metrics decide the final wrap.
+    // A short note stays bold, a long one shrinks and the card grows instead of clipping it.
     val hasReview = !review.isNullOrBlank()
     val reviewBody = review.orEmpty().replace(Regex("\\s+"), " ").trim()
+    val reviewPlan = reviewLayout(reviewWordCount(review))
+    val reviewLabelGap = reviewPlan.labelGap
+    val reviewLabelToBody = reviewPlan.labelToBody
     val reviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFF3EDF7.toInt()
         typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
     }
     val reviewColumnWidth = contentWidth - 34f
-    // Room the review block may occupy. The card may grow past its natural height up to the
-    // safe-area limit, but no further — the story canvas keeps an 80px bottom margin.
-    val reviewBlockFloor = 12f
+    val reviewBlockFloor = reviewPlan.floor
     // The block starts below title + author; everything from there to the safe-area limit is
     // available. `wrapText` is measured with the same paint used to draw.
     val reviewTopOffset = coverHeight + dividerGap + titleGap +
         titleLines.size * titleLineHeight + authorGap +
         reviewLabelGap + reviewLabelToBody
-    val maxReviewHeight = (MaxCardBottom - (cardTop + pad + reviewTopOffset + reviewBlockFloor))
+    val maxReviewHeight = (ShareCardBottomLimit - (cardTop + pad + reviewTopOffset + reviewBlockFloor))
         .coerceAtLeast(0f)
 
-    val maxReviewSize = 40f
-    val minReviewSize = 22f
-    val reviewLineFactor = 1.40f
-    val maxReviewLines = 14
+    val maxReviewSize = reviewPlan.textSize
+    val minReviewSize = 24f
+    val reviewLineFactor = 1.36f
+    val maxReviewLines = reviewPlan.maxLines
 
     var reviewSize = maxReviewSize
     var reviewLines: List<String> = emptyList()
@@ -403,7 +561,7 @@ private fun drawProgressPanel(
         titleLines.size * titleLineHeight + authorGap + reviewBlockHeight
     // Never taller than the safe area allows, even if a pathological review slipped through the
     // sizing loop above.
-    val cardBottom = (cardTop + pad + contentHeight + pad).coerceAtMost(MaxCardBottom)
+    val cardBottom = (cardTop + pad + contentHeight + pad).coerceAtMost(ShareCardBottomLimit)
     val card = RectF(cardLeft, cardTop, cardRight, cardBottom)
     val radius = 56f
 
@@ -432,7 +590,7 @@ private fun drawProgressPanel(
     // ---- stats column ------------------------------------------------------------
     // The stats block is centred against the cover rather than pinned to its top, so the column
     // does not leave a dead gap under the chapter line on tall covers.
-    val metaBlockHeight = 302f
+    val metaBlockHeight = 342f
     val metaTop = coverRect.top + (coverHeight - metaBlockHeight) / 2f
     val metaCenter = (metaLeft + metaRight) / 2f
     val percentText = if (finished) "100%" else "${progress.percent}%"
@@ -440,8 +598,8 @@ private fun drawProgressPanel(
         canvas = canvas,
         text = percentText,
         color = ACCENT,
-        size = 116f,
-        baselineY = metaTop + 118f,
+        size = SharePercentSize,
+        baselineY = metaTop + 132f,
         style = Typeface.NORMAL,
         centerX = metaCenter
     )
@@ -449,14 +607,14 @@ private fun drawProgressPanel(
         canvas = canvas,
         text = if (finished) "COMPLETE" else "READ",
         color = 0xFFE9DCFF.toInt(),
-        size = 30f,
-        baselineY = metaTop + 168f,
+        size = 32f,
+        baselineY = metaTop + 186f,
         style = Typeface.BOLD,
         centerX = metaCenter
     )
     drawProgressBar(
         canvas = canvas,
-        rect = RectF(metaLeft, metaTop + 204f, metaRight, metaTop + 240f),
+        rect = RectF(metaLeft, metaTop + 222f, metaRight, metaTop + 262f),
         fraction = if (finished) 1f else progress.fraction,
         showBookmark = !finished
     )
@@ -470,10 +628,10 @@ private fun drawProgressPanel(
         text = infoText,
         color = 0xFFF7EBDD.toInt(),
         anchorX = metaRight,
-        topY = metaTop + 264f,
+        topY = metaTop + 288f,
         maxWidth = metaRight - metaLeft,
-        maxHeight = 76f,
-        baseSize = 32f,
+        maxHeight = 92f,
+        baseSize = 34f,
         typeface = Typeface.SERIF,
         alignment = Paint.Align.RIGHT
     )
@@ -511,14 +669,14 @@ private fun drawProgressPanel(
         )
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ACCENT
-            textSize = 26f
+            textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("MY REVIEW", contentLeft + 26f, y - 6f, labelPaint)
+        canvas.drawText("MY REVIEW", contentLeft + 30f, y - 6f, labelPaint)
 
         y += reviewLabelToBody
         reviewLines.forEach { line ->
-            canvas.drawText(line, contentLeft + 26f, y, reviewPaint)
+            canvas.drawText(line, contentLeft + 30f, y, reviewPaint)
             y += reviewLineHeight
         }
     }
@@ -594,26 +752,27 @@ private fun drawQuotePanel(
         setShadowLayer(6f, 0f, 2f, 0x88000000.toInt())
     }
 
-    val cardTop = 290f
-    val cardLeft = 54f
-    val cardRight = WIDTH - 54f
+    val frame = storyCardFrame(StoryCardKind.Quote)
+    val cardTop = frame.top
+    val cardLeft = frame.left
+    val cardRight = frame.right
     val cardRadius = 58f
-    val headerDividerY = cardTop + 502f
-    val quoteLeft = cardLeft + 78f
-    val quoteWidth = cardRight - 78f - quoteLeft
+    val headerDividerY = cardTop + ShareQuoteHeaderHeight
+    val quoteLeft = cardLeft + 88f
+    val quoteWidth = cardRight - 88f - quoteLeft
 
     // Vertical budget: everything below the header, minus the attribution block and padding.
-    val attributionHeight = 150f
-    val quoteTopGap = 48f
-    val quoteBottomGap = 32f
+    val attributionHeight = 160f
+    val quoteTopGap = 56f
+    val quoteBottomGap = 40f
     // Keeps short one- and two-line quotes from hugging the divider: the card stays tall
     // enough that the centred quote always has real breathing room above and below.
-    val minCardBottom = 1250f
-    val maxCardBottom = 1720f
+    val minCardBottom = ShareQuoteMinCardBottom
+    val maxCardBottom = ShareCardBottomLimit
     val maxQuoteHeight = maxCardBottom - attributionHeight - quoteBottomGap - headerDividerY - quoteTopGap
 
-    val maxSize = 60f
-    val minSize = 30f
+    val maxSize = ShareQuoteMaxSize
+    val minSize = ShareQuoteMinSize
     val lineFactor = 1.36f
     // A story card is not a page: past a dozen lines the type stops reading as a quote and starts
     // reading as a wall of text, which is exactly what "cramped" looked like. Beyond this the
@@ -664,7 +823,7 @@ private fun drawQuotePanel(
     })
 
     // ---- book context header (fixed height, so the quote area always starts at the same y) ----
-    val coverRect = RectF(card.left + 58f, card.top + 64f, card.left + 318f, card.top + 454f)
+    val coverRect = RectF(card.left + 64f, card.top + 64f, card.left + 364f, card.top + 484f)
     if (cover != null) {
         drawRoundedBitmap(canvas, cover, coverRect, 18f)
     } else {
@@ -683,7 +842,7 @@ private fun drawQuotePanel(
     })
 
     val metaLeft = coverRect.right + 46f
-    val metaRight = card.right - 58f
+    val metaRight = card.right - 64f
     val metaCenter = (metaLeft + metaRight) / 2f
     val finished = shareFinished(book, progress)
 
@@ -692,20 +851,20 @@ private fun drawQuotePanel(
     drawCenteredText(
         canvas,
         if (finished) "100%" else "${progress.percent}%",
-        ACCENT, 104f, card.top + 148f, Typeface.NORMAL, metaCenter
+        ACCENT, 112f, card.top + 156f, Typeface.NORMAL, metaCenter
     )
     drawCenteredText(
         canvas,
         if (finished) "COMPLETE" else "READ",
-        0xFFE9DCFF.toInt(), 28f, card.top + 198f, Typeface.BOLD, metaCenter
+        0xFFE9DCFF.toInt(), 30f, card.top + 210f, Typeface.BOLD, metaCenter
     )
     drawConceptProgressBar(
         canvas,
-        RectF(metaLeft, card.top + 228f, metaRight, card.top + 282f),
+        RectF(metaLeft, card.top + 240f, metaRight, card.top + 296f),
         if (finished) 1f else progress.fraction,
         showBookmark = !finished
     )
-    val chapterTop = card.top + 306f
+    val chapterTop = card.top + 322f
     drawFittedChapterTitle(
         canvas = canvas,
         text = progress.chapterTitle,

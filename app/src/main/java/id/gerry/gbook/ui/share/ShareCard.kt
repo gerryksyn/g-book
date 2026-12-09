@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,11 +71,13 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     val progress = readingProgress(book)
     val finished = shareFinished(book, progress)
     val hasReview = !review.isNullOrBlank()
+    val frame = storyCardFrame(if (finished) StoryCardKind.Finished else StoryCardKind.Progress)
+    val reviewPlan = reviewLayout(reviewWordCount(review))
 
     Box(
         Modifier
             .fillMaxWidth()
-            .height(p(1920f))
+            .heightIn(min = p(ShareCanvasHeight.toFloat()))
             .clip(RoundedCornerShape(p(56f)))
             .background(
                 Brush.verticalGradient(
@@ -111,30 +115,34 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 .padding(top = p(206f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BookLogoBadge(p(72f))
+            // Same cap-height correction as drawBrandHeader. Without it the preview showed a
+            // level lockup while the exported PNG showed the icon sitting above the dash.
+            Box(Modifier.offset(y = p(brandIconVerticalShift()))) {
+                BookLogoBadge(p(BrandIconSize))
+            }
             // Flush lockup, driven by the same brandLockupGap the canvas renderer uses, so the
             // preview and the exported PNG cannot drift apart. HouseBrandRow in MainActivity is
             // the reference: the tile draws the "G", the hyphen carries its own left bearing, and
             // any explicit gap reads as a broken word.
             Spacer(Modifier.width(brandLockupGap.dp))
-            Text("-Book", color = accent, fontSize = fs(72f), fontFamily = FontFamily.Serif)
+            Text("-Book", color = accent, fontSize = fs(BrandWordmarkSize), fontFamily = FontFamily.Serif)
         }
 
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = p(384f))
-                .fillMaxWidth(0.867f)
+                .padding(top = p(frame.top))
+                .fillMaxWidth(frame.width / ShareCanvasWidth)
                 .clip(RoundedCornerShape(p(56f)))
                 .background(Color(0xF20B0910))
                 .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(p(56f)))
-                .padding(p(56f))
+                .padding(p(ShareCardPad))
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .width(p(296f))
-                        .height(p(424f))
+                        .width(p(ShareCoverWidth))
+                        .height(p(ShareCoverHeight))
                         .clip(RoundedCornerShape(p(14f)))
                         .background(Color(0xFF3A2B55)),
                     contentAlignment = Alignment.Center
@@ -158,9 +166,9 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                     Text(
                         if (finished) "100%" else "${progress.percent}%",
                         color = accent,
-                        fontSize = fs(116f),
+                        fontSize = fs(SharePercentSize),
                         fontFamily = FontFamily.Serif,
-                        lineHeight = fs(126f)
+                        lineHeight = fs(SharePercentSize * 1.1f)
                     )
                     Text(
                         if (finished) "COMPLETE" else "READ",
@@ -195,7 +203,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             Text(
                 book.title.ifBlank { "Untitled" },
                 color = Color.White,
-                fontSize = fs(46f),
+                fontSize = fs(ShareTitleSize),
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Serif,
                 maxLines = 2,
@@ -213,31 +221,33 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
 
             if (hasReview) {
                 // No divider above the review block: the old rule read as a footer separator.
-                Spacer(Modifier.height(p(48f)))
+                // Spacing, type size and the accent bar all follow the same review plan the
+                // exported PNG uses, so a long review no longer clips in the preview.
+                Spacer(Modifier.height(p(reviewPlan.labelGap)))
                 Text(
                     "MY REVIEW",
                     color = accent,
-                    fontSize = fs(26f),
+                    fontSize = fs(28f),
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
-                Spacer(Modifier.height(p(34f)))
+                Spacer(Modifier.height(p(reviewPlan.labelToBody)))
                 Row {
                     Box(
                         Modifier
                             .width(p(6f))
-                            .height(p(110f))
+                            .height(p(reviewPlan.lineHeight * minOf(reviewPlan.estimatedLines, 4)))
                             .background(accent, RoundedCornerShape(p(3f)))
                     )
-                    Spacer(Modifier.width(p(26f)))
+                    Spacer(Modifier.width(p(30f)))
                     Text(
                         review.orEmpty().trim(),
                         color = Color(0xFFF3EDF7),
-                        fontSize = fs(40f),
-                        lineHeight = fs(56f),
+                        fontSize = fs(reviewPlan.textSize),
+                        lineHeight = fs(reviewPlan.lineHeight),
                         fontFamily = FontFamily.Serif,
                         fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                        maxLines = 6,
+                        maxLines = reviewPlan.maxLines,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

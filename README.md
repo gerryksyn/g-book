@@ -4,9 +4,9 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.0.apk](docs/assets/apk/G-Book-v1.1.0.apk) · 10.3 MB · Android 8.0+
+**Download:** [G-Book-v1.1.1.apk](docs/assets/apk/G-Book-v1.1.1.apk) · 10.3 MB · Android 8.0+
 
-<img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
+<img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
 ---
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.0 (versionCode 42) |
+| Version | 1.1.1 (versionCode 43) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 10.3 MB |
-| SHA-256 | `c86851e9b71c362886c0b4713af5a5cfc59c5be79b0fe6e892df1d0fd2d660ac` |
+| SHA-256 | `803536e474d5b67de8d35492ecf8fc91cf87b2a80589b0cfb285f5f733ed16f1` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,8 @@ Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.1.1**: The G-Book icon on the Quote, Reading Progress and Finished share cards now sits on the same optical centre as the dash and the capital B in -Book, while the lockup stays flush with no gap. All three story cards are larger and bolder, with wider panels, bigger covers and cleaner margins. The Finished card now sizes its review block from word count, so a short note stays punchy and a long one grows into the available space without clipping. The Library and Stats screenshots in the README and on the landing page are updated to the current AMOLED dark UI.
 
 **1.1.0**: G-Book is now an EPUB-only reader. PDFBox and every PDF importer, reflow path and metadata
 scan are gone, and the picker accepts EPUB files only. If an older library still has a PDF entry,
