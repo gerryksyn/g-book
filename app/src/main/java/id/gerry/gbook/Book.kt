@@ -91,6 +91,33 @@ data class BookImage(
 /** Where an image sits relative to its anchor paragraph. */
 enum class ImagePlacement { Before, After }
 
+/** Only EPUB books can be imported since v1.1.0. The extension check is the real gate. */
+internal val SUPPORTED_IMPORT_EXTENSIONS = setOf("epub")
+
+/**
+ * True when a picked file name is an EPUB. Kept as a pure function so the import rule can be
+ * tested without an Android runtime, and so the picker and the store use the same definition.
+ */
+internal fun isSupportedImportName(displayName: String?): Boolean =
+    displayName?.substringAfterLast('.', "")?.lowercase() in SUPPORTED_IMPORT_EXTENSIONS
+
+/**
+ * True when a saved library entry was imported as an EPUB.
+ *
+ * Books from v1.0.2 and earlier may still carry a PDF, TXT or HTML entry. Those entries are
+ * hidden from every surface that reads [GBookStore.books], while the underlying JSON and all
+ * EPUB progress are left alone. Accepting the legacy MIME spelling costs nothing and protects
+ * entries written by an early build that stored the type instead of the short format name.
+ */
+internal fun isEpubLibraryBook(book: Book): Boolean {
+    val format = book.format.trim()
+    return format.equals("EPUB", ignoreCase = true) ||
+        format.equals("application/epub+zip", ignoreCase = true)
+}
+
+/** Saved entries that G-Book v1.1.0 can open, in their stored order. */
+internal fun epubLibraryBooks(books: List<Book>): List<Book> = books.filter(::isEpubLibraryBook)
+
 data class Book(
     val id: String,
     val title: String,

@@ -926,7 +926,7 @@ private fun EmptyLibrary() {
         Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(84.dp))
         Spacer(Modifier.height(24.dp))
         Text("Your library is empty", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        Text("Tap + below to add an EPUB, PDF, TXT or HTML book", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text("Tap + below to add an EPUB book", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
@@ -937,7 +937,7 @@ private fun EmptyCategory() {
         Spacer(Modifier.height(16.dp))
         Text("Nothing here yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text(
-            "Move books here from another tab or import a new book",
+            "Move books here from another tab or import a new EPUB",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center

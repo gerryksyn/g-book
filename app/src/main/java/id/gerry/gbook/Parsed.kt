@@ -16,16 +16,6 @@ internal sealed class ParsedBook {
     open val images: List<BookImage> = emptyList()
 }
 
-/** Flat file (TXT/HTML) or PDF result. */
-internal data class ParsedText(
-    override val rawText: String,
-    override val title: String? = null,
-    override val author: String? = null,
-    override val coverPath: String? = null,
-    override val chapters: List<Chapter> = emptyList(),
-    override val images: List<BookImage> = emptyList()
-) : ParsedBook()
-
 /** Structured EPUB result with metadata + cover. */
 internal data class ParsedEbook(
     override val rawText: String,

@@ -312,7 +312,7 @@ private fun AppHost(
                 pendingImportUri = null
                 importBusy = true
                 Thread {
-                    // A malformed EPUB/PDF used to throw inside this thread, which left importBusy
+                    // A malformed EPUB used to throw inside this thread, which left importBusy
                     // stuck on forever and made the Import button silently dead until restart.
                     // Everything is funnelled through runCatching so the flag always clears.
                     val outcome = runCatching {
@@ -334,7 +334,7 @@ private fun AppHost(
                         } else {
                             Toast.makeText(
                                 activity,
-                                "That file could not be imported. G-Book reads EPUB, PDF, TXT and HTML.",
+                                "That file could not be imported. G-Book reads EPUB files only.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
@@ -487,13 +487,10 @@ private fun AppHost(
                                                 importLauncher.launch(
                                                     arrayOf(
                                                         "application/epub+zip",
-                                                        "application/pdf",
-                                                        "text/plain",
-                                                        "text/html",
-                                                        // Some providers report EPUB/PDF as
+                                                        // Some providers report an EPUB as
                                                         // octet-stream; the extension check in
-                                                        // GBookStore is the real filter.
-                                                        "*/*"
+                                                        // GBookStore is the final EPUB-only filter.
+                                                        "application/octet-stream"
                                                     )
                                                 )
                                             }

@@ -21,6 +21,11 @@ Steps 5–6 are a hard gate. Never push, publish, tag, or edit the live page bef
 the phone test. A build that compiles is not a build that works, and an unapproved release cannot
 be quietly undone once it is live.
 
+The only exception is an explicit instruction in the request to skip the phone check and publish
+directly. That instruction overrides this gate for that release. Say so plainly in the release
+notes, keep every build, test and checksum check, and flag that real-device verification is still
+pending.
+
 `releases/` is git-ignored on purpose: it holds phone-test candidates, not published artifacts.
 Only one APK lives in `docs/assets/apk/` at a time — old ones stay recoverable in git history.
 

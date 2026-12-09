@@ -25,8 +25,8 @@ import java.util.zip.ZipFile
  * Persistence + import layer for G-Book. Holds the library as JSON in SharedPreferences and the
  * parsed files under [filesDir]/books.
  *
- * Requirement 1 (cover art): import attempts to extract the embedded cover (EPUB cover image, or
- * PDF first page rendered). When there is none locally, [importBookFrom] falls back to the internet
+ * Requirement 1 (cover art): import attempts to extract the embedded EPUB cover image. When there
+ * is none locally, [importBookFrom] falls back to the internet
  * (Google Books by title + author) and reports the saved cover path through [onCoverDownloaded],
  * which the caller invokes on the main thread.
  */
@@ -105,7 +105,12 @@ class GBookStore(private val context: Context) {
 
     // ---- books CRUD -------------------------------------------------------------------
 
-    fun books(): List<Book> = synchronized(BOOKS_LOCK) { readBooksLocked() }
+    /**
+     * EPUB-only view of the library. Legacy PDF, TXT and HTML entries stay in the saved JSON so
+     * nothing is destroyed on upgrade, but no screen or playback surface can open them. Filtering
+     * here, at the single read boundary, also keeps a stale "last read" id from opening a PDF.
+     */
+    fun books(): List<Book> = synchronized(BOOKS_LOCK) { epubLibraryBooks(readBooksLocked()) }
 
     /**
      * Starts the one-time remap on a background thread.
@@ -117,10 +122,7 @@ class GBookStore(private val context: Context) {
      */
     private fun startLibraryMigrations() {
         val paragraphVersion = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0)
-        val authorVersion = prefs.getInt(PDF_AUTHOR_VERSION, 0)
-        if (paragraphVersion >= PARAGRAPH_PARSER_VERSION_CURRENT &&
-            authorVersion >= PDF_AUTHOR_VERSION_CURRENT
-        ) {
+        if (paragraphVersion >= PARAGRAPH_PARSER_VERSION_CURRENT) {
             Log.i(TAG, "Library migrations already current")
             return
         }
@@ -131,9 +133,7 @@ class GBookStore(private val context: Context) {
         Log.i(TAG, "Starting library migrations in background")
         Thread {
             try {
-                // Sequential: both migrations write the same books JSON.
                 migrateParagraphParser()
-                migratePdfAuthors()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -143,51 +143,6 @@ class GBookStore(private val context: Context) {
             name = "gbook-library-migration"
             isDaemon = true
         }.start()
-    }
-
-    /**
-     * Fills in authors for PDFs imported before author discovery existed. The source PDF is kept
-     * next to the extracted text, so metadata can be re-read without re-importing the book. Only
-     * the author string changes: text, chapter indexes, images and reading position are copied
-     * through untouched. The version flag is committed in the same editor as the books.
-     */
-    private fun migratePdfAuthors() {
-        if (prefs.getInt(PDF_AUTHOR_VERSION, 0) >= PDF_AUTHOR_VERSION_CURRENT) return
-        val startedAt = System.currentTimeMillis()
-        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
-        val candidates = stored.filter {
-            it.format.equals("PDF", ignoreCase = true) && isGenericAuthor(it.author)
-        }
-        if (candidates.isEmpty()) {
-            prefs.edit().putInt(PDF_AUTHOR_VERSION, PDF_AUTHOR_VERSION_CURRENT).commit()
-            Log.i(TAG, "PDF author migration found no candidates")
-            return
-        }
-        val refreshed = candidates.map { book ->
-            val source = File(booksDir, "${book.id}.pdf")
-            if (!source.exists()) return@map book
-            // Older imports renamed the source to the book id, so the original filename only
-            // survives in the title when the PDF had no authored title. Use it as the last hint.
-            val found = runCatching { PdfBookParser.extractAuthor(context, source) }.getOrNull()
-                ?: authorFromFilename(book.title)
-            if (found.isNullOrBlank()) book else book.copy(author = found)
-        }
-        val merged = stored.map { book -> refreshed.firstOrNull { it.id == book.id } ?: book }
-        val committed = synchronized(BOOKS_LOCK) {
-            val latest = readBooksLocked()
-            if (latest != stored) {
-                Log.i(TAG, "PDF author migration skipped: library changed during parse")
-                false
-            } else {
-                writeBooksLocked(merged, synchronous = true, markAuthorVersion = true)
-            }
-        }
-        if (committed) libraryRevision.value++
-        Log.i(
-            TAG,
-            "PDF author migration ${if (committed) "complete" else "deferred"} for " +
-                "${candidates.size} book(s) in ${System.currentTimeMillis() - startedAt}ms"
-        )
     }
 
     /**
@@ -379,8 +334,7 @@ class GBookStore(private val context: Context) {
     private fun writeBooksLocked(
         books: List<Book>,
         synchronous: Boolean,
-        markParserVersion: Boolean = false,
-        markAuthorVersion: Boolean = false
+        markParserVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -424,9 +378,6 @@ class GBookStore(private val context: Context) {
         val editor = prefs.edit().putString("books", array.toString())
         if (markParserVersion) {
             editor.putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT)
-        }
-        if (markAuthorVersion) {
-            editor.putInt(PDF_AUTHOR_VERSION, PDF_AUTHOR_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -499,9 +450,9 @@ class GBookStore(private val context: Context) {
     fun importBookFrom(uri: Uri, category: BookCategory = BookCategory.CurrentlyReading, onCoverDownloaded: (Book) -> Unit = {}): Book? {
         val id = UUID.randomUUID().toString()
         val displayName = queryName(context, uri)
-        val lower = displayName.lowercase()
-        val ext = lower.substringAfterLast('.', "book").lowercase()
-        if (ext !in IMPORTABLE_EXTS) return null
+        // EPUB only. A mislabeled picker result is rejected before any file is copied.
+        if (!isSupportedImportName(displayName)) return null
+        val ext = "epub"
 
         val source = File(booksDir, "$id.$ext")
         try {
@@ -512,16 +463,11 @@ class GBookStore(private val context: Context) {
             return null
         }
 
-        // Parsing is defensive on purpose: a corrupt EPUB (bad zip, missing OPF) or an encrypted
-        // PDF throws deep inside the parsers. Returning null here lets the caller show a clear
-        // message and reset its busy flag instead of dying on a background thread.
+        // A corrupt EPUB (bad zip, missing OPF) throws deep inside the parser. Returning null here
+        // lets the caller show a clear message and reset its busy flag instead of dying on a
+        // background thread.
         val parsed: ParsedBook = runCatching {
-            when (ext) {
-                "epub" -> parseEpub(source, id)
-                "pdf" -> parsePdf(source, id, displayName)
-                "html", "htm", "xhtml" -> ParsedText(stripHtml(source.readText()))
-                else -> ParsedText(source.readText())
-            }
+            parseEpub(source, id)
         }.getOrElse {
             runCatching { source.delete() }
             return null
@@ -1016,13 +962,6 @@ class GBookStore(private val context: Context) {
         }
     }
 
-    // ---- PDF --------------------------------------------------------------------------
-
-    private fun parsePdf(file: File, id: String, displayName: String): ParsedText =
-        // The source was copied to an id-named file before parsing. Pass the picked file's name
-        // through so the "Title (Author).pdf" fallback can still use it.
-        PdfBookParser.parse(context, file, id, booksDir, displayName)
-
     // ---- covers -----------------------------------------------------------------------
 
     private fun coverFileFor(id: String): File = File(booksDir, "$id-cover.jpg")
@@ -1091,14 +1030,10 @@ class GBookStore(private val context: Context) {
         /** Bumped when persisted paragraph indexes need remapping onto a new splitter. */
         const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
         const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
-        /** Set once PDF authors have been re-read from metadata for older books. */
-        const val PDF_AUTHOR_VERSION = "pdf_author_version"
-        const val PDF_AUTHOR_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val PARAGRAPH_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
-        val IMPORTABLE_EXTS = setOf("epub", "pdf", "txt", "html", "htm", "xhtml")
         /** Bound on inline illustrations per book, so a plate-heavy import cannot run away. */
         const val MAX_INLINE_IMAGES = 150
         val COVER_IMAGE_EXTS = listOf(".jpg", ".jpeg", ".png", ".webp")

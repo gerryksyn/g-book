@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.0.2.apk](docs/assets/apk/G-Book-v1.0.2.apk) · 18.8 MB · Android 8.0+
+**Download:** [G-Book-v1.1.0.apk](docs/assets/apk/G-Book-v1.1.0.apk) · 10.3 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -12,9 +12,9 @@ follows the voice, and an interface that does not look a decade old.
 
 ## What it is
 
-G-Book is a native Android reading app with auto-playing text to speech built in. The
-highlight follows the sentence being spoken, the type scales to 44sp, EPUB and PDF both
-open with inline images, and the interface is meant to look like something built this decade.
+G-Book is a native Android EPUB reader with auto-playing text to speech built in. The
+highlight follows the sentence being spoken, the type scales to 44sp, inline images open
+full screen, and the interface is meant to look like something built this decade.
 
 It is for anyone who would rather listen than squint, and for the readers who need large
 type to read at all. Those are the same app, not two of them.
@@ -48,10 +48,10 @@ why it suits people who never touch an accessibility setting.
   so the page stays readable at 44sp.
 - **True black, real contrast.** AMOLED-black surface by default, with an ink-on-paper
   high-contrast mode when you want the opposite.
-- **EPUB done right.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF
-  spine decides reading order, chapter anchors are exact, and malformed files still open.
-- **PDF, too.** Text is extracted for reading and speaking, with the first page rendered
-  as the cover.
+- **EPUB only.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF spine
+  decides reading order, chapter anchors are exact, and malformed files still open.
+- **Images worth opening.** Tap an illustration for a full screen viewer with pinch zoom
+  from 1x to 5x, smooth double tap zoom, panning that stops at the edges, and swipe to dismiss.
 - **One source of progress.** Reader, library, stats, the notification, shared cards and
   CSV backups all read from the same progress model.
 - **Stats that count listening.** Today's actual spoken time, the current book with
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.0.2 (versionCode 41) |
+| Version | 1.1.0 (versionCode 42) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 18.8 MB |
-| SHA-256 | `ecfcf115c37135fc7ee5dc8fac647db9a318b52427c69cb9bb8aa0bbf0327da1` |
+| Size | 10.3 MB |
+| SHA-256 | `c86851e9b71c362886c0b4713af5a5cfc59c5be79b0fe6e892df1d0fd2d660ac` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -139,7 +139,7 @@ bump, signing, checksums, the site update and the GitHub release.
 │       ├── main/java/id/gerry/gbook/
 │       │   ├── MainActivity.kt          library host, navigation, volume keys
 │       │   ├── SplashActivity.kt        splash → main
-│       │   ├── GBookStore.kt            import, EPUB/PDF parsing, covers, persistence
+│       │   ├── GBookStore.kt            import, EPUB parsing, covers, persistence
 │       │   ├── Parsed.kt  Book.kt       models and text helpers
 │       │   ├── ChapterProgress.kt       progress model
 │       │   ├── EpubNavigationParser.kt  EPUB 3 nav + EPUB 2 NCX
@@ -175,11 +175,20 @@ progress maths, and the CSV backup format.
 ## Tech
 
 Kotlin · Jetpack Compose · Material 3 · MediaSessionCompat (foreground TTS service) ·
-PdfBox-Android · Gson · JUnit.
+Gson · JUnit.
 
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.1.0**: G-Book is now an EPUB-only reader. PDFBox and every PDF importer, reflow path and metadata
+scan are gone, and the picker accepts EPUB files only. If an older library still has a PDF entry,
+it is simply hidden on upgrade. EPUB books, chapters and saved progress are untouched. Crossing an
+inline illustration during TTS no longer makes the page shake: the follower and the late-layout
+check now share one absolute scroll target, and the same layout correction is never applied twice.
+The fullscreen image viewer behaves like a photo viewer, with pinch zoom from 1x to 5x anchored
+under the fingers, smooth double tap zoom between 1x and 2.5x, bounded panning, and swipe to
+dismiss at 1x. Close button and back gesture both return to the exact reading position.
 
 **1.0.2**: the first sentence after an inline image now stays on screen during TTS in both EPUB and PDF. Each image records its own proportions at import time, so the reader reserves the exact space it needs before the picture finishes decoding and scrolling no longer shifts under the highlight. When the voice crosses an illustration, the page is checked again after the scroll settles and held at the focus line until the sentence is fully inside the reading area. PDF reflow no longer joins a contents entry or a short heading to the first sentence of the next page, so a line such as EPILOGUE Dear Sixth Hokage stays separate from the story that follows it. A page with only a handful of lines is treated as a title or contents page, while ordinary paragraphs that run over a page break still join as before. The G-Book icon on the quote, progress and finished share cards is now the same height as the capital B in -Book, with the two still sitting flush.
 
@@ -309,7 +318,7 @@ synchronised chapter identity.
 
 - Signed with a self-generated release key, not a Play Store key, so no store distribution.
 - Installing this build over an earlier debug-signed one requires an uninstall first.
-- EPUB and PDF only. No MOBI, AZW3 or CBZ.
+- EPUB only. No PDF, MOBI, AZW3 or CBZ.
 - TTS currently supports English (US and UK) and Bahasa Indonesia. Voice quality depends on the
   voices installed on the device.
 - No sync between devices; progress lives on the phone and in CSV backups.

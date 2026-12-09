@@ -22,8 +22,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
-        versionName = "1.0.2"
+        versionCode = 42
+        versionName = "1.1.0"
         testInstrumentationRunner = "id.gerry.gbook.SentenceInstrumentation"
     }
 
@@ -72,7 +72,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.media:media:1.7.0")
     implementation("com.google.code.gson:gson:2.10.1")
-    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

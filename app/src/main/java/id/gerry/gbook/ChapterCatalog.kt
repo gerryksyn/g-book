@@ -6,8 +6,7 @@ import java.util.LinkedHashMap
  * The one place where a book's chapter list becomes the chapter list every feature uses.
  *
  * Imports previously produced several competing lists: raw EPUB nav points, a spine fallback, a
- * ZIP-order fallback, PDF bookmarks, heading detection, plus a synthetic 24-chapter grid in the
- * progress helper. Overlapping entries from those paths showed up as duplicate chapters, and the
+ * ZIP-order fallback, heading detection, plus a synthetic 24-chapter grid in the progress helper. Overlapping entries from those paths showed up as duplicate chapters, and the
  * synthetic grid made the chapter total wrong. There is now a single pipeline:
  *
  *  1. normalise every authored title (HTML entities, ids, capitals);
@@ -214,7 +213,7 @@ internal object ChapterCatalog {
      * Two signals are combined because real tables of contents use either one:
      *
      *  - nesting depth: an entry's ancestors are every earlier entry with a smaller depth, which
-     *    is how EPUB nav lists and PDF bookmarks express "Part Two > Chapter One";
+     *    is how EPUB nav lists and NCX tables express "Part Two > Chapter One";
      *  - explicit part headings: `Part Two`, `Book III`, `Volume 2` also mark a boundary in a flat
      *    TOC where every entry sits at depth 0.
      *

@@ -16,13 +16,17 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,6 +36,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -133,6 +138,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -184,6 +190,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -358,6 +365,10 @@ internal fun ReaderScreen(
             )
         }
     }
+    // Chrome changes resize the safe area without changing the spoken sentence. Read the latest
+    // value inside a follower without restarting it, so a tap that hides the top bar can no
+    // longer start a second scroll against the one already in flight.
+    val liveSafeArea = rememberUpdatedState(readerSafeArea)
     var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
     // Live layout coordinates of the active sentence. The follower asks this for the sentence's
@@ -423,6 +434,9 @@ internal fun ReaderScreen(
 
     // Tracks the speaking edge so "play was just pressed" can be told apart from "still speaking".
     var wasSpeaking by remember(book.id) { mutableStateOf(false) }
+    // Remembered for the late-layout net: an image crossing keeps forced focus until it settles.
+    var followForce by remember(book.id) { mutableStateOf(false) }
+    var lastLateCorrection by remember(book.id) { mutableStateOf("") }
 
     // Any touch-driven scroll extends the hold. A NestedScrollConnection sees finger drags and
     // flings but NOT our own animateScrollBy/scrollToItem calls, which is exactly the
@@ -491,8 +505,7 @@ internal fun ReaderScreen(
     suspend fun followSpokenSentence(
         sentence: Int,
         paragraph: Int,
-        forceFocus: Boolean,
-        imageTransition: Boolean
+        forceFocus: Boolean
     ) {
         val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
         if (holdRemaining > 0) {
@@ -500,82 +513,36 @@ internal fun ReaderScreen(
             if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
         }
 
-        val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == paragraph }
-        if (!onScreen || imageTransition) {
-            // A large illustration can keep the next paragraph technically on screen while its
-            // first sentence is far below the readable area. Bring the row to the focus line
-            // before measuring, so the image cannot hold the page in place.
-            runCatching { listState.animateScrollToItem(paragraph) }
-        }
+        val area = liveSafeArea.value
+        if (area.viewport.bottom - area.viewport.top <= 0f) return
 
-        // Ask the paragraph for the sentence's CURRENT rendered bounds. This reads live layout
-        // coordinates, not a cached number from an earlier frame, so the page can never be moved
-        // using geometry from before a scroll or a highlight change.
+        // Compose the row only when it is not there yet. A jolt to the focus line before
+        // measuring, plus a second animated scroll after it, was the source of the two competing
+        // animations after an inline image. Measuring the sentence where it actually is lets one
+        // absolute target do the whole move, even when a tall plate is still on screen.
+        val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == paragraph }
+        if (!onScreen) runCatching { listState.scrollToItem(paragraph) }
+
         var bounds = activeSentenceGeometry.await(sentence)
-        if (bounds == null) {
-            // The row may have entered composition only after the scroll above. Ask it to lay out
-            // once more instead of abandoning the sentence and leaving the page on the image.
-            runCatching { listState.animateScrollToItem(paragraph) }
-            bounds = activeSentenceGeometry.await(sentence)
-        }
+        if (bounds == null && !onScreen) bounds = activeSentenceGeometry.await(sentence)
         bounds = bounds ?: return
 
-        val height = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
-        if (height <= 0f) return
+        val target = sentenceFollowTarget(bounds, area, forceFocus) ?: return
+        runCatching { listState.animateScrollToItem(paragraph, target) }
 
-        // One geometry helper owns every case: start, walk down, near-bottom reset and sentences
-        // taller than the viewport. Its focus line and the list's top padding are derived together,
-        // so even the first sentence of a book can actually reach that line.
-        fun deltaFor(box: SpokenBounds, force: Boolean) = sentenceScrollDelta(
-            box = SentenceBox(box.top, box.bottom),
-            viewport = readerSafeArea.viewport,
-            focusTop = readerSafeArea.focusTop,
-            force = force
-        )
-
-        // Use the native scroll-to-item API rather than accumulating scrollBy deltas. The content
-        // offset is the sentence's measured distance into its own paragraph row, adjusted for the
-        // small focus inset on oversized sentences. This is an absolute target, so a late layout or
-        // an interrupted animation cannot make the page drift further away on the next step.
-        suspend fun scrollTo(box: SpokenBounds, targetTop: Float) {
-            // The row top and the sentence top MUST come from the same measurement. Reading the
-            // row top again here used to mix two layout frames while a scroll animation was still
-            // settling, which produced an offset that was off by exactly the amount the page had
-            // moved in between. On an image row that error is the height of the artwork, so the
-            // next sentence landed far below the readable area.
-            val offsetPx = sentenceScrollOffset(
-                sentenceTop = box.top,
-                itemTop = box.itemTop,
-                focusTop = readerSafeArea.focusTop,
-                targetTop = targetTop
-            )
-            runCatching { listState.animateScrollToItem(paragraph, offsetPx) }
-        }
-
-        val target = deltaFor(bounds, forceFocus)
-        if (kotlin.math.abs(target) >= 2f) {
-            scrollTo(bounds, bounds.top - target)
-        }
-
-        // Strict clamp. Measure the rendered sentence again after the animation and remove any
-        // remainder. The passes are cheap and stop as soon as the sentence is where it belongs,
-        // so a generous bound costs nothing in the common case and covers the rare one where an
-        // illustration finishes decoding mid-scroll and shifts the list by its own height. A
-        // touch during the animation wins, so the page is never pulled out from under the finger.
-        var pass = 0
-        while (pass < MaxSentenceFollowPasses) {
-            pass++
-            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
-            // A null measurement means the row is not composed right now. Waiting on the
-            // geometry's publish flow costs no frames and avoids a hot spin through the passes.
-            val settled = activeSentenceGeometry.await(sentence) ?: return
-            // Keep the forced focus for the whole correction on an image crossing. Dropping it
-            // here let a sentence that had only been half aligned pass the "comfortably on
-            // screen" check and stay below the focus line, with the plate still filling the page.
-            val correction = deltaFor(settled, force = forceFocus)
-            if (kotlin.math.abs(correction) < 2f) return
-            scrollTo(settled, settled.top - correction)
-        }
+        // One settle pass, never a loop. An image can finish decoding as the animation ends and
+        // leave a few pixels of error; a second measurement fixes that. Repeating the pass on a
+        // page that is already still is what made the screen shake, so it happens once and only
+        // when the layout actually produced a new, measurable error.
+        withFrameNanos { }
+        withFrameNanos { }
+        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
+        if (listState.isScrollInProgress) return
+        val settled = activeSentenceGeometry.measure(sentence) ?: return
+        // Keep the forced focus on a whole image crossing. Dropping it here let a half-aligned
+        // sentence pass the "comfortably on screen" check and stay below the focus line.
+        val correction = sentenceFollowTarget(settled, area, forceFocus) ?: return
+        runCatching { listState.animateScrollToItem(paragraph, correction) }
     }
 
     fun startSentence(global: Int) {
@@ -787,7 +754,9 @@ internal fun ReaderScreen(
     // stopping clears the "already followed" mark, which is what gives free scrolling while
     // paused, and starting clears it again and asks for a re-focus, which is what puts the page
     // back on the highlight when play is pressed.
-    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, readerSafeArea) {
+    // Deliberately not keyed on readerSafeArea: a chrome tap resizes the safe area but must not
+    // restart the follower for a sentence it is already handling.
+    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId) {
         if (!playback.speaking || playback.bookId != book.id) {
             wasSpeaking = false
             followedSentence = -1
@@ -795,7 +764,8 @@ internal fun ReaderScreen(
         }
         val sentence = playback.activeSentence
         if (sentence < 0) return@LaunchedEffect
-        val viewportHeight = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
+        val area = liveSafeArea.value
+        val viewportHeight = area.viewport.bottom - area.viewport.top
         if (viewportHeight <= 0f) return@LaunchedEffect
 
         // A fresh play press always re-focuses, even when the highlight is already comfortable:
@@ -813,6 +783,7 @@ internal fun ReaderScreen(
         )
         followedSentence = sentence
         val paragraph = playback.activeParagraph.coerceAtLeast(0)
+        followForce = resumed || imageTransition
 
         // A new utterance supersedes any correction still animating for the old one. Otherwise a
         // long image row can keep the previous scroll running and pin the page to the artwork.
@@ -822,8 +793,7 @@ internal fun ReaderScreen(
                 followSpokenSentence(
                     sentence = sentence,
                     paragraph = paragraph,
-                    forceFocus = resumed || imageTransition,
-                    imageTransition = imageTransition
+                    forceFocus = followForce
                 )
             }
         }
@@ -835,44 +805,59 @@ internal fun ReaderScreen(
     // scrolling. It cannot, by itself, notice a row that changes size after the follower has
     // finished: an illustration finishing its decode reserves the same height it claimed, but a
     // font that has only just finished asking for a reflow, or a measured row that was still
-    // settling when the correction passes ran out, can still shift the active sentence. This
-    // effect watches the active row's measured size and re-runs the strict clamp when it changes
-    // while TTS is speaking, so the sentence is dragged back on screen instead of drifting off it.
+    // settling when the follower's one settle pass ran, can still shift the active sentence. This
+    // effect watches the active row's measured size and corrects it once when it changes while TTS
+    // is speaking, so the sentence is dragged back on screen instead of drifting off it.
     // It deliberately does not key on scroll position: that changes on every frame of a 120Hz
     // animation and would start a second scroll fighting the one already in flight. A row's size
     // only changes when something real in the layout changed, which is the signal we want.
-    // The clamp is idempotent: when the sentence is already inside the safe reading area the
-    // computed correction is zero and nothing moves.
+    // The correction is deduplicated by sentence, row size and focus line. Repeating it on an
+    // already settled page is exactly what used to shake the screen until the next sentence.
     val activeRowSize = listState.layoutInfo.let { info ->
         info.visibleItemsInfo.firstOrNull { it.index == playback.activeParagraph }?.size ?: -1
     }
-    LaunchedEffect(activeRowSize, playback.speaking, readerSafeArea) {
+    val focusLineKey = readerSafeArea.focusTop.roundToInt()
+    LaunchedEffect(activeRowSize, playback.speaking, playback.bookId, playback.activeSentence, focusLineKey) {
         if (!playback.speaking || playback.bookId != book.id) return@LaunchedEffect
         val sentence = playback.activeSentence
         if (sentence < 0) return@LaunchedEffect
-        val viewportHeight = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
-        if (viewportHeight <= 0f) return@LaunchedEffect
-        // Give the layout a frame to finish committing before trusting the measurement.
+        val area = liveSafeArea.value
+        if (area.viewport.bottom - area.viewport.top <= 0f) return@LaunchedEffect
+
+        // Two frames and a fresh size check make sure a row that is still being measured cannot
+        // start a correction against a half-finished layout.
         withFrameNanos { }
+        if (scrollJob?.isActive == true || listState.isScrollInProgress) return@LaunchedEffect
+        withFrameNanos { }
+        val currentSize = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == playback.activeParagraph }?.size ?: -1
+        if (currentSize != activeRowSize) return@LaunchedEffect
         val settled = activeSentenceGeometry.measure(sentence) ?: return@LaunchedEffect
-        val correction = sentenceScrollDelta(
-            box = SentenceBox(settled.top, settled.bottom),
-            viewport = readerSafeArea.viewport,
-            focusTop = readerSafeArea.focusTop,
-            force = false
-        )
-        if (kotlin.math.abs(correction) < 2f) return@LaunchedEffect
-        // A touch always wins. Checking the same hold the follower uses keeps the two from
-        // disagreeing about who owns the page.
-        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return@LaunchedEffect
-        val offsetPx = sentenceScrollOffset(
-            sentenceTop = settled.top,
-            itemTop = settled.itemTop,
-            focusTop = readerSafeArea.focusTop,
-            targetTop = settled.top - correction
-        )
-        runCatching {
-            listState.animateScrollToItem(playback.activeParagraph.coerceAtLeast(0), offsetPx)
+        val target = sentenceFollowTarget(settled, area, followForce)
+        val key = lateCorrectionKey(sentence, activeRowSize, area.focusTop)
+        if (!shouldRunLateCorrection(
+                speaking = playback.speaking,
+                followActive = scrollJob?.isActive == true,
+                scrollInProgress = listState.isScrollInProgress,
+                userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil,
+                target = target,
+                key = key,
+                lastKey = lastLateCorrection
+            )
+        ) return@LaunchedEffect
+
+        // One owner, one absolute target, one correction for this layout state. Repeating the
+        // same key is what produced the up-and-down shake after an inline image.
+        lastLateCorrection = key
+        scrollJob = scope.launch {
+            runCatching {
+                val offset = sentenceFollowTarget(
+                    activeSentenceGeometry.measure(sentence) ?: settled,
+                    area,
+                    followForce
+                ) ?: return@launch
+                listState.animateScrollToItem(playback.activeParagraph.coerceAtLeast(0), offset)
+            }
         }
     }
 
@@ -1653,7 +1638,7 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
 // ---- TTS follow geometry ---------------------------------------------------------
 
 /** Root-space bounds of the sentence being spoken, tagged with that sentence's flat index. */
-private data class SpokenBounds(
+internal data class SpokenBounds(
     val sentence: Int,
     val top: Float,
     val bottom: Float,
@@ -1674,6 +1659,60 @@ internal fun sentenceScrollOffset(
     focusTop: Float,
     targetTop: Float
 ): Int = ((sentenceTop - itemTop) + (focusTop - targetTop)).roundToInt()
+
+/**
+ * One absolute scroll target for the active sentence, or null when the page is already correct.
+ *
+ * Both the follower and the late-layout safety net use this single calculation. That matters on an
+ * image crossing: two different formulas mean two different ideas of "correct", so the page can
+ * be pulled to one place by the follower and immediately back to another by the safety net. One
+ * formula plus an absolute target means every pass aims at the same spot instead of accumulating
+ * deltas.
+ */
+internal fun sentenceFollowTarget(
+    box: SpokenBounds,
+    area: ReaderSafeArea,
+    force: Boolean
+): Int? {
+    val delta = sentenceScrollDelta(
+        box = SentenceBox(box.top, box.bottom),
+        viewport = area.viewport,
+        focusTop = area.focusTop,
+        force = force
+    )
+    if (kotlin.math.abs(delta) < 2f) return null
+    return sentenceScrollOffset(
+        sentenceTop = box.top,
+        itemTop = box.itemTop,
+        focusTop = area.focusTop,
+        targetTop = box.top - delta
+    )
+}
+
+/** Identity of one late-layout correction. Repeating it is oscillation, not a new fix. */
+internal fun lateCorrectionKey(sentence: Int, rowSize: Int, focusTop: Float): String =
+    "$sentence:$rowSize:${focusTop.roundToInt()}"
+
+/**
+ * Gate for the late-layout safety net.
+ *
+ * The safety net is allowed to move the page only when it is the sole owner: playback is active,
+ * no follower animation is running, the list is not already scrolling, the reader's finger is not
+ * held down, and this exact (sentence, row size, focus line) has not been corrected already. The
+ * last rule is the one that stops the shake after an EPUB image: a settled layout can publish the
+ * same size several times, and re-running the same correction each time produces visible
+ * up-and-down movement until the next sentence.
+ */
+internal fun shouldRunLateCorrection(
+    speaking: Boolean,
+    followActive: Boolean,
+    scrollInProgress: Boolean,
+    userHeld: Boolean,
+    target: Int?,
+    key: String,
+    lastKey: String
+): Boolean = speaking && !followActive && !scrollInProgress && !userHeld &&
+    target != null && key != lastKey
 
 /**
  * Live layout geometry for the highlighted sentence.
@@ -1819,16 +1858,6 @@ internal fun readerSafeArea(
 
 /** Once the highlight reaches this share of the readable area, the next sentence resets to top. */
 internal const val SentenceResetBottomFraction = 0.76f
-
-/**
- * Upper bound on the settle passes in the TTS follower.
- *
- * Each pass re-measures the sentence and removes the remaining offset, so two passes covers an
- * ordinary late layout. Four leaves room for an illustration that finishes decoding and resizes
- * the rows mid-scroll, which is the case that occasionally left a post-image sentence off screen.
- * The bound only exists so a pathological layout cannot loop forever.
- */
-private const val MaxSentenceFollowPasses = 4
 
 /**
  * How far to scroll so a highlighted sentence is placed correctly in the readable viewport.
@@ -2176,13 +2205,95 @@ private fun InlineBookImage(image: BookImage, ink: Color, onOpen: (BookImage) ->
     }
 }
 
+/** Zoom limits of the fullscreen viewer. */
+internal const val ViewerMinZoom = 1f
+internal const val ViewerMaxZoom = 5f
+internal const val ViewerDoubleTapZoom = 2.5f
+
+/** A vertical drag past this distance, or a quick flick, dismisses the viewer at 1x. */
+private const val ViewerSwipeDismissPx = 140f
+
+/** Size of an image drawn with ContentScale.Fit inside a viewport, before any zoom. */
+internal fun fittedImageSize(
+    imageWidth: Int,
+    imageHeight: Int,
+    containerWidth: Float,
+    containerHeight: Float
+): Size {
+    if (imageWidth <= 0 || imageHeight <= 0 || containerWidth <= 0f || containerHeight <= 0f) {
+        return Size.Zero
+    }
+    val factor = minOf(containerWidth / imageWidth, containerHeight / imageHeight)
+    return Size(imageWidth * factor, imageHeight * factor)
+}
+
 /**
- * Full-screen illustration viewer with pinch zoom and pan.
+ * Zooms around [centroid], keeping the image point under the gesture at the same screen position.
  *
- * Tap behaviour is layered on purpose: the transform detector sits on the image, where it only
- * takes over once the finger actually moves, and the tap detector sits on the background behind
- * it. That way a drag zooms, a tap on the image resets a zoomed view, and a tap on the dark area
- * closes the viewer.
+ * The offset is measured from the viewport centre, which is how graphicsLayer places the image.
+ * Scaling the old offset by the same ratio is what makes a pinch feel anchored instead of sliding
+ * the artwork away from the fingers. This is pure math so the anchoring can be unit tested.
+ */
+internal fun zoomAboutPoint(
+    currentScale: Float,
+    currentOffset: Offset,
+    zoom: Float,
+    centroid: Offset,
+    center: Offset,
+    targetScale: Float = currentScale * zoom
+): Pair<Float, Offset> {
+    val next = targetScale.coerceIn(ViewerMinZoom, ViewerMaxZoom)
+    val ratio = next / currentScale.coerceAtLeast(0.01f)
+    val pivot = centroid - center
+    return next to Offset(
+        pivot.x - (pivot.x - currentOffset.x) * ratio,
+        pivot.y - (pivot.y - currentOffset.y) * ratio
+    )
+}
+
+/**
+ * Keeps a zoomed image inside the viewport.
+ *
+ * At 1x the fitted image is no larger than the viewport, so every bound is zero and the image is
+ * centred. Above 1x the allowed translation grows by half the overflow on each side, which is
+ * exactly the range in which a panned edge can still touch the viewport edge but never cross it.
+ */
+internal fun clampViewerOffset(
+    offset: Offset,
+    scale: Float,
+    fitted: Size,
+    viewport: Size
+): Offset {
+    if (fitted.width <= 0f || fitted.height <= 0f || viewport.width <= 0f || viewport.height <= 0f) {
+        return Offset.Zero
+    }
+    val maxX = maxOf(0f, (fitted.width * scale - viewport.width) / 2f)
+    val maxY = maxOf(0f, (fitted.height * scale - viewport.height) / 2f)
+    // Explicit zeroes avoid returning negative zero, which is a different bit pattern in an
+    // Offset value class even though it prints the same.
+    val x = if (maxX <= 0f) 0f else offset.x.coerceIn(-maxX, maxX)
+    val y = if (maxY <= 0f) 0f else offset.y.coerceIn(-maxY, maxY)
+    return Offset(x, y)
+}
+
+/** Whether a 1x vertical drag is a dismissal rather than a small accidental move. */
+internal fun shouldDismissBySwipe(dragY: Float): Boolean = abs(dragY) >= ViewerSwipeDismissPx
+
+/** Fade the artwork down as it is dragged away, without ever making it fully invisible mid-drag. */
+internal fun swipeDismissAlpha(dragY: Float, viewportHeight: Float): Float {
+    if (viewportHeight <= 0f) return 1f
+    return (1f - abs(dragY) / (viewportHeight * 0.75f)).coerceIn(0.25f, 1f)
+}
+
+/**
+ * Fullscreen illustration viewer with photo-viewer gestures.
+ *
+ * Pinch and pan write straight to the animation values, so they track the finger at frame rate
+ * instead of lagging behind a tween. Double-tap, reset and dismissal use spring animations, which
+ * settle without overshoot at 120Hz. All gesture lambdas read snapshot state through
+ * [rememberUpdatedState], so a recomposition can never leave them with an old viewport size.
+ * The bitmap itself is owned by [InlineImageLoader]'s bounded cache; this dialog only holds a
+ * Compose wrapper and cancels its animations when it leaves composition.
  */
 @Composable
 private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
@@ -2200,39 +2311,99 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
             value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetPx) }
         }
     }
-    var scale by remember(image.path) { mutableStateOf(1f) }
-    var offset by remember(image.path) { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val scale = remember(image.path) { Animatable(ViewerMinZoom) }
+    val pan = remember(image.path) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val dismissDrag = remember(image.path) { Animatable(0f) }
+    val contentAlpha = remember(image.path) { Animatable(1f) }
+    var viewport by remember(image.path) { mutableStateOf(Size.Zero) }
+    var dismissing by remember(image.path) { mutableStateOf(false) }
+    var gestureJob by remember(image.path) { mutableStateOf<Job?>(null) }
+    val jobs = remember(image.path) { java.util.concurrent.ConcurrentLinkedQueue<Job>() }
+    val current = bitmap
+    val fitted = fittedImageSize(
+        current?.width ?: 0,
+        current?.height ?: 0,
+        viewport.width,
+        viewport.height
+    )
+    val liveViewport = rememberUpdatedState(viewport)
+    val liveFitted = rememberUpdatedState(fitted)
+    val liveDismiss = rememberUpdatedState(onDismiss)
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFF000000))
-                .pointerInput(image.path) {
-                    detectTapGestures(
-                        onTap = {
-                            if (scale > 1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                onDismiss()
-                            }
-                        },
-                        onDoubleTap = {
-                            if (scale > 1f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
-                            }
-                        }
+    fun launchViewer(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit): Job {
+        val job = scope.launch(block = block)
+        jobs += job
+        job.invokeOnCompletion { jobs.remove(job) }
+        return job
+    }
+
+    fun animateZoom(target: Float, at: Offset? = null) {
+        gestureJob?.cancel()
+        val vp = liveViewport.value
+        val center = Offset(vp.width / 2f, vp.height / 2f)
+        val (nextScale, anchored) = when {
+            at != null -> zoomAboutPoint(scale.value, pan.value, 1f, at, center, target)
+            target <= ViewerMinZoom -> ViewerMinZoom to Offset.Zero
+            else -> scale.value to pan.value
+        }
+        val nextOffset = clampViewerOffset(anchored, nextScale, liveFitted.value, vp)
+        launchViewer {
+            launch {
+                scale.animateTo(
+                    nextScale,
+                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                )
+            }
+            launch {
+                pan.animateTo(
+                    nextOffset,
+                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                )
+            }
+        }
+    }
+
+    fun closeViewer(afterSwipe: Boolean = false) {
+        if (dismissing) return
+        dismissing = true
+        gestureJob?.cancel()
+        launchViewer {
+            if (!afterSwipe) {
+                launch {
+                    scale.animateTo(
+                        ViewerMinZoom,
+                        spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
                     )
                 }
-        ) {
-            val current = bitmap
+                launch {
+                    pan.animateTo(
+                        Offset.Zero,
+                        spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                    )
+                }
+            }
+            launch { contentAlpha.animateTo(0f, tween(140)) }
+            liveDismiss.value()
+        }
+    }
+
+    // Cancelling the jobs also stops any in-flight spring. The dialog never keeps a Bitmap of its
+    // own: asImageBitmap() wraps the cached instance, so there is nothing to recycle here.
+    DisposableEffect(Unit) {
+        onDispose {
+            jobs.forEach { it.cancel() }
+            jobs.clear()
+            gestureJob?.cancel()
+        }
+    }
+    BackHandler { closeViewer() }
+
+    Dialog(
+        onDismissRequest = { closeViewer() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
             if (current != null) {
                 Image(
                     bitmap = current.asImageBitmap(),
@@ -2241,17 +2412,88 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(16.dp)
+                        .onSizeChanged { size ->
+                            viewport = Size(size.width.toFloat(), size.height.toFloat())
+                        }
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
+                            scaleX = scale.value
+                            scaleY = scale.value
+                            translationX = pan.value.x
+                            translationY = pan.value.y + dismissDrag.value
+                            alpha = contentAlpha.value
                         }
                         .pointerInput(image.path) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val next = (scale * zoom).coerceIn(1f, 5f)
-                                scale = next
-                                offset = if (next <= 1f) Offset.Zero else offset + pan
+                            detectTransformGestures(panZoomLock = true) { centroid, drag, zoom, _ ->
+                                val vp = liveViewport.value
+                                val center = Offset(vp.width / 2f, vp.height / 2f)
+                                val (nextScale, anchored) = if (zoom != 1f) {
+                                    zoomAboutPoint(scale.value, pan.value, zoom, centroid, center)
+                                } else {
+                                    scale.value to pan.value
+                                }
+                                val nextOffset = clampViewerOffset(
+                                    anchored + drag,
+                                    nextScale,
+                                    liveFitted.value,
+                                    vp
+                                )
+                                gestureJob?.cancel()
+                                gestureJob = launchViewer {
+                                    scale.snapTo(nextScale)
+                                    pan.snapTo(nextOffset)
+                                }
+                            }
+                        }
+                        .pointerInput(image.path) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (scale.value > ViewerMinZoom + 0.05f) animateZoom(ViewerMinZoom)
+                                    else closeViewer()
+                                },
+                                onDoubleTap = { point ->
+                                    val target = if (scale.value > ViewerMinZoom + 0.05f) {
+                                        ViewerMinZoom
+                                    } else {
+                                        ViewerDoubleTapZoom
+                                    }
+                                    animateZoom(target, point)
+                                }
+                            )
+                        }
+                        .pointerInput(image.path) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (scale.value <= ViewerMinZoom + 0.01f &&
+                                        shouldDismissBySwipe(dismissDrag.value)
+                                    ) {
+                                        closeViewer(afterSwipe = true)
+                                    } else {
+                                        launchViewer {
+                                            launch {
+                                                dismissDrag.animateTo(
+                                                    0f,
+                                                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                                                )
+                                            }
+                                            launch {
+                                                contentAlpha.animateTo(
+                                                    1f,
+                                                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            ) { _, amount ->
+                                if (scale.value <= ViewerMinZoom + 0.01f && !dismissing) {
+                                    val vp = liveViewport.value
+                                    val next = dismissDrag.value + amount
+                                    gestureJob?.cancel()
+                                    gestureJob = launchViewer {
+                                        dismissDrag.snapTo(next)
+                                        contentAlpha.snapTo(swipeDismissAlpha(next, vp.height))
+                                    }
+                                }
                             }
                         }
                 )
@@ -2262,7 +2504,7 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                 )
             }
             IconButton(
-                onClick = onDismiss,
+                onClick = { closeViewer() },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)

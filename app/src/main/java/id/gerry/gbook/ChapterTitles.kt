@@ -1,17 +1,16 @@
 package id.gerry.gbook
 
 /**
- * Shared chapter-label cleanup for every import format and every consumer.
+ * Shared chapter-label cleanup for every consumer.
  *
- * Real books use astonishingly bad table-of-contents labels. Three cases kept showing up as a
+ * Real books use astonishingly bad table-of-contents labels. Two cases kept showing up as a
  * bare number or a string of random digits in the reader:
  *
  *  - EPUB navigation anchors whose text is an id (`chapter_01`, `123456`, `2.4.1`);
- *  - NCX `<text>` nodes containing only a page number;
- *  - PDF outlines whose bookmark title is a file slug or a bare number.
+ *  - NCX `<text>` nodes containing only a page number.
  *
- * The rules live here so EPUB, PDF, the picker, Stats and the share cards all agree on what a
- * chapter is called. Nothing here changes chapter *boundaries* or navigation ids — only the
+ * The rules live here so the reader, the picker, Stats and the share cards all agree on what a
+ * chapter is called. Nothing here changes chapter *boundaries* or navigation ids, only the
  * human-readable label.
  */
 internal object ChapterTitles {

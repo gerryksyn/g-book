@@ -8,7 +8,7 @@ import java.io.File
 internal data class SavedImageFile(val path: String, val width: Int, val height: Int)
 
 /**
- * Shared decode and save path for illustrations extracted from EPUB and PDF.
+ * Shared decode and save path for illustrations extracted from EPUB books.
  *
  * Both importers face the same two problems, and neither is optional:
  *

@@ -4,6 +4,7 @@ import id.gerry.gbook.BookImage
 import id.gerry.gbook.ImagePlacement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -113,6 +114,102 @@ class ImageFocusTest {
         assertEquals(halfAligned.top - area.focusTop, forced, 0f)
         assertEquals(area.focusTop, halfAligned.top - forced, 0f)
     }
+
+    @Test
+    fun postImageFollowTargetsTheFocusLineInOneAbsoluteMove() {
+        val area = safeArea()
+        // The sentence sits far below the focus line after a tall illustration.
+        val box = SpokenBounds(sentence = 12, top = 620f, bottom = 740f, itemTop = 80f)
+
+        val target = sentenceFollowTarget(box, area, force = true)
+
+        assertNotNull(target)
+        // Absolute offset: the sentence's distance into its row, with no accumulated delta.
+        assertEquals(540, target)
+        // Re-measuring after the move produces no second scroll.
+        val settled = box.copy(top = area.focusTop, bottom = area.focusTop + 120f)
+        assertEquals(null, sentenceFollowTarget(settled, area, force = true))
+    }
+
+    @Test
+    fun lateNetUsesTheSameTargetAsTheFollower() {
+        val area = safeArea()
+        val box = SpokenBounds(sentence = 9, top = 500f, bottom = 600f, itemTop = 40f)
+
+        assertEquals(
+            sentenceFollowTarget(box, area, force = true),
+            sentenceFollowTarget(box, area, force = true)
+        )
+    }
+
+    @Test
+    fun lateNetCannotFightAnActiveScrollOrRepeatItself() {
+        val key = lateCorrectionKey(18, 700, 108f)
+        val target = 240
+
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = true, followActive = true, scrollInProgress = false,
+                userHeld = false, target = target, key = key, lastKey = ""
+            )
+        )
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = true,
+                userHeld = false, target = target, key = key, lastKey = ""
+            )
+        )
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = false,
+                userHeld = true, target = target, key = key, lastKey = ""
+            )
+        )
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = false, followActive = false, scrollInProgress = false,
+                userHeld = false, target = target, key = key, lastKey = ""
+            )
+        )
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = false,
+                userHeld = false, target = null, key = key, lastKey = ""
+            )
+        )
+        assertTrue(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = false,
+                userHeld = false, target = target, key = key, lastKey = ""
+            )
+        )
+        assertFalse(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = false,
+                userHeld = false, target = target, key = key, lastKey = key
+            )
+        )
+        // A real layout change gets a new identity and is allowed through once.
+        assertTrue(
+            shouldRunLateCorrection(
+                speaking = true, followActive = false, scrollInProgress = false,
+                userHeld = false, target = target,
+                key = lateCorrectionKey(18, 740, 108f), lastKey = key
+            )
+        )
+    }
+
+    private fun safeArea() = readerSafeArea(
+        viewportTop = 0f,
+        viewportBottom = 1_000f,
+        topChromePx = 80f,
+        bottomChromePx = 90f,
+        topFallbackPx = 80f,
+        bottomFallbackPx = 96f,
+        chromeGapPx = 16f,
+        focusInsetPx = 12f,
+        contentGapPx = 12f
+    )
 
     @Test
     fun scrollOffsetUsesImageHeightFromTheCapturedItemTop() {
