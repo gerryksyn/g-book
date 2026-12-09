@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.3.apk](docs/assets/apk/G-Book-v1.1.3.apk) · 10.3 MB · Android 8.0+
+**Download:** [G-Book-v1.1.4.apk](docs/assets/apk/G-Book-v1.1.4.apk) · 10.3 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -51,7 +51,8 @@ why it suits people who never touch an accessibility setting.
 - **EPUB only.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF spine
   decides reading order, chapter anchors are exact, and malformed files still open.
 - **Images worth opening.** Tap an illustration for a full screen viewer with pinch zoom
-  from 1x to 5x, smooth double tap zoom, panning that stops at the edges, and swipe to dismiss.
+  from 1x to 5x, panning that keeps its momentum when you let go, zoom that stays anchored
+  on the spot you touched, and swipe to dismiss at 1x.
 - **One source of progress.** Reader, library, stats, the notification, shared cards and
   CSV backups all read from the same progress model.
 - **Stats that count listening.** Today's actual spoken time, the current book with
@@ -72,12 +73,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.3 (versionCode 45) |
+| Version | 1.1.4 (versionCode 46) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 10.3 MB |
-| SHA-256 | `167cf20d615d5020c0f5f9077b2054702a4b8ee60883bf77c0ae4635dd77b81f` |
+| SHA-256 | `4e575943de0ee73bdfe644c6839176b901c9e174c950636f23f6fe7588281d05` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +181,8 @@ Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.1.4**: the fullscreen image viewer now pans the way a photo viewer does. Throw the zoomed image and it keeps gliding, slowing down frame by frame until it settles against the edge instead of stopping dead under your finger, and the next touch catches it mid flight. Zoom is anchored on the exact pixel you pinched or double tapped, including near a corner, and every frame of the zoom animation holds that pixel in place rather than drifting towards the middle. The image never leaves a gap at the edge: when a corner anchor would pull the artwork inside the viewport, the edge clamp wins. Closing from a zoomed state retracts along the same anchored path. Internally the viewer now has one zoom animation for double tap, pinch and close, the unused pan animation state is gone, and the new maths is covered by JVM tests. This release skipped the manual phone check as requested. All 208 JVM tests pass and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
 **1.1.3**: Pinching the fullscreen image viewer now holds its zoom when you lift your fingers. The cause was a second tap detector that could still fire after a pinch and animate the image back to 1x. All viewer gestures now live in one pointerInput block keyed on Unit, so no scale or offset change can tear it down. Active pinch and pan write directly to the rendered state in the pointer callback, with an absolute pinch baseline and edge clamping, which removes the animation lag and stutter. Double tap still toggles smoothly between 1x and 2.5x around the tap point, and swipe to dismiss still works only at 1x. This release skipped the manual phone check as requested. All 200 JVM tests pass and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
