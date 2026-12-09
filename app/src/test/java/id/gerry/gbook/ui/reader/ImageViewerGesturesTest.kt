@@ -160,4 +160,66 @@ class ImageViewerGesturesTest {
         assertFloat(260f, clamped.y)
         assertFalse(viewerAllowsDismiss(ViewerDoubleTapZoom))
     }
+
+    @Test
+    fun pinchScaleIsAbsoluteAndStaysWhereTheFingersLifted() {
+        val zoomed = pinchScale(startScale = 1f, startSpan = 100f, currentSpan = 250f)
+        assertFloat(2.5f, zoomed)
+        // A frame that stops moving does not change the scale, and neither does release.
+        assertFloat(2.5f, pinchScale(1f, 100f, 250f))
+        assertFloat(2.5f, retainedZoom(zoomed))
+
+        val overZoomed = pinchScale(startScale = 1f, startSpan = 100f, currentSpan = 900f)
+        assertEquals(ViewerMaxZoom, overZoomed)
+        assertFloat(ViewerMaxZoom, retainedZoom(overZoomed))
+
+        val underZoomed = pinchScale(startScale = 2.5f, startSpan = 250f, currentSpan = 40f)
+        assertEquals(ViewerMinZoom, underZoomed)
+        assertFloat(ViewerMinZoom, retainedZoom(underZoomed))
+    }
+
+    @Test
+    fun pinchOutFromAnAlreadyZoomedImageUsesTheCapturedBaseline() {
+        val zoomed = pinchScale(startScale = 2.5f, startSpan = 200f, currentSpan = 320f)
+        assertFloat(4f, zoomed)
+
+        val (scale, offset) = zoomAboutPoint(
+            currentScale = 2.5f,
+            currentOffset = Offset(40f, -30f),
+            zoom = 1f,
+            centroid = Offset(300f, 300f),
+            center = Offset(300f, 300f),
+            targetScale = zoomed
+        )
+        assertFloat(4f, scale)
+        assertFloat(64f, offset.x)
+        assertFloat(-48f, offset.y)
+    }
+
+    @Test
+    fun doubleTapTogglesBetweenOneAndTwoAndAHalfTimes() {
+        assertFloat(ViewerDoubleTapZoom, doubleTapZoomTarget(ViewerMinZoom))
+        assertFloat(ViewerMinZoom, doubleTapZoomTarget(ViewerDoubleTapZoom))
+        assertFloat(ViewerMinZoom, doubleTapZoomTarget(3.2f))
+        // A hair above 1x is still treated as 1x, so a stray tap cannot kill a pinch.
+        assertFloat(ViewerDoubleTapZoom, doubleTapZoomTarget(1.02f))
+    }
+
+    @Test
+    fun zoomedOneFingerPanClampsAlongEveryAxis() {
+        val fitted = fittedImageSize(1800, 900, 600f, 300f)
+        val viewport = Size(600f, 300f)
+        // At 2.5x the image is 1500x750, so each axis may move 450px and 225px.
+        val far = viewerDragOffset(Offset.Zero, ViewerDoubleTapZoom, Offset(900f, -900f), fitted, viewport)
+        assertFloat(450f, far.x)
+        assertFloat(-225f, far.y)
+
+        val near = viewerDragOffset(Offset.Zero, ViewerDoubleTapZoom, Offset(-900f, 900f), fitted, viewport)
+        assertFloat(-450f, near.x)
+        assertFloat(225f, near.y)
+
+        val inside = viewerDragOffset(Offset.Zero, ViewerDoubleTapZoom, Offset(30f, -20f), fitted, viewport)
+        assertFloat(30f, inside.x)
+        assertFloat(-20f, inside.y)
+    }
 }

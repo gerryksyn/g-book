@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.2.apk](docs/assets/apk/G-Book-v1.1.2.apk) · 10.3 MB · Android 8.0+
+**Download:** [G-Book-v1.1.3.apk](docs/assets/apk/G-Book-v1.1.3.apk) · 10.3 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.2 (versionCode 44) |
+| Version | 1.1.3 (versionCode 45) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 10.3 MB |
-| SHA-256 | `4f2145dd5180ae45e42582396e49ab68c2a62fb6dafe7cbceac35350b0ed806f` |
+| SHA-256 | `167cf20d615d5020c0f5f9077b2054702a4b8ee60883bf77c0ae4635dd77b81f` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,8 @@ Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.1.3**: Pinching the fullscreen image viewer now holds its zoom when you lift your fingers. The cause was a second tap detector that could still fire after a pinch and animate the image back to 1x. All viewer gestures now live in one pointerInput block keyed on Unit, so no scale or offset change can tear it down. Active pinch and pan write directly to the rendered state in the pointer callback, with an absolute pinch baseline and edge clamping, which removes the animation lag and stutter. Double tap still toggles smoothly between 1x and 2.5x around the tap point, and swipe to dismiss still works only at 1x. This release skipped the manual phone check as requested. All 200 JVM tests pass and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
 **1.1.2**: The TTS follower no longer pulls the page back to an inline image. Illustrations now occupy their own reader rows, so the follower maps the spoken paragraph to the exact text row before it measures the highlighted sentence. The scroll target comes from that text row and lands on the sentence, and an image crossing no longer leaves a forced focus that fights a manual scroll. The fullscreen viewer now uses one gesture detector: above 1x a single finger pans at 1:1 speed in every direction with edge clamping, swipe to dismiss is off above 1.01 times zoom, and pinch zoom, double tap and 1x swipe to dismiss still work. This release skipped the manual phone check as requested. Every JVM test passes and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
