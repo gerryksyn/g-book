@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.1.apk](docs/assets/apk/G-Book-v1.1.1.apk) · 10.3 MB · Android 8.0+
+**Download:** [G-Book-v1.1.2.apk](docs/assets/apk/G-Book-v1.1.2.apk) · 10.3 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.1 (versionCode 43) |
+| Version | 1.1.2 (versionCode 44) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 10.3 MB |
-| SHA-256 | `803536e474d5b67de8d35492ecf8fc91cf87b2a80589b0cfb285f5f733ed16f1` |
+| SHA-256 | `4f2145dd5180ae45e42582396e49ab68c2a62fb6dafe7cbceac35350b0ed806f` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,8 @@ Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.1.2**: The TTS follower no longer pulls the page back to an inline image. Illustrations now occupy their own reader rows, so the follower maps the spoken paragraph to the exact text row before it measures the highlighted sentence. The scroll target comes from that text row and lands on the sentence, and an image crossing no longer leaves a forced focus that fights a manual scroll. The fullscreen viewer now uses one gesture detector: above 1x a single finger pans at 1:1 speed in every direction with edge clamping, swipe to dismiss is off above 1.01 times zoom, and pinch zoom, double tap and 1x swipe to dismiss still work. This release skipped the manual phone check as requested. Every JVM test passes and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
 **1.1.1**: The G-Book icon on the Quote, Reading Progress and Finished share cards now sits on the same optical centre as the dash and the capital B in -Book, while the lockup stays flush with no gap. All three story cards are larger and bolder, with wider panels, bigger covers and cleaner margins. The Finished card now sizes its review block from word count, so a short note stays punchy and a long one grows into the available space without clipping. The Library and Stats screenshots in the README and on the landing page are updated to the current AMOLED dark UI.
 

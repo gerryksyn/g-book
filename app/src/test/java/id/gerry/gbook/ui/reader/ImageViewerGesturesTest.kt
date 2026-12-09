@@ -109,4 +109,55 @@ class ImageViewerGesturesTest {
     }
 
     private val ViewerSwipeDismissPxForTest = 140f
+
+    @Test
+    fun zoomedViewerNeverAllowsSwipeDismiss() {
+        assertTrue(viewerAllowsDismiss(1f))
+        assertTrue(viewerAllowsDismiss(1.01f))
+        assertFalse(viewerAllowsDismiss(1.02f))
+        assertFalse(viewerAllowsDismiss(ViewerDoubleTapZoom))
+        assertFalse(viewerAllowsDismiss(ViewerMaxZoom))
+    }
+
+    @Test
+    fun oneFingerPanMovesAtOneToOneSpeedInEveryDirection() {
+        val drag = Offset(24f, -18f)
+        assertEquals(drag, viewerPanDelta(2f, drag))
+        assertEquals(drag, viewerPanDelta(1.02f, drag))
+        assertEquals(Offset.Zero, viewerPanDelta(1f, drag))
+
+        val fitted = fittedImageSize(2400, 1200, 800f, 400f)
+        val viewport = Size(800f, 400f)
+        val start = Offset.Zero
+        val next = viewerDragOffset(start, 2f, drag, fitted, viewport)
+        assertFloat(start.x + drag.x, next.x)
+        assertFloat(start.y + drag.y, next.y)
+    }
+
+    @Test
+    fun zoomedPanStillClampsAtTheImageEdges() {
+        val fitted = fittedImageSize(1200, 600, 800f, 400f)
+        val viewport = Size(800f, 400f)
+
+        val right = viewerDragOffset(Offset(390f, 0f), 2f, Offset(50f, -300f), fitted, viewport)
+        assertFloat(400f, right.x)
+        assertFloat(-200f, right.y)
+
+        val left = viewerDragOffset(Offset(-390f, 0f), 2f, Offset(-50f, 300f), fitted, viewport)
+        assertFloat(-400f, left.x)
+        assertFloat(200f, left.y)
+    }
+
+    @Test
+    fun dismissDragIsIgnoredAsSoonAsTheImageIsZoomed() {
+        val drag = Offset(0f, 260f)
+        assertEquals(Offset.Zero, viewerPanDelta(1f, drag))
+        assertEquals(drag, viewerPanDelta(1.01f + 0.01f, drag))
+
+        val fitted = fittedImageSize(1200, 600, 800f, 400f)
+        val clamped = viewerDragOffset(Offset.Zero, ViewerDoubleTapZoom, drag, fitted, viewport = fitted)
+        // A 260px vertical drag is a pan while zoomed, never a dismiss offset.
+        assertFloat(260f, clamped.y)
+        assertFalse(viewerAllowsDismiss(ViewerDoubleTapZoom))
+    }
 }

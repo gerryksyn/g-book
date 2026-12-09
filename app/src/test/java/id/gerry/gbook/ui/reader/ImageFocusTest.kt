@@ -213,9 +213,9 @@ class ImageFocusTest {
 
     @Test
     fun scrollOffsetUsesImageHeightFromTheCapturedItemTop() {
-        // A chapter plate of 780px sits above the first prose line inside one LazyColumn row.
-        // The absolute scroll-to-item offset has to contain that whole distance, and it must come
-        // from the item top captured with the sentence rather than a later reading of the row.
+        // A sentence 780px into its row needs that full distance in the absolute scroll target.
+        // It must come from the text row's top captured with the sentence, not from a later
+        // reading of a neighbouring image row.
         val offset = sentenceScrollOffset(
             sentenceTop = 900f,
             itemTop = 120f,
@@ -234,5 +234,116 @@ class ImageFocusTest {
             targetTop = 200f
         )
         assertEquals(712, offset)
+    }
+}
+
+/**
+ * The follower used to receive a paragraph index as if it were a LazyColumn item index. With an
+ * image interleaved between two paragraphs that is an image row, so the scroll landed on the
+ * artwork. These tests pin the exact item index and the offset for the sentence after the image.
+ */
+class InterleavedReaderRowsTest {
+    private fun image(paragraph: Int, placement: ImagePlacement) = BookImage(
+        path = "/books/interleaved-$paragraph-$placement.jpg",
+        paragraphIndex = paragraph,
+        placement = placement,
+        width = 1200,
+        height = 800
+    )
+
+    private fun safeArea() = readerSafeArea(
+        viewportTop = 0f,
+        viewportBottom = 1_000f,
+        topChromePx = 80f,
+        bottomChromePx = 90f,
+        topFallbackPx = 80f,
+        bottomFallbackPx = 96f,
+        chromeGapPx = 16f,
+        focusInsetPx = 12f,
+        contentGapPx = 12f
+    )
+
+    @Test
+    fun textImageTextRowsMapParagraphsToTextItemsOnly() {
+        val rows = buildReaderRows(2, listOf(image(0, ImagePlacement.After)))
+
+        assertEquals(3, rows.items.size)
+        assertTrue(rows.items[0] is ReaderRow.Text)
+        assertTrue(rows.items[1] is ReaderRow.Image)
+        assertTrue(rows.items[2] is ReaderRow.Text)
+
+        assertEquals(0, rows.itemOf(0))
+        assertEquals(2, rows.itemOf(1))
+        assertFalse(rows.isImageItem(0))
+        assertTrue(rows.isImageItem(1))
+        assertFalse(rows.isImageItem(2))
+        assertEquals(0, rows.paragraphAt(1))
+        // The stale paragraph index points at artwork, which the follower must never target.
+        assertTrue(rows.isImageItem(1))
+    }
+
+    @Test
+    fun sentenceImmediatelyAfterAnImageUsesTheTextRowTop() {
+        val rows = buildReaderRows(2, listOf(image(0, ImagePlacement.After)))
+        val targetItem = rows.itemOf(1)!!
+        val area = safeArea()
+        // The image row ends at y=700; the next paragraph's text row starts there, and its first
+        // highlighted sentence is 120px into that row.
+        val textRowTop = 700f
+        val sentenceTop = 820f
+        val box = SpokenBounds(sentence = 7, top = sentenceTop, bottom = 940f, itemTop = textRowTop)
+
+        assertEquals(2, targetItem)
+        assertFalse(rows.isImageItem(targetItem))
+        val offset = sentenceFollowTarget(box, area, force = true)
+
+        assertNotNull(offset)
+        assertEquals(120, offset)
+        // Applying the offset to the text row puts the sentence on the focus line, not on the
+        // image above it. Using the unadjusted paragraph index would yield a 700px offset.
+        val appliedTop = area.focusTop + (box.top - box.itemTop) - offset!!
+        assertEquals(area.focusTop, appliedTop, 0f)
+    }
+
+    @Test
+    fun beforeImageAnchoredToTheNextParagraphDoesNotShiftItsTextRow() {
+        val rows = buildReaderRows(2, listOf(image(1, ImagePlacement.Before)))
+
+        assertEquals(0, rows.itemOf(0))
+        assertEquals(2, rows.itemOf(1))
+        assertTrue(rows.items[1] is ReaderRow.Image)
+        assertFalse(rows.isImageItem(rows.itemOf(1)!!))
+    }
+
+    @Test
+    fun imageCrossingIsDetectedBetweenTextRowsOnly() {
+        val rows = buildReaderRows(4, listOf(image(0, ImagePlacement.After)))
+
+        assertTrue(rows.hasImageBetween(fromParagraph = 0, toParagraph = 1))
+        assertFalse(rows.hasImageBetween(fromParagraph = 1, toParagraph = 2))
+        assertFalse(rows.hasImageBetween(fromParagraph = 0, toParagraph = 0))
+        assertTrue(rows.hasImageBetween(fromParagraph = 1, toParagraph = 0))
+        // Out-of-range saves resolve to a real text row instead of an image row.
+        assertFalse(rows.isImageItem(rows.itemOfOrClamped(99)))
+        assertFalse(rows.isImageItem(rows.itemOfOrClamped(-3)))
+    }
+
+    @Test
+    fun everyFollowTargetIsATextRowInALongerInterleavedBook() {
+        val rows = buildReaderRows(
+            5,
+            listOf(
+                image(0, ImagePlacement.After),
+                image(2, ImagePlacement.Before),
+                image(2, ImagePlacement.After),
+                image(4, ImagePlacement.Before)
+            )
+        )
+
+        (0 until 5).forEach { paragraph ->
+            val item = rows.itemOf(paragraph)!!
+            assertTrue("paragraph $paragraph resolved to image row $item", rows.isTextItem(item))
+        }
+        assertEquals(listOf(1, 3, 5, 7), rows.items.indices.filter(rows::isImageItem))
     }
 }
