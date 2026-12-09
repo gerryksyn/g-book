@@ -254,12 +254,16 @@ private fun drawBrandHeader(context: Context, canvas: Canvas) {
         setShadowLayer(14f, 0f, 4f, 0x80000000.toInt())
     }
     val wordWidth = word.measureText("-Book")
-    val iconSize = 62f
+    // Size the icon to match the cap height of the 72pt wordmark. The previous 62px tile made
+    // the G-Book logo read smaller than the capital B in -Book on the share cards.
+    val iconSize = 72f
     val startX = brandHeaderStartX(iconSize = iconSize, wordWidth = wordWidth, canvasWidth = WIDTH)
     val baseline = brandBaseline
 
     val logo = decodeResourceSampled(context, R.drawable.ic_logo, 240, 240)
-    val iconTop = baseline - iconSize + 12f
+    // The icon frame is bottom-aligned with the text baseline so the logo sits on the same line
+    // the wordmark does. The extra 12f offset used before sat the icon below the wordmark.
+    val iconTop = baseline - iconSize
     val icon = RectF(startX, iconTop, startX + iconSize, iconTop + iconSize)
     if (logo != null) {
         canvas.drawBitmap(

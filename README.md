@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.0.1.apk](docs/assets/apk/G-Book-v1.0.1.apk) · 18.8 MB · Android 8.0+
+**Download:** [G-Book-v1.0.2.apk](docs/assets/apk/G-Book-v1.0.2.apk) · 18.8 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -72,12 +72,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.0.1 (versionCode 40) |
+| Version | 1.0.2 (versionCode 41) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 18.8 MB |
-| SHA-256 | `2e6aa50445a00da907e8f53708ad57b7fc1e566b98a02ac490d2bd7379f8eb5e` |
+| SHA-256 | `ecfcf115c37135fc7ee5dc8fac647db9a318b52427c69cb9bb8aa0bbf0327da1` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -180,6 +180,8 @@ PdfBox-Android · Gson · JUnit.
 `minSdk 26` · `targetSdk 34` · `compileSdk 34` · JVM 17 · Compose BOM 2023.10.01.
 
 ## Changelog
+
+**1.0.2**: the first sentence after an inline image now stays on screen during TTS in both EPUB and PDF. Each image records its own proportions at import time, so the reader reserves the exact space it needs before the picture finishes decoding and scrolling no longer shifts under the highlight. When the voice crosses an illustration, the page is checked again after the scroll settles and held at the focus line until the sentence is fully inside the reading area. PDF reflow no longer joins a contents entry or a short heading to the first sentence of the next page, so a line such as EPILOGUE Dear Sixth Hokage stays separate from the story that follows it. A page with only a handful of lines is treated as a title or contents page, while ordinary paragraphs that run over a page break still join as before. The G-Book icon on the quote, progress and finished share cards is now the same height as the capital B in -Book, with the two still sitting flush.
 
 **1.0.1**: the share cards are fixed, and so is the reading page behind them. Every card now opens with the same G-Book lockup the app uses at the top of the Library and Stats screens: the logo tile and the wordmark sit flush, so the header reads as one word instead of two separate parts. That covers the progress card, the quote card and the finished book card, which means a run of shares all line up. The quote and finished cards also carry the same centring and baseline as the progress card, so the icon does not sit higher on one card than on another. On the reading page, the highlight now holds the sentence at the focus line after it crosses an illustration. Previously a half finished scroll could leave that sentence low on the page with the artwork still filling the screen, and the correction pass then accepted the position because the sentence was technically visible. The scroll target is now calculated from a single layout measurement, so the row top and the sentence top can no longer come from different frames.
 

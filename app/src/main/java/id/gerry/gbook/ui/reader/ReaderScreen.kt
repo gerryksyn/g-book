@@ -558,12 +558,17 @@ internal fun ReaderScreen(
         }
 
         // Strict clamp. Measure the rendered sentence again after the animation and remove any
-        // remainder. Two passes are enough for a late layout pass or a clamped list boundary; the
-        // bound stops a pathological layout from looping forever. A touch during the animation
-        // wins, so the page is never pulled out from under the reader's finger.
-        repeat(2) {
+        // remainder. The passes are cheap and stop as soon as the sentence is where it belongs,
+        // so a generous bound costs nothing in the common case and covers the rare one where an
+        // illustration finishes decoding mid-scroll and shifts the list by its own height. A
+        // touch during the animation wins, so the page is never pulled out from under the finger.
+        var pass = 0
+        while (pass < MaxSentenceFollowPasses) {
+            pass++
             if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
-            val settled = activeSentenceGeometry.measure(sentence) ?: return
+            // A null measurement means the row is not composed right now. Waiting on the
+            // geometry's publish flow costs no frames and avoids a hot spin through the passes.
+            val settled = activeSentenceGeometry.await(sentence) ?: return
             // Keep the forced focus for the whole correction on an image crossing. Dropping it
             // here let a sentence that had only been half aligned pass the "comfortably on
             // screen" check and stay below the focus line, with the plate still filling the page.
@@ -821,6 +826,53 @@ internal fun ReaderScreen(
                     imageTransition = imageTransition
                 )
             }
+        }
+    }
+
+    // Late-layout safety net.
+    //
+    // The follow effect above runs once per spoken sentence, which is the right cadence for
+    // scrolling. It cannot, by itself, notice a row that changes size after the follower has
+    // finished: an illustration finishing its decode reserves the same height it claimed, but a
+    // font that has only just finished asking for a reflow, or a measured row that was still
+    // settling when the correction passes ran out, can still shift the active sentence. This
+    // effect watches the active row's measured size and re-runs the strict clamp when it changes
+    // while TTS is speaking, so the sentence is dragged back on screen instead of drifting off it.
+    // It deliberately does not key on scroll position: that changes on every frame of a 120Hz
+    // animation and would start a second scroll fighting the one already in flight. A row's size
+    // only changes when something real in the layout changed, which is the signal we want.
+    // The clamp is idempotent: when the sentence is already inside the safe reading area the
+    // computed correction is zero and nothing moves.
+    val activeRowSize = listState.layoutInfo.let { info ->
+        info.visibleItemsInfo.firstOrNull { it.index == playback.activeParagraph }?.size ?: -1
+    }
+    LaunchedEffect(activeRowSize, playback.speaking, readerSafeArea) {
+        if (!playback.speaking || playback.bookId != book.id) return@LaunchedEffect
+        val sentence = playback.activeSentence
+        if (sentence < 0) return@LaunchedEffect
+        val viewportHeight = readerSafeArea.viewport.bottom - readerSafeArea.viewport.top
+        if (viewportHeight <= 0f) return@LaunchedEffect
+        // Give the layout a frame to finish committing before trusting the measurement.
+        withFrameNanos { }
+        val settled = activeSentenceGeometry.measure(sentence) ?: return@LaunchedEffect
+        val correction = sentenceScrollDelta(
+            box = SentenceBox(settled.top, settled.bottom),
+            viewport = readerSafeArea.viewport,
+            focusTop = readerSafeArea.focusTop,
+            force = false
+        )
+        if (kotlin.math.abs(correction) < 2f) return@LaunchedEffect
+        // A touch always wins. Checking the same hold the follower uses keeps the two from
+        // disagreeing about who owns the page.
+        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return@LaunchedEffect
+        val offsetPx = sentenceScrollOffset(
+            sentenceTop = settled.top,
+            itemTop = settled.itemTop,
+            focusTop = readerSafeArea.focusTop,
+            targetTop = settled.top - correction
+        )
+        runCatching {
+            listState.animateScrollToItem(playback.activeParagraph.coerceAtLeast(0), offsetPx)
         }
     }
 
@@ -1767,6 +1819,16 @@ internal fun readerSafeArea(
 
 /** Once the highlight reaches this share of the readable area, the next sentence resets to top. */
 internal const val SentenceResetBottomFraction = 0.76f
+
+/**
+ * Upper bound on the settle passes in the TTS follower.
+ *
+ * Each pass re-measures the sentence and removes the remaining offset, so two passes covers an
+ * ordinary late layout. Four leaves room for an illustration that finishes decoding and resizes
+ * the rows mid-scroll, which is the case that occasionally left a post-image sentence off screen.
+ * The bound only exists so a pathological layout cannot loop forever.
+ */
+private const val MaxSentenceFollowPasses = 4
 
 /**
  * How far to scroll so a highlighted sentence is placed correctly in the readable viewport.

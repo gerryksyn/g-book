@@ -32,6 +32,18 @@ class PdfReflowTest {
     private fun reflow(vararg lines: PdfTextLine): PdfReflowResult =
         PdfReflow.reflow(lines.toList(), listOf(pageSize))
 
+    /**
+     * Reflows pages in order.
+     *
+     * Takes one list per page rather than a flat `first + second`, because `first + second` on two
+     * lists silently produces the string "firstsecond" when the elements are newline joined, and a
+     * test that quietly concatenates its own fixture proves nothing.
+     */
+    private fun reflowPages(vararg pages: List<PdfTextLine>): PdfReflowResult {
+        val lines = pages.flatMap { it }
+        return PdfReflow.reflow(lines, List(pages.size) { pageSize })
+    }
+
     @Test
     fun `a word hyphenated across two lines is rejoined`() {
         val result = reflow(
@@ -102,7 +114,7 @@ class PdfReflowTest {
         val first = Page(0).line("He walked to the door and", 760f, width = 460f).build()
         val second = Page(1).line("opened it slowly.", 100f, width = 300f).build()
 
-        val result = PdfReflow.reflow(first + second, listOf(pageSize, pageSize))
+        val result = reflowPages(first, second)
 
         assertEquals(listOf("He walked to the door and opened it slowly."), result.paragraphs)
     }
@@ -177,5 +189,117 @@ class PdfReflowTest {
         assertTrue(result.paragraphs.isEmpty())
         assertTrue(result.headings.isEmpty())
         assertTrue(result.starts.isEmpty())
+    }
+
+    // ---- page breaks -----------------------------------------------------------------
+
+    @Test
+    fun `a table of contents entry is never merged with the first line of the story`() {
+        // The real failure: a contents page whose last entry is EPILOGUE followed by its title,
+        // and the story starting overleaf. The entry is short and carries no terminal
+        // punctuation, so the old rule read it as a wrapped line and joined it to the prose.
+        val contents = Page(0)
+            .line("EPILOGUE", 300f, width = 90f)
+            .line("Dear Sixth Hokage", 420f, width = 190f)
+            .build()
+        val story = Page(1)
+            .line("Five hundred meters above the ground, a shadow", 120f, width = 460f)
+            .line("crossed the moon and the village fell silent.", 132f, width = 420f)
+            .build()
+
+        val result = reflowPages(contents, story)
+
+        assertFalse(result.paragraphs.any { it.contains("Hokage Five hundred") })
+        assertTrue(result.paragraphs.any { it.startsWith("Dear Sixth Hokage") })
+        assertTrue(result.paragraphs.any { it.startsWith("Five hundred meters above the ground") })
+    }
+
+    @Test
+    fun `a short terminal line on a sparse last page does not continue`() {
+        // The tail of a chapter: a little text low on a page that is otherwise empty, ending on a
+        // line that stops cleanly short of the margin.
+        val ending = Page(0)
+            .line("He closed the door and said nothing more.", 560f, width = 300f)
+            .line("The corridor was dark and the house was quiet.", 572f, width = 320f)
+            .line("Outside, the wind moved through the garden.", 584f, width = 330f)
+            .line("Then the lights went out.", 596f, width = 200f)
+            .build()
+        val next = Page(1)
+            .line("Morning arrived without ceremony.", 120f, width = 400f)
+            .build()
+
+        val result = reflowPages(ending, next)
+
+        assertTrue(result.paragraphs.any { it.endsWith("Then the lights went out.") })
+        assertTrue(result.paragraphs.any { it == "Morning arrived without ceremony." })
+    }
+
+    @Test
+    fun `a short terminal line after a full sentence starts the next page fresh`() {
+        val first = Page(0)
+            .line("The road climbed steeply past the last houses.", 600f, width = 460f)
+            .line("Nobody spoke for a long time.", 700f, width = 210f)
+            .build()
+        val second = Page(1)
+            .line("At the summit the wind changed.", 120f, width = 380f)
+            .build()
+
+        val result = reflowPages(first, second)
+
+        assertTrue(result.paragraphs.any { it == "Nobody spoke for a long time." })
+        assertTrue(result.paragraphs.any { it == "At the summit the wind changed." })
+    }
+
+    @Test
+    fun `an all caps heading on the last line of a page is not merged forward`() {
+        val first = Page(0)
+            .line("The next morning brought news from the capital.", 600f, width = 460f)
+            .line("PART THREE", 740f, width = 110f)
+            .build()
+        val second = Page(1)
+            .line("Winter came early that year and stayed.", 120f, width = 430f)
+            .build()
+
+        val result = reflowPages(first, second)
+
+        assertFalse(result.paragraphs.any { it.contains("PART THREE Winter") })
+        assertTrue(result.paragraphs.any { it.contains("PART THREE") })
+    }
+
+    @Test
+    fun `a running paragraph still joins across a full page`() {
+        // The counterpart guard: ordinary prose that fills its page must keep merging, otherwise
+        // every page break would cut a paragraph in two.
+        // Justified prose: every line but the last runs the full column, so the page is dense and
+        // there is no indent cue on any line. Only the terminal line falls short, and this last
+        // line carries no terminal punctuation, which is the classic mid-paragraph page break.
+        val first = Page(0)
+            .line("The ferry left the harbour before the fog had lifted, and the", 120f, width = 458f)
+            .line("engines settled into a rhythm that would last all afternoon", 144f, width = 460f)
+            .line("as the coast slipped away behind them without a sound", 168f, width = 457f)
+            .line("and the passengers found their places along the rail", 192f, width = 459f)
+            .line("while the gulls followed the wake for the first mile", 216f, width = 461f)
+            .line("and then turned back toward the town they had left", 240f, width = 458f)
+            .line("with the light already going grey over the water", 264f, width = 460f)
+            .line("and the deck beginning to dampen underfoot", 288f, width = 456f)
+            .line("as the swell came in from the open sea", 312f, width = 459f)
+            .line("and the crew began to coil the ropes", 336f, width = 460f)
+            .line("in the quiet way they always did", 360f, width = 457f)
+            .line("before the weather turned", 384f, width = 458f)
+            .line("and the crossing began in earnest", 408f, width = 460f)
+            .line("with nobody speaking above a murmur", 432f, width = 461f)
+            .line("for the whole of the first hour", 456f, width = 458f)
+            .line("until the island appeared", 480f, width = 460f)
+            .line("through the thinning fog", 504f, width = 457f)
+            .line("at last", 528f, width = 380f)
+            .build()
+        val second = Page(1)
+            .line("and the ferry sounded its horn.", 120f, width = 200f)
+            .build()
+
+        val result = reflowPages(first, second)
+
+        assertEquals(1, result.paragraphs.size)
+        assertTrue(result.paragraphs.single().contains("at last and the ferry sounded its horn."))
     }
 }

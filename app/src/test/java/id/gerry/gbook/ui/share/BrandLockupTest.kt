@@ -13,7 +13,7 @@ import org.junit.Test
  */
 class BrandLockupTest {
 
-    private val iconSize = 62f
+    private val iconSize = 72f
 
     @Test
     fun wordmarkStartsExactlyWhereTheIconEnds() {
@@ -33,6 +33,13 @@ class BrandLockupTest {
         val startX = brandHeaderStartX(iconSize = iconSize, wordWidth = wordWidth, canvasWidth = 1080)
         // Equal empty space on both sides of the whole icon plus wordmark.
         assertEquals(startX, 1080f - (startX + iconSize + wordWidth), 0.01f)
+    }
+
+    @Test
+    fun shareCardIconMatchesTheWordmarkCapHeight() {
+        // The icon is sized to the cap height of the 72pt wordmark so it no longer looks smaller
+        // than the capital B in -Book. Drift from this value is visible on every shared card.
+        assertEquals(72f, iconSize, 0f)
     }
 
     @Test

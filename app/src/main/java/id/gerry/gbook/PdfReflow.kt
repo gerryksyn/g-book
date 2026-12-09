@@ -68,6 +68,15 @@ internal object PdfReflow {
     /** Characters a paragraph may start with after a break. */
     private const val OPENERS = "“‘«\"'([–—"
 
+    /**
+     * Most lines a page can carry and still count as sparse.
+     *
+     * A contents page, a part title, or the closing page of a chapter sits at or below this.
+     * A normal page of body prose runs to thirty or forty lines, so the gap is wide and the
+     * rule does not need to be precise.
+     */
+    private const val SPARSE_PAGE_LINES = 8
+
     private val BULLET_START = Regex("^(?:[•·▪◦‣*]|[-–—]|\\d{1,2}[.)]|[a-zA-Z][.)])\\s+")
     private val PAGE_NUMBER = Regex(
         "^(?:page\\s+)?[-–—]?\\s*(?:\\d{1,4}|[ivxlcdm]{1,7})\\s*(?:[/–—-]\\s*(?:\\d{1,4}|[ivxlcdm]{1,7}))?$",
@@ -90,6 +99,7 @@ internal object PdfReflow {
         val kept = dropRunningFurniture(ordered)
         if (kept.isEmpty()) return PdfReflowResult(emptyList(), emptyList(), emptyList())
         val lead = dominantLeading(kept, bodySize)
+        val lineCounts = kept.groupingBy { it.pageIndex }.eachCount()
 
         val paragraphs = ArrayList<String>(kept.size / 4 + 4)
         val starts = ArrayList<PdfParagraphStart>(kept.size / 4 + 4)
@@ -124,7 +134,7 @@ internal object PdfReflow {
                 continue
             }
             val last = previous
-            if (buffer.isEmpty() || last == null || startsNewParagraph(last, line, bodySize, lead, pageSizes)) {
+            if (buffer.isEmpty() || last == null || startsNewParagraph(last, line, bodySize, lead, pageSizes, lineCounts)) {
                 flush(null)
                 startLine = line
             }
@@ -143,18 +153,22 @@ internal object PdfReflow {
      * The order of the checks matters. A page break is decided first because the leading between
      * the last line of one page and the first line of the next is meaningless (they are different
      * coordinate spaces). A paragraph that runs over a page boundary is the common case, so the
-     * default across a page is to continue, and only a short terminal line breaks.
+     * default across a page is to continue, and only a real break ends it.
      */
     private fun startsNewParagraph(
         previous: PdfTextLine,
         line: PdfTextLine,
         bodySize: Float,
         lead: Float,
-        pageSizes: List<PdfPageSize>
+        pageSizes: List<PdfPageSize>,
+        lineCounts: Map<Int, Int>
     ): Boolean {
         val previousText = previous.text.trim()
         val text = line.text.trim()
         if (text.isEmpty()) return false
+        if (line.pageIndex != previous.pageIndex) {
+            return startsNewParagraphAcrossPages(previous, line, bodySize, pageSizes, lineCounts)
+        }
         val previousEnds = previousText.lastOrNull()?.let { it in SENTENCE_END } == true
         val startsWithOpener = text.firstOrNull()?.let {
             it.isUpperCase() || it.isDigit() || it in OPENERS
@@ -162,9 +176,6 @@ internal object PdfReflow {
         val columnWidth = pageWidth(line.pageIndex, pageSizes)
         val shortPrevious = columnWidth > 0f && previous.width < columnWidth * 0.72f
 
-        if (line.pageIndex != previous.pageIndex) {
-            return previousEnds && shortPrevious
-        }
         val gap = line.y - previous.y
         // A blank line between blocks is the clearest signal a PDF can give.
         if (gap > lead * 1.45f) return true
@@ -178,6 +189,82 @@ internal object PdfReflow {
         // justified paragraph into three. Requiring a slightly larger gap as well keeps the rule
         // for real paragraph spacing and drops the false positives.
         return previousEnds && startsWithOpener && shortPrevious && gap > lead * 1.12f
+    }
+
+    /**
+     * The page-boundary decision, deliberately stricter than the in-page one.
+     *
+     * Lines on two different pages cannot be compared by leading, so the only evidence left is
+     * shape and position. Merging is the default because a paragraph that runs over a page break
+     * is the common case and cutting it in two is the more visible error. The catch is that a
+     * table of contents page ends exactly like a broken paragraph: a short line, often with no
+     * terminal punctuation, on a page with almost no other text. Joining that to the first line of
+     * the next page produced "EPILOGUE Dear Sixth Hokage Five hundred meters above the ground…",
+     * one sentence made of a contents entry and the opening of the story.
+     *
+     * A break is therefore taken when any of these hold:
+     *
+     *  - the previous line is heading shaped (all caps, or a numbered chapter or part title);
+     *  - the previous page is sparse, meaning the line sits on a page with very little text, which
+     *    is what a contents page or a part title page looks like;
+     *  - the previous line ended a sentence and did not reach the right margin, or stopped short
+     *    with no terminal punctuation on a full page, so it is a terminal line rather than a wrap;
+     *  - the next page starts with a fresh indent, which is what a new section looks like;
+     *  - the type size changes, which is a block change on the same page too.
+     */
+    private fun startsNewParagraphAcrossPages(
+        previous: PdfTextLine,
+        line: PdfTextLine,
+        bodySize: Float,
+        pageSizes: List<PdfPageSize>,
+        lineCounts: Map<Int, Int>
+    ): Boolean {
+        val previousText = previous.text.trim()
+        val previousEnds = previousText.lastOrNull()?.let { it in SENTENCE_END } == true
+        val columnWidth = pageWidth(line.pageIndex, pageSizes)
+        val previousColumn = pageWidth(previous.pageIndex, pageSizes).takeIf { it > 0f } ?: columnWidth
+        val shortPrevious = previousColumn > 0f && previous.width < previousColumn * 0.72f
+        val noTerminalPunctuation = previousText.lastOrNull()?.let { it in SENTENCE_END } == false
+
+        // A heading or contents entry never continues onto the next page.
+        if (headingLevel(previous, bodySize, previousColumn) != null) return true
+        if (PdfChapterDetector.headingTitle(previousText) != null) return true
+        // A contents page, a part title, or the last page of a chapter: almost no text on it.
+        if (isSparsePage(previous.pageIndex, lineCounts)) return true
+        // A short line is only evidence of a break when it also stopped cleanly, or when it ran
+        // on without terminal punctuation across a full page. `...and opened it slowly` is a
+        // mid-sentence wrap and must keep joining; `Dear Sixth Hokage` is neither a finished
+        // sentence nor ordinary wrapped prose, so it ends the block.
+        if (shortPrevious && (previousEnds || noTerminalPunctuation)) return true
+        // A fresh indent, or an opening line set higher up the page than the previous block,
+        // reads as a new section even when the last line happened to fill its column.
+        val indent = line.x - previous.x
+        if (indent > bodySize * 0.8f) return true
+        // Type size is compared with a tolerance that scales with the size itself, because the
+        // extractor reports fractional sizes and a real block change is always visibly larger
+        // than rounding noise. A solid page break alone is not enough to split a paragraph.
+        val sizeJump = kotlin.math.abs(line.fontSize - previous.fontSize)
+        if (sizeJump > maxOf(bodySize * 0.18f, minOf(line.fontSize, previous.fontSize) * 0.12f)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * True when [pageIndex] carries so little text that it is a contents page, a part title, or
+     * the tail of a chapter rather than a page of flowing prose.
+     *
+     * Line count is the load bearing signal. A contents page, a part title, or the closing page
+     * of a chapter carries a handful of lines. A normal page of body prose runs to thirty or more,
+     * wherever on the sheet its text happens to start or stop. Measuring the vertical span instead
+     * looks appealing but misfires: a dense page of eighteen body lines ending a third of the way
+     * down the sheet read as sparse, and its last paragraph was cut in two at the page break.
+     */
+    private fun isSparsePage(pageIndex: Int, lineCounts: Map<Int, Int>): Boolean {
+        val count = lineCounts[pageIndex] ?: return false
+        // One line is the last line of any ordinary page, so it proves nothing on its own.
+        if (count <= 1) return false
+        return count <= SPARSE_PAGE_LINES
     }
 
     /** Appends one line, rejoining a word the typesetter hyphenated across the break. */
