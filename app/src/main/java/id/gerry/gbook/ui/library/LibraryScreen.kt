@@ -287,7 +287,11 @@ private fun CategoryPage(
                     book,
                     onOpen,
                     options,
-                    Modifier.animateItemPlacement(GBookMotion.standard())
+                    Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = GBookMotion.standard(),
+                        fadeOutSpec = null
+                    )
                 )
             }
         }
@@ -311,7 +315,11 @@ private fun CategoryPage(
                     FIXED_ASPECT,
                     onOpen,
                     options,
-                    Modifier.animateItemPlacement(GBookMotion.standard())
+                    Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = GBookMotion.standard(),
+                        fadeOutSpec = null
+                    )
                 )
             }
         }

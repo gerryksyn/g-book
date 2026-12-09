@@ -4,7 +4,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.ripple.rememberRipple
+import androidx.compose.material3.ripple
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -132,7 +132,7 @@ fun GBookTheme(highContrast: Boolean = false, content: @Composable () -> Unit) {
     // One GPU-cheap interaction animation for every clickable Material/foundation control.
     // Buttons, rows, cards, menu items, tabs and custom click targets inherit this automatically.
     CompositionLocalProvider(
-        LocalIndication provides rememberRipple(
+        LocalIndication provides ripple(
             bounded = true,
             color = colors.primary
         )

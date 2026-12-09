@@ -16,15 +16,12 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -101,13 +98,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -126,6 +123,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -186,10 +184,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.saket.telephoto.ExperimentalTelephotoApi
+import me.saket.telephoto.flick.FlickToDismiss
+import me.saket.telephoto.flick.FlickToDismissState
+import me.saket.telephoto.flick.rememberFlickToDismissState
+import me.saket.telephoto.zoomable.DoubleClickToZoomListener
+import me.saket.telephoto.zoomable.rememberZoomableState
+import me.saket.telephoto.zoomable.ZoomableContentLocation
+import me.saket.telephoto.zoomable.ZoomSpec
+import me.saket.telephoto.zoomable.zoomable
 import kotlinx.coroutines.withTimeout
 import kotlin.math.PI
 import kotlin.math.abs
@@ -2312,220 +2319,27 @@ private fun InlineBookImage(image: BookImage, ink: Color, onOpen: (BookImage) ->
     }
 }
 
-/** Zoom limits of the fullscreen viewer. */
-internal const val ViewerMinZoom = 1f
-internal const val ViewerMaxZoom = 5f
-internal const val ViewerDoubleTapZoom = 2.5f
-
-/** Above this scale the image is being panned, and swipe-to-dismiss is completely off. */
-internal const val ViewerDismissMaxZoom = 1.01f
-
-/** A vertical drag past this distance, or a quick flick, dismisses the viewer at 1x. */
-private const val ViewerSwipeDismissPx = 140f
-
-/** Two taps inside this window and distance are a double tap, not two single taps. */
-private const val DoubleTapWindowMillis = 300L
-private const val DoubleTapSlopPx = 48f
-
-/** Panning fling: below this speed the finger was a nudge, not a throw. */
-internal const val FlingMinVelocityPxPerSec = 90f
-
-/** Exponential decay rate for a thrown image. Higher stops sooner. */
-internal const val FlingFriction = 4.5f
-
-/** Only a 1x viewer can be dismissed by a vertical drag. */
-internal fun viewerAllowsDismiss(scale: Float): Boolean = scale <= ViewerDismissMaxZoom
+/** Zoom limits handed to Telephoto. G-Book no longer does any zoom maths of its own. */
+private const val ViewerMaxZoomFactor = 5f
+private const val ViewerDoubleTapZoomFactor = 2.5f
 
 /**
- * One-finger drag ownership. Above 1x the finger pans the artwork 1:1 in every direction; at 1x
- * it belongs to swipe-to-dismiss and must not move the image. Splitting these two owners is what
- * stops a vertical drag from fighting the dismiss gesture once the picture is zoomed.
- */
-internal fun viewerPanDelta(scale: Float, drag: Offset): Offset =
-    if (scale > ViewerMinZoom) drag else Offset.Zero
-
-/** Applies a drag with a single owner, then clamps the image to the viewport edges. */
-internal fun viewerDragOffset(
-    current: Offset,
-    scale: Float,
-    drag: Offset,
-    fitted: Size,
-    viewport: Size
-): Offset = clampViewerOffset(current + viewerPanDelta(scale, drag), scale, fitted, viewport)
-
-/** Size of an image drawn with ContentScale.Fit inside a viewport, before any zoom. */
-internal fun fittedImageSize(
-    imageWidth: Int,
-    imageHeight: Int,
-    containerWidth: Float,
-    containerHeight: Float
-): Size {
-    if (imageWidth <= 0 || imageHeight <= 0 || containerWidth <= 0f || containerHeight <= 0f) {
-        return Size.Zero
-    }
-    val factor = minOf(containerWidth / imageWidth, containerHeight / imageHeight)
-    return Size(imageWidth * factor, imageHeight * factor)
-}
-
-/**
- * Offset that keeps the image point under [focal] fixed while the scale changes.
+ * Fullscreen illustration viewer.
  *
- * Both the pinch centroid and a double-tap point go through this one formula:
- * `offset' = (offset - focalRelativeToCenter) * (newScale / oldScale) + focalRelativeToCenter`.
- * The offset is measured from the viewport centre, which is how graphicsLayer places the image.
- * A tap or pinch near a corner therefore stays on that corner instead of drifting to the middle.
- */
-internal fun focalZoomOffset(
-    currentOffset: Offset,
-    currentScale: Float,
-    targetScale: Float,
-    focal: Offset,
-    center: Offset
-): Offset {
-    val ratio = targetScale / currentScale.coerceAtLeast(0.01f)
-    val pivot = focal - center
-    return Offset(
-        pivot.x - (pivot.x - currentOffset.x) * ratio,
-        pivot.y - (pivot.y - currentOffset.y) * ratio
-    )
-}
-
-/** Zooms around [centroid], returning the clamped scale and its focal-point offset. */
-internal fun zoomAboutPoint(
-    currentScale: Float,
-    currentOffset: Offset,
-    zoom: Float,
-    centroid: Offset,
-    center: Offset,
-    targetScale: Float = currentScale * zoom
-): Pair<Float, Offset> {
-    val next = targetScale.coerceIn(ViewerMinZoom, ViewerMaxZoom)
-    return next to focalZoomOffset(currentOffset, currentScale, next, centroid, center)
-}
-
-/**
- * Scale implied by an absolute pinch span. Using the state captured when the second finger landed
- * avoids accumulated per-frame error and, more importantly, leaves no value to reset on release.
- */
-internal fun pinchScale(startScale: Float, startSpan: Float, currentSpan: Float): Float =
-    (startScale * (currentSpan / startSpan.coerceAtLeast(0.01f))).coerceIn(ViewerMinZoom, ViewerMaxZoom)
-
-/** Double tap toggles between 1x and the 2.5x detail view, centred on the tap. */
-internal fun doubleTapZoomTarget(currentScale: Float): Float =
-    if (currentScale > ViewerMinZoom + 0.05f) ViewerMinZoom else ViewerDoubleTapZoom
-
-/**
- * Lifting the fingers never changes the zoom level. This is deliberately a pure identity so the
- * rule is testable and there is no hidden reset path in the gesture code.
- */
-internal fun retainedZoom(scaleAtRelease: Float): Float = scaleAtRelease
-
-/** Fling starts only when the image is zoomed and the finger was moving with intent. */
-internal fun shouldStartFling(scale: Float, velocity: Offset): Boolean =
-    scale > ViewerMinZoom + 0.01f && velocity.getDistance() >= FlingMinVelocityPxPerSec
-
-/**
- * One frame of exponential-decay fling. Velocity falls by `exp(-friction * dt)` and the distance
- * travelled is the integral of that curve, so a fast flick glides to a stop instead of snapping.
- * Returned as (nextPosition, nextVelocity) so the frame loop can clamp and stop at an edge.
- */
-internal fun flingStep(
-    position: Offset,
-    velocity: Offset,
-    dtSeconds: Float,
-    friction: Float = FlingFriction
-): Pair<Offset, Offset> {
-    if (dtSeconds <= 0f || friction <= 0f) return position to velocity
-    val decay = exp(-friction * dtSeconds)
-    val delta = velocity * ((1f - decay) / friction)
-    return (position + delta) to (velocity * decay)
-}
-
-/**
- * A short position history used to estimate finger velocity without Android's MotionEvent-based
- * VelocityTracker, which is unavailable in JVM tests. Samples older than the window are dropped.
- */
-internal class PanVelocityTracker(
-    private val windowMillis: Long = 100L,
-    private val maxSamples: Int = 8
-) {
-    private val times = ArrayDeque<Long>()
-    private val points = ArrayDeque<Offset>()
-
-    fun reset(position: Offset, timeMillis: Long) {
-        times.clear()
-        points.clear()
-        add(position, timeMillis)
-    }
-
-    fun add(position: Offset, timeMillis: Long) {
-        times.addLast(timeMillis)
-        points.addLast(position)
-        while (times.size > maxSamples || (times.size > 2 && timeMillis - times.first() > windowMillis)) {
-            times.removeFirst()
-            points.removeFirst()
-        }
-    }
-
-    /** Pixels per second across the retained window, or zero when there is no usable movement. */
-    fun velocity(): Offset {
-        if (times.size < 2) return Offset.Zero
-        val dt = (times.last() - times.first()).coerceAtLeast(1L)
-        return (points.last() - points.first()) * (1_000f / dt)
-    }
-}
-
-/**
- * Keeps a zoomed image inside the viewport.
+ * Every gesture here belongs to Telephoto: pinch, pan, fling momentum, focal-point double tap
+ * and double tap then hold to zoom with one finger all come from `Modifier.zoomable()`. G-Book
+ * keeps only the frame around it.
  *
- * At 1x the fitted image is no larger than the viewport, so every bound is zero and the image is
- * centred. Above 1x the allowed translation grows by half the overflow on each side, which is
- * exactly the range in which a panned edge can still touch the viewport edge but never cross it.
+ * [ZoomableContentLocation.scaledInsideAndCenterAligned] reports where the artwork actually sits
+ * inside the letterboxed layout, so edge clamping follows the image and not the empty margin.
+ * Flick-to-dismiss is enabled only while the image sits at its fit zoom, so it can never fight a
+ * pan. The bitmap comes from [InlineImageLoader]'s bounded cache, and the painter is rebuilt only
+ * when the bitmap identity changes, which keeps the viewer free of per-frame allocation.
  */
-internal fun clampViewerOffset(
-    offset: Offset,
-    scale: Float,
-    fitted: Size,
-    viewport: Size
-): Offset {
-    if (fitted.width <= 0f || fitted.height <= 0f || viewport.width <= 0f || viewport.height <= 0f) {
-        return Offset.Zero
-    }
-    val maxX = maxOf(0f, (fitted.width * scale - viewport.width) / 2f)
-    val maxY = maxOf(0f, (fitted.height * scale - viewport.height) / 2f)
-    // Explicit zeroes avoid returning negative zero, which is a different bit pattern in an
-    // Offset value class even though it prints the same.
-    val x = if (maxX <= 0f) 0f else offset.x.coerceIn(-maxX, maxX)
-    val y = if (maxY <= 0f) 0f else offset.y.coerceIn(-maxY, maxY)
-    return Offset(x, y)
-}
-
-/** Whether a 1x vertical drag is a dismissal rather than a small accidental move. */
-internal fun shouldDismissBySwipe(dragY: Float): Boolean = abs(dragY) >= ViewerSwipeDismissPx
-
-/** Fade the artwork down as it is dragged away, without ever making it fully invisible mid-drag. */
-internal fun swipeDismissAlpha(dragY: Float, viewportHeight: Float): Float {
-    if (viewportHeight <= 0f) return 1f
-    return (1f - abs(dragY) / (viewportHeight * 0.75f)).coerceIn(0.25f, 1f)
-}
-
-/**
- * Fullscreen illustration viewer with photo-viewer gestures.
- *
- * One `pointerInput(Unit)` detector owns tap, double tap, pan, pinch and swipe-to-dismiss. No
- * second tap detector can fire after a pinch and reset the zoom. Above 1x a single finger pans
- * 1:1 in every direction; above 1.01f dismiss is off entirely. Pinch uses an absolute baseline,
- * so the scale at finger lift is exactly the scale the fingers left behind. Active gestures write
- * the live render states directly on the pointer thread, which keeps them smooth at 120Hz and
- * removes the animation race that caused snap-back. Springs are used only for double tap, reset
- * and dismissal, and always start from those live values. The bitmap itself is owned by
- * [InlineImageLoader]'s bounded cache; this dialog only holds a Compose wrapper and cancels its
- * jobs when it leaves composition.
- */
+@OptIn(ExperimentalTelephotoApi::class)
 @Composable
 private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
     val density = LocalDensity.current
-    val viewContext = LocalContext.current
     val configuration = LocalConfiguration.current
     val targetPx = remember(configuration.screenWidthDp, density) {
         with(density) { configuration.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(1)
@@ -2539,332 +2353,64 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
             value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetPx) }
         }
     }
-    val scope = rememberCoroutineScope()
-    // Animatable values are only used for spring transitions. The live states below are what the
-    // screen actually renders, so a pinch or drag writes straight to them on the pointer thread.
-    val dismissAnim = remember(image.path) { Animatable(0f) }
-    val alphaAnim = remember(image.path) { Animatable(1f) }
-    var liveScale by remember(image.path) { mutableFloatStateOf(ViewerMinZoom) }
-    var livePan by remember(image.path) { mutableStateOf(Offset.Zero) }
-    var liveDismissY by remember(image.path) { mutableFloatStateOf(0f) }
-    var liveAlpha by remember(image.path) { mutableFloatStateOf(1f) }
-    var viewport by remember(image.path) { mutableStateOf(Size.Zero) }
-    var dismissing by remember(image.path) { mutableStateOf(false) }
-    var gestureJob by remember(image.path) { mutableStateOf<Job?>(null) }
-    val jobs = remember(image.path) { java.util.concurrent.ConcurrentLinkedQueue<Job>() }
-    val current = bitmap
-    val fitted = fittedImageSize(
-        current?.width ?: 0,
-        current?.height ?: 0,
-        viewport.width,
-        viewport.height
+
+    val zoomableState = rememberZoomableState(
+        zoomSpec = ZoomSpec(maxZoomFactor = ViewerMaxZoomFactor)
     )
-    val liveViewport = rememberUpdatedState(viewport)
-    val liveFitted = rememberUpdatedState(fitted)
+    val flickState = rememberFlickToDismissState()
+    val scope = rememberCoroutineScope()
     val liveOnDismiss = rememberUpdatedState(onDismiss)
-
-    fun launchViewer(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit): Job {
-        val job = scope.launch(block = block)
-        jobs += job
-        job.invokeOnCompletion { jobs.remove(job) }
-        return job
+    // Recomposes only when the image crosses between fit and zoomed, never on a pinch frame.
+    val atFitZoom by remember(zoomableState) {
+        derivedStateOf { (zoomableState.zoomFraction ?: 0f) <= 0.001f }
     }
+    val dismiss: () -> Unit = { liveOnDismiss.value() }
 
-    /**
-     * Springs scale and offset together along a focal-preserving path. One progress value drives
-     * both, so every intermediate frame keeps the focal pixel under the finger and the offset
-     * stays inside the image bounds. It starts from the live values the fingers left behind, so
-     * nothing can jump back to a stale Animatable value after a pinch.
-     */
-    fun animateViewerTo(target: Float, focal: Offset): Job {
-        val vp = liveViewport.value
-        val center = Offset(vp.width / 2f, vp.height / 2f)
-        val fromScale = liveScale
-        val fromPan = livePan
-        val nextScale = target.coerceIn(ViewerMinZoom, ViewerMaxZoom)
-        val fittedSize = liveFitted.value
-        return launchViewer {
-            val progress = Animatable(0f)
-            progress.animateTo(
-                1f,
-                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-            ) {
-                val fraction = progress.value
-                val scaleNow = fromScale + (nextScale - fromScale) * fraction
-                liveScale = scaleNow
-                livePan = clampViewerOffset(
-                    focalZoomOffset(fromPan, fromScale, scaleNow, focal, center),
-                    scaleNow,
-                    fittedSize,
-                    vp
-                )
-            }
-        }
-    }
-
-    /** Springs to a zoom target, keeping the point under [at] (the tap, or the centre) anchored. */
-    fun animateZoom(target: Float, at: Offset? = null) {
-        gestureJob?.cancel()
-        val vp = liveViewport.value
-        gestureJob = animateViewerTo(target, at ?: Offset(vp.width / 2f, vp.height / 2f))
-    }
-
-    /** Springs the swipe offset back after a drag that did not dismiss. */
-    fun restoreDismissDrag() {
-        val fromDrag = liveDismissY
-        val fromAlpha = liveAlpha
-        launchViewer {
-            dismissAnim.snapTo(fromDrag)
-            alphaAnim.snapTo(fromAlpha)
-            launch {
-                dismissAnim.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) {
-                    liveDismissY = dismissAnim.value
-                }
-            }
-            launch {
-                alphaAnim.animateTo(1f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) {
-                    liveAlpha = alphaAnim.value
-                }
-            }
-        }
-    }
-
-    fun closeViewer(afterSwipe: Boolean = false) {
-        if (dismissing) return
-        dismissing = true
-        gestureJob?.cancel()
-        val fromAlpha = liveAlpha
-        if (!afterSwipe) {
-            // Closing from a zoomed state retracts along the same focal-preserving path, so the
-            // artwork never slides out of its own bounds while it shrinks back to fit.
-            val vp = liveViewport.value
-            animateViewerTo(ViewerMinZoom, Offset(vp.width / 2f, vp.height / 2f))
-        }
-        launchViewer {
-            alphaAnim.snapTo(fromAlpha)
-            launch {
-                alphaAnim.animateTo(0f, tween(140)) { liveAlpha = alphaAnim.value }
-            }
-            liveOnDismiss.value()
-        }
-    }
-
-    // Cancelling the jobs also stops any in-flight spring. The dialog never keeps a Bitmap of its
-    // own: asImageBitmap() wraps the cached instance, so there is nothing to recycle here.
-    DisposableEffect(Unit) {
-        onDispose {
-            jobs.forEach { it.cancel() }
-            jobs.clear()
-            gestureJob?.cancel()
-        }
-    }
-    BackHandler { closeViewer() }
+    BackHandler { dismiss() }
 
     Dialog(
-        onDismissRequest = { closeViewer() },
+        onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
+            val current = bitmap
             if (current != null) {
-                Image(
-                    bitmap = current.asImageBitmap(),
-                    contentDescription = image.alt.ifBlank { "Illustration" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                        .onSizeChanged { size ->
-                            viewport = Size(size.width.toFloat(), size.height.toFloat())
-                        }
-                        .graphicsLayer {
-                            scaleX = liveScale
-                            scaleY = liveScale
-                            translationX = livePan.x
-                            translationY = livePan.y + liveDismissY
-                            alpha = liveAlpha
-                        }
-                        // ONE detector, keyed on Unit so no scale or offset change can tear it down.
-                        // v1.1.2 had a second tap detector that could fire after a pinch and call
-                        // animateZoom(1f), which is exactly the reported snap-back. Taps are now
-                        // decided in this same state machine, and every active gesture writes the
-                        // live render states directly instead of waiting for a coroutine.
-                        .pointerInput(Unit) {
-                            val touchSlop = android.view.ViewConfiguration
-                                .get(viewContext).scaledTouchSlop.toFloat()
-                            var tapJob: Job? = null
-                            var flingJob: Job? = null
-                            var lastTapAt = 0L
-                            var lastTapPoint = Offset.Zero
-                            val panVelocity = PanVelocityTracker()
-
-                            fun startPanFling(throwVelocity: Offset) {
-                                if (!shouldStartFling(liveScale, throwVelocity)) return
-                                flingJob?.cancel()
-                                val scale = liveScale
-                                val fittedSize = liveFitted.value
-                                val vp = liveViewport.value
-                                var position = livePan
-                                flingJob = launchViewer {
-                                    var velocity = throwVelocity
-                                    var last = withFrameNanos { it }
-                                    while (isActive && velocity.getDistance() >= FlingMinVelocityPxPerSec) {
-                                        val now = withFrameNanos { it }
-                                        val dt = ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                                        last = now
-                                        val (nextPosition, nextVelocity) = flingStep(position, velocity, dt)
-                                        val clamped = clampViewerOffset(nextPosition, scale, fittedSize, vp)
-                                        livePan = clamped
-                                        if (clamped != nextPosition) break
-                                        position = nextPosition
-                                        velocity = nextVelocity
-                                    }
-                                }
-                            }
-
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                flingJob?.cancel()
-                                val start = down.position
-                                panVelocity.reset(start, down.uptimeMillis)
-                                var lastCentroid = start
-                                var pinchSpan = 0f
-                                var pinchStartScale = ViewerMinZoom
-                                var pinchStartPan = Offset.Zero
-                                var pinching = false
-                                var owned = false
-                                var panned = false
-                                var dismissDragging = false
-                                var alive = true
-
-                                while (alive) {
-                                    val event = awaitPointerEvent()
-                                    val pressed = event.changes.filter { it.pressed }
-                                    if (pressed.isEmpty()) {
-                                        alive = false
-                                        continue
-                                    }
-
-                                    val centroid = if (pressed.size >= 2) {
-                                        (pressed[0].position + pressed[1].position) / 2f
+                val painter = remember(current) { BitmapPainter(current.asImageBitmap()) }
+                SideEffect {
+                    zoomableState.setContentLocation(
+                        ZoomableContentLocation.scaledInsideAndCenterAligned(painter.intrinsicSize)
+                    )
+                }
+                FlickToDismiss(state = flickState, enabled = atFitZoom) {
+                    Image(
+                        painter = painter,
+                        contentDescription = image.alt.ifBlank { "Illustration" },
+                        contentScale = ContentScale.Inside,
+                        alignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                            .zoomable(
+                                state = zoomableState,
+                                onClick = {
+                                    // A tap inspects the artwork first and only closes the
+                                    // viewer from the fit view, which matches the old behaviour.
+                                    if (atFitZoom) {
+                                        dismiss()
                                     } else {
-                                        pressed.first().position
+                                        scope.launch { zoomableState.resetZoom() }
                                     }
-                                    val span = if (pressed.size >= 2) {
-                                        (pressed[0].position - pressed[1].position).getDistance()
-                                    } else {
-                                        0f
-                                    }
-                                    if (pressed.size >= 2 || (centroid - start).getDistance() >= touchSlop) {
-                                        owned = true
-                                    }
-
-                                    when {
-                                        pressed.size >= 2 -> {
-                                            if (pinchSpan <= 0f) {
-                                                // Baseline from the first two-finger frame. All later
-                                                // frames are absolute, so no per-frame drift or reset.
-                                                pinchSpan = span
-                                                pinchStartScale = liveScale
-                                                pinchStartPan = livePan
-                                            } else {
-                                                val vp = liveViewport.value
-                                                val center = Offset(vp.width / 2f, vp.height / 2f)
-                                                val nextScale = pinchScale(pinchStartScale, pinchSpan, span)
-                                                val (_, anchored) = zoomAboutPoint(
-                                                    pinchStartScale, pinchStartPan, 1f, centroid, center, nextScale
-                                                )
-                                                gestureJob?.cancel()
-                                                liveScale = nextScale
-                                                livePan = clampViewerOffset(anchored, nextScale, liveFitted.value, vp)
-                                            }
-                                            pinching = true
-                                            panned = false
-                                            dismissDragging = false
-                                            lastCentroid = centroid
-                                        }
-
-                                        owned -> {
-                                            val point = pressed.first().position
-                                            val eventTime = pressed.first().uptimeMillis
-                                            // Ignore the first frame after a pinch so the surviving
-                                            // finger does not jump from the old two-finger midpoint.
-                                            val drag = if (pinching) Offset.Zero else point - lastCentroid
-                                            lastCentroid = point
-                                            if (pinching) {
-                                                pinching = false
-                                                pinchSpan = 0f
-                                                panVelocity.reset(point, eventTime)
-                                            } else if (liveScale > ViewerMinZoom) {
-                                                // Zoomed: one finger pans 1:1 in every direction.
-                                                dismissDragging = false
-                                                panned = true
-                                                panVelocity.add(point, eventTime)
-                                                val next = viewerDragOffset(
-                                                    livePan, liveScale, drag,
-                                                    liveFitted.value, liveViewport.value
-                                                )
-                                                if (next != livePan) {
-                                                    gestureJob?.cancel()
-                                                    livePan = next
-                                                }
-                                            } else if (viewerAllowsDismiss(liveScale) && !dismissing) {
-                                                dismissDragging = true
-                                                val next = liveDismissY + drag.y
-                                                gestureJob?.cancel()
-                                                liveDismissY = next
-                                                liveAlpha = swipeDismissAlpha(next, liveViewport.value.height)
-                                            }
-                                        }
-
-                                        else -> lastCentroid = centroid
-                                    }
-                                }
-
-                                // Lifting fingers never changes the zoom level.
-                                liveScale = retainedZoom(liveScale)
-                                if (dismissDragging) {
-                                    if (viewerAllowsDismiss(liveScale) &&
-                                        shouldDismissBySwipe(liveDismissY)
-                                    ) {
-                                        closeViewer(afterSwipe = true)
-                                    } else if (liveDismissY != 0f || liveAlpha != 1f) {
-                                        restoreDismissDrag()
-                                    }
-                                }
-
-                                // A thrown image keeps gliding and decays to a stop, clamped to the
-                                // image edges. The next touch cancels it in awaitFirstDown above, so
-                                // the artwork can always be caught mid-flight.
-                                if (panned && !dismissDragging) {
-                                    startPanFling(panVelocity.velocity())
-                                }
-
-                                if (!owned) {
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastTapAt < DoubleTapWindowMillis &&
-                                        (start - lastTapPoint).getDistance() < DoubleTapSlopPx
-                                    ) {
-                                        tapJob?.cancel()
-                                        tapJob = null
-                                        lastTapAt = 0L
-                                        animateZoom(doubleTapZoomTarget(liveScale), start)
-                                    } else {
-                                        lastTapAt = now
-                                        lastTapPoint = start
-                                        tapJob = launchViewer {
-                                            delay(DoubleTapWindowMillis)
-                                            if (dismissing) return@launchViewer
-                                            if (liveScale > ViewerMinZoom + 0.05f) {
-                                                animateZoom(ViewerMinZoom)
-                                            } else {
-                                                closeViewer()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                )
+                                },
+                                onDoubleClick = DoubleClickToZoomListener
+                                    .cycle(maxZoomFactor = ViewerDoubleTapZoomFactor)
+                            )
+                    )
+                }
+                LaunchedEffect(flickState) {
+                    snapshotFlow { flickState.gestureState }
+                        .filter { it is FlickToDismissState.GestureState.Dismissed }
+                        .collect { dismiss() }
+                }
             } else {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
@@ -2872,7 +2418,7 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                 )
             }
             IconButton(
-                onClick = { closeViewer() },
+                onClick = dismiss,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
@@ -3574,8 +3120,9 @@ private fun SettingsDialog(
                                             singleLine = true,
                                             label = { Text("TTS voice", fontSize = 12.sp) },
                                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-                                            colors = TextFieldDefaults.textFieldColors(
-                                                containerColor = fieldBg,
+                                            colors = TextFieldDefaults.colors(
+                                                focusedContainerColor = fieldBg,
+                                                unfocusedContainerColor = fieldBg,
                                                 cursorColor = MaterialTheme.colorScheme.primary,
                                                 focusedIndicatorColor = MaterialTheme.colorScheme.primary,
                                                 unfocusedIndicatorColor = MaterialTheme.colorScheme.outline,

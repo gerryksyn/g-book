@@ -45,7 +45,7 @@ Open a fresh terminal and set these once per session:
 ```bash
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
 GH="/c/Program Files/GitHub CLI/gh.exe"
-BT="$LOCALAPPDATA/Android/Sdk/build-tools/34.0.0"
+BT="$LOCALAPPDATA/Android/Sdk/build-tools/36.0.0"
 ```
 
 `keystore.properties` must exist in the repo root (git-ignored):
@@ -204,7 +204,7 @@ none of it proves it *works*.
 |---|---|
 | "App not installed" on a phone that already has G-Book | Signature mismatch. The installed copy was signed with a different key. Back up progress, uninstall, reinstall, restore. |
 | Release APK is unsigned | `keystore.properties` missing or has a bad path. Check `storeFile`. |
-| `compileSdk 34 not found` | AGP can download it if SDK licences are accepted; otherwise install platform 34 in Android Studio's SDK Manager. |
+| `compileSdk 35 not found` | AGP can download it if SDK licences are accepted; otherwise install platform 35 in Android Studio's SDK Manager. Compose 1.8 and Telephoto both require API 35 to compile. |
 | Build sits for 30+ minutes with no output | Normal on a cold cache, since Compose compilation is slow. Check `app/build/intermediates` is growing before assuming a hang. |
 | Page serves the wrong content, or a Jekyll-generated title like `G-Book \| g-book` | Pages source is wrong, or the build predates a config change. `PUT` the source, then `POST repos/{owner}/{repo}/pages/builds` to force a rebuild. |
 | `gh: command not found` | It is not on PATH. Use `"/c/Program Files/GitHub CLI/gh.exe"`. |
