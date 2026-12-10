@@ -3,6 +3,7 @@ package id.gerry.gbook.ui.library
 import id.gerry.gbook.Book
 import id.gerry.gbook.chapterProgress
 import id.gerry.gbook.progressStatusLabel
+import id.gerry.gbook.ratingReadout
 
 /**
  * Pure formatting rules for the Book Details sheet.
@@ -38,13 +39,11 @@ internal fun normaliseDetailText(raw: String): String =
  * both the full width of the sheet, so a label can only ever wrap between words, and a label with
  * no spaces can never wrap at all. That is the property the v1.1.7 tests pin.
  */
-internal fun bookDetailItems(book: Book): List<DetailItem> = listOf(
+internal fun bookDetailItems(book: Book): List<DetailItem> = listOfNotNull(
     DetailItem("Category", normaliseDetailText(book.category.label).ifBlank { "Reading" }),
     DetailItem("Format", normaliseDetailText(book.format).ifBlank { "Unknown" }),
-    DetailItem(
-        "Progress",
-        progressStatusLabel(book)
-    ),
+    DetailItem("Progress", progressStatusLabel(book)),
+    ratingReadout(book.rating)?.let { DetailItem("Rating", it) },
     DetailItem(
         "Chapters",
         if (book.chapters.isEmpty()) {

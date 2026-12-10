@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.8.apk](docs/assets/apk/G-Book-v1.1.8.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.1.9.apk](docs/assets/apk/G-Book-v1.1.9.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -55,9 +55,11 @@ why it suits people who never touch an accessibility setting.
   its momentum when you let go, zoom that stays anchored on the spot you touched, and a flick
   to close.
 - **One source of progress.** Reader, library, stats, the notification, shared cards and
-  CSV backups all read from the same progress model.
+  ZIP backups all read from the same progress model.
 - **Stats that count listening.** Today's actual spoken time, the current book with
-  chapter and percentage, and reading days this month. CSV backup and restore.
+  chapter and percentage, and reading days this month. Full backup and restore in one ZIP.
+- **Ratings that survive a move.** Rate a finished book in half stars from the share dialog.
+  The score shows in Book Details and on the finished story card, and travels in the backup.
 
 ## Accessibility
 
@@ -74,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.8 (versionCode 50) |
+| Version | 1.1.9 (versionCode 51) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `9a642848ff2e6d378010ee70fb74b4aedff29ef87769216c3d0ebf4ed60df31a` |
+| SHA-256 | `38fcdab05512a7bace15d788dcaa0f3c522477d37a950e4114fd70f0ca0e9558` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -187,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.1.9**: Restoring a ZIP now brings the library back on screen immediately. File entries are read whatever order `manifest.json` arrives in, every book file path is rebuilt against the current app's books directory, and the library is committed durably before settings are applied. The restore no longer clears the library it just wrote, and it reports the exact book and file counts or a specific reason for failure. Finished books can now be rated from half a star to five stars in the share dialog, by tapping either half of a star or dragging across the row. The score is saved on the book, travels in the backup, appears in Book Details and is drawn as crisp half-filled stars on the finished story card. The card no longer repeats "Finished reading" under the FINISHED pill. All 218 JVM tests pass, including a cross-directory restore with a visible library state and rating layout checks with and without a score. The signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.1.8**: All social cards are now free of chapter and page counts. The Finished card says "Finished reading" where it used to print "All 16 chapters read", the Progress card keeps its percentage and bar but no longer names a chapter, and the Quote card uses a fixed caption. One copy table in StoryLayout drives both the exported PNG and the preview, and the Instagram safe zones are unchanged. Backup and Restore is now a single portable .zip. It carries the EPUBs, extracted text, covers, inline images, every book record with its exact paragraph, sentence, scroll offset, chapter, category and stats, saved reviews and quotes, and every persisted setting from reader type and TTS voice to sort order and listening days. Both directions stream through Android's document streams in 64 KB chunks, show a thin progress bar, and restore by book id so a second copy of the same book never appears. The old CSV progress format is gone. Progress and counts now have one source of truth: reaching the last paragraph reports 100 percent and moves the book to Finished in the reader and in playback, and the Library tabs, Book Details, Stats, share cards and backup round-trip all read the same completion test and the same count helper. All 205 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

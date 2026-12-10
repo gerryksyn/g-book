@@ -75,6 +75,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import id.gerry.gbook.ui.library.LibraryScreen
 import id.gerry.gbook.ui.library.LibraryTopBar
+import id.gerry.gbook.ui.library.RatingBar
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.InlineImageLoader
 import id.gerry.gbook.ui.HapticStyle
@@ -363,12 +364,16 @@ private fun AppHost(
         ReviewDialog(
             book = target,
             onDismiss = { reviewShareTarget = null },
-            onShare = { review ->
+            onShare = { review, rating ->
                 reviewShareTarget = null
-                if (!review.isNullOrBlank()) {
-                    updateBook(target.id) { it.copy(review = review.trim()) }
-                }
-                shareProgress(activity, target, review)
+                // Persist the rating whether or not the reader wrote a review, then share the
+                // updated record so the preview and the exported PNG show the same stars.
+                val updated = target.copy(
+                    review = review?.takeIf { it.isNotBlank() }?.trim() ?: target.review,
+                    rating = rating
+                )
+                persist(books.map { if (it.id == target.id) updated else it })
+                shareProgress(activity, updated, review)
             }
         )
     }
@@ -404,25 +409,36 @@ private fun AppHost(
         archiveBusy = true
         archiveScope.launch(Dispatchers.IO) {
             val result = runCatching {
+                // `use` closes both the SAF stream and the ZipInputStream wrapping it, even when
+                // the archive is rejected halfway through.
                 activity.contentResolver.openInputStream(uri)?.use { input ->
                     store.restoreFullBackup(input) { done, total ->
                         mainHandler.post { archiveProgress = done to total }
                     }
-                } ?: error("Could not open the selected file.")
+                } ?: error("Could not open the selected file. Check that it is a readable ZIP.")
             }
             mainHandler.post {
                 archiveBusy = false
                 result.onSuccess { summary ->
+                    // Reload every surface that holds a snapshot: the Library list, the two view
+                    // preferences restored from the archive, and the image caches keyed by the old
+                    // absolute paths. Stats reads the same books list and session count.
                     books = store.books()
+                    listView = store.viewIsList()
+                    recentSort = store.sortIsRecent()
+                    CoverImageLoader.clear()
+                    InlineImageLoader.clear()
                     val message = when {
                         summary.books == 0 -> "No books were found in this backup."
                         summary.duplicates > 0 ->
-                            "Restored ${summary.books} books and ${summary.files} files; replaced ${summary.duplicates} existing entries."
-                        else -> "Restored ${summary.books} books, ${summary.files} files and all settings."
+                            "Restored ${summary.books} books and ${summary.files} files. Replaced ${summary.duplicates} existing entries."
+                        else -> "Restored ${summary.books} books and ${summary.files} files."
                     }
                     Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(activity, "This backup file could not be restored.", Toast.LENGTH_LONG).show()
+                }.onFailure { failure ->
+                    val detail = failure.message?.takeIf { it.isNotBlank() }
+                        ?: "The selected file could not be read."
+                    Toast.makeText(activity, "Restore failed. $detail", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -888,37 +904,43 @@ private fun ImportCategoryDialog(
 }
 
 /**
- * Dialog for writing a custom review when sharing a finished book (Feature 5).
- * The review text is baked into the share graphic alongside the completion stats.
+ * Dialog for rating and reviewing a finished book before sharing it.
+ *
+ * The star row sits directly above the review box so the two pieces of the review are entered in
+ * one place. Both the rating and the review text are baked into the share graphic and saved on the
+ * book, so the next share starts from the same values.
  */
 @Composable
 private fun ReviewDialog(
     book: Book,
     onDismiss: () -> Unit,
-    onShare: (String?) -> Unit
+    onShare: (String?, Float?) -> Unit
 ) {
-    var reviewText by remember { mutableStateOf("") }
+    var reviewText by remember { mutableStateOf(book.review.orEmpty()) }
+    var rating by remember { mutableStateOf(book.rating) }
     GBookDialog(
         onDismissRequest = onDismiss,
         // Dialog type is deliberately NOT the page-heading scale. AlertDialog's title uses
-        // `titleLarge`, which v0.7.5 raised to 26sp for page headings — inside a phone-width
-        // dialog that wrapped "Share your review" onto two lines and made the whole sheet look
-        // like a splash screen. These are the app's standard body sizes instead: a dialog is a
-        // form, not a heading, and it should read at the same weight as the rest of the UI.
+        // `titleLarge`, which v0.7.5 raised to 26sp for page headings. Inside a phone-width dialog
+        // that wrapped "Share your review" onto two lines and made the whole sheet look like a
+        // splash screen. These are the app's standard body sizes instead: a dialog is a form, not
+        // a heading, and it should read at the same weight as the rest of the UI.
         title = {
             Text(
-                "Share your review",
+                "Rate and review",
                 style = MaterialTheme.typography.titleMedium
             )
         },
         text = {
             Column {
                 Text(
-                    "Write a short review of \"${book.title}\" to include in your share image.",
+                    "How was \"${book.title}\"? Tap or drag across the stars for half-star steps.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                RatingBar(rating = rating, onChange = { rating = it })
+                Spacer(Modifier.height(12.dp))
                 TextField(
                     value = reviewText,
                     onValueChange = { reviewText = it },
@@ -943,14 +965,14 @@ private fun ReviewDialog(
             Column(Modifier.fillMaxWidth()) {
                 Button(
                     onClick = rememberHapticAction(HapticStyle.Medium) {
-                        onShare(reviewText.takeIf { it.isNotBlank() })
+                        onShare(reviewText.takeIf { it.isNotBlank() }, rating)
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Share", maxLines = 1)
                 }
                 TextButton(
-                    onClick = rememberLightHapticAction { onShare(null) },
+                    onClick = rememberLightHapticAction { onShare(null, rating) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Skip review", maxLines = 1)

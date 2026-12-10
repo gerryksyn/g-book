@@ -153,7 +153,6 @@ internal object StoryCopy {
     const val Reading = "READ"
     const val Complete = "COMPLETE"
     const val FinishedBadge = "FINISHED"
-    const val Completion = "Finished reading"
     const val QuoteCaption = "YOUR HIGHLIGHT"
     const val ReviewLabel = "MY REVIEW"
 }
@@ -168,7 +167,6 @@ internal fun storyStatusLabel(finished: Boolean): String =
  */
 internal fun storyCardCopy(kind: StoryCardKind, finished: Boolean): List<String> = listOfNotNull(
     StoryCopy.FinishedBadge.takeIf { kind == StoryCardKind.Finished },
-    StoryCopy.Completion.takeIf { kind == StoryCardKind.Finished },
     storyStatusLabel(finished).takeIf { kind != StoryCardKind.Finished },
     StoryCopy.QuoteCaption.takeIf { kind == StoryCardKind.Quote },
     StoryCopy.ReviewLabel
@@ -192,7 +190,8 @@ internal data class StoryLayout(
     val bar: StoryBox?,
     val caption: StoryBox?,
     val badge: StoryBox?,
-    val stats: StoryBox?,
+    /** Star row directly under the FINISHED badge. Null on an unrated finished book. */
+    val rating: StoryBox?,
     val title: StoryBox,
     val author: StoryBox,
     val reviewLabel: StoryBox?,
@@ -207,7 +206,7 @@ internal data class StoryLayout(
 ) {
     /** Every rectangle that carries content, in reading order. */
     val blocks: List<StoryBox> get() = listOfNotNull(
-        brand, cover, percent, status, bar, caption, badge, stats,
+        brand, cover, percent, status, bar, caption, badge, rating,
         title, author, reviewLabel, body
     )
 
@@ -255,7 +254,7 @@ private const val AuthorSize = 32f
  * or the review length: a long review is fitted inside [StoryLayout.body], never by moving the
  * blocks around it.
  */
-internal fun storyLayout(kind: StoryCardKind): StoryLayout {
+internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayout {
     val card = StoryBox(ShareSafeZone.Left, ShareCardTop, ShareSafeZone.Right, ShareCardBottom)
     val brandTop = brandIconTop()
     val brand = StoryBox(
@@ -293,7 +292,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 bar = bar,
                 caption = null,
                 badge = null,
-                stats = null,
+                rating = null,
                 title = title,
                 author = author,
                 reviewLabel = null,
@@ -322,8 +321,14 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 right = cover.right - 20f,
                 bottom = badgeTop + 56f
             )
-            val stats = StoryBox(ContentLeft, badge.bottom + 18f, ContentRight, badge.bottom + 66f)
-            val titleTop = stats.bottom + 36f
+            // The rating occupies the band directly under the badge. When the book is unrated
+            // the band collapses to empty space: no placeholder, no "Finished reading" line.
+            val rating = if (rated) {
+                StoryBox(ContentLeft, badge.bottom + 18f, ContentRight, badge.bottom + 66f)
+            } else null
+            // Identity stays at the same height either way, so the card does not jump when a
+            // rating is added to a book that was shared before.
+            val titleTop = badge.bottom + 102f
             val title = StoryBox(ContentLeft, titleTop, ContentRight, titleTop + 120f)
             val author = StoryBox(ContentLeft, title.bottom + 8f, ContentRight, title.bottom + 46f)
             val labelTop = author.bottom + 38f
@@ -342,7 +347,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 bar = null,
                 caption = null,
                 badge = badge,
-                stats = stats,
+                rating = rating,
                 title = title,
                 author = author,
                 reviewLabel = reviewLabel,
@@ -392,7 +397,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 bar = bar,
                 caption = caption,
                 badge = null,
-                stats = null,
+                rating = null,
                 title = title,
                 author = author,
                 reviewLabel = null,

@@ -30,7 +30,7 @@ import java.util.zip.ZipFile
  * (Google Books by title + author) and reports the saved cover path through [onCoverDownloaded],
  * which the caller invokes on the main thread.
  */
-class GBookStore(private val context: Context) {
+class GBookStore(private val context: Context) : LibraryState {
 
     private val prefs = context.getSharedPreferences("gbook", Context.MODE_PRIVATE)
     private val booksDir = File(context.filesDir, "books").apply { mkdirs() }
@@ -110,7 +110,7 @@ class GBookStore(private val context: Context) {
      * nothing is destroyed on upgrade, but no screen or playback surface can open them. Filtering
      * here, at the single read boundary, also keeps a stale "last read" id from opening a PDF.
      */
-    fun books(): List<Book> = synchronized(BOOKS_LOCK) { epubLibraryBooks(readBooksLocked()) }
+    override fun books(): List<Book> = synchronized(BOOKS_LOCK) { epubLibraryBooks(readBooksLocked()) }
 
     /**
      * Starts the one-time remap on a background thread.
@@ -248,7 +248,8 @@ class GBookStore(private val context: Context) {
                 category = category,
                 images = parseImages(o.optJSONArray("images")),
                 review = o.optString("review").takeIf { it.isNotBlank() },
-                savedQuote = o.optString("savedQuote").takeIf { it.isNotBlank() }
+                savedQuote = o.optString("savedQuote").takeIf { it.isNotBlank() },
+                rating = snapRating(o.optString("rating").toFloatOrNull())
             )
         }
     }.getOrDefault(emptyList())
@@ -352,6 +353,9 @@ class GBookStore(private val context: Context) {
                 put("category", b.category.name)
                 put("review", b.review.orEmpty())
                 put("savedQuote", b.savedQuote.orEmpty())
+                // An unrated book omits the key entirely, so clearing a rating cannot leave a
+                // stale value behind in an older JSON file.
+                snapRating(b.rating)?.let { put("rating", it) }
                 if (b.images.isNotEmpty()) {
                     put("images", JSONArray().apply {
                         b.images.forEach { image ->
@@ -392,7 +396,7 @@ class GBookStore(private val context: Context) {
     // ---- full archive backup --------------------------------------------------------
 
     /** EPUB source file for an imported book. Kept here so the archive and the importer agree. */
-    fun epubPath(book: Book): String = File(booksDir, "${book.id}.epub").absolutePath
+    fun epubPath(book: Book): String = epubPathIn(booksDir, book.id)
 
     /** Persists the last highlighted passage with its book, ready for the next full backup. */
     fun saveQuote(bookId: String, quote: String) {
@@ -420,8 +424,16 @@ class GBookStore(private val context: Context) {
             }
         }
 
+    /**
+     * Writes the archived preferences over the current ones.
+     *
+     * v1.1.8 called `clear()` here. That cleared the `books` key moments after restore had written
+     * it, which is the most likely reason a real device came back with an empty library. Clearing
+     * is not needed: the snapshot already contains every key that existed at backup time, and
+     * overwriting those keys leaves unrelated local state alone.
+     */
     private fun applyPreferences(settings: Map<String, ArchivedSetting>) {
-        val editor = prefs.edit().clear()
+        val editor = prefs.edit()
         settings.forEach { (key, setting) ->
             when (setting.type) {
                 ArchivedSetting.STRING -> editor.putString(key, setting.value)
@@ -436,6 +448,18 @@ class GBookStore(private val context: Context) {
             }
         }
         editor.apply()
+    }
+
+    /**
+     * Durable commit used by restore. The ordinary UI path can use `apply()` because it has time
+     * to flush, but a restore must not lose the library if the process is killed straight after
+     * the confirmation toast.
+     */
+    override fun replaceBooks(books: List<Book>) = synchronized(BOOKS_LOCK) {
+        check(writeBooksLocked(books, synchronous = true)) {
+            "Unable to save the restored library"
+        }
+        Unit
     }
 
     /** Streams the whole library, every setting and the stats totals into one archive. */
@@ -456,35 +480,21 @@ class GBookStore(private val context: Context) {
     }
 
     /**
-     * Replaces the library from an archive.
+     * Replaces the library from an archive and returns the exact counts for the confirmation.
      *
-     * Files stream straight to [booksDir], book records are remapped to those files and merged by
-     * id, and preferences are restored last so the library JSON written by [saveBooks] wins over
-     * any stale copy in the preference snapshot.
+     * The shared [restoreLibraryFrom] writes every file into this app's own books directory,
+     * remaps every path, merges by id and commits the library durably. Settings are applied
+     * afterwards and the revision is bumped so an already-open Library or Stats screen reloads
+     * without a restart.
      */
-    fun restoreFullBackup(
+    internal fun restoreFullBackup(
         input: java.io.InputStream,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): RestoreSummary {
-        var files = 0
-        val manifest = readBackup(input, onFile = { file, stream ->
-            val target = File(booksDir, file.path.substringAfterLast('/'))
-            target.outputStream().buffered().use { stream.copyTo(it, bufferSize = 64 * 1024) }
-            files++
-        }, onProgress = onProgress)
-
-        val local = books()
-        val incoming = restoredBooks(manifest.books, booksDir)
-        val byId = linkedMapOf<String, Book>()
-        (local + incoming).forEach { byId[it.id] = it }
-        val merged = byId.values.map { book ->
-            incoming.firstOrNull { it.id == book.id } ?: book
-        }
-        val duplicates = local.size + incoming.size - merged.size
-        saveBooks(merged)
-        applyPreferences(manifest.settings)
+        val summary = restoreLibraryFrom(input, booksDir, this, onProgress)
+        applyPreferences(summary.settings)
         libraryRevision.value++
-        return RestoreSummary(books = incoming.size, files = files, duplicates = duplicates)
+        return summary
     }
 
     fun text(book: Book): String =

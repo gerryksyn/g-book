@@ -1,12 +1,16 @@
 package id.gerry.gbook
 
+import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Round-trip tests for the single-file backup format.
@@ -17,6 +21,14 @@ import java.io.File
  * the two things that made the old restore dangerous: duplicate books and memory spikes.
  */
 class BackupArchiveTest {
+
+    /** Stand-in for the repository so the test can observe the library state after restore. */
+    private class InMemoryLibrary(initial: List<Book> = emptyList()) : LibraryState {
+        private var stored = initial
+        override fun books(): List<Book> = stored
+        override fun replaceBooks(books: List<Book>) { stored = books }
+        fun snapshot(): List<Book> = stored
+    }
 
     private fun tempDir(): File =
         java.nio.file.Files.createTempDirectory("gbook-backup-test").toFile().also {
@@ -183,5 +195,147 @@ class BackupArchiveTest {
         assertEquals(1, manifest.books.size)
         assertEquals("No files", manifest.books.single().title)
         assertFalse(manifest.files.isNotEmpty())
+    }
+
+    @Test
+    fun aBackupRestoredIntoAnotherDirectoryIsVisibleImmediately() {
+        val sourceDir = tempDir()
+        val targetDir = tempDir()
+        val (base, settings) = fixture(sourceDir)
+        val book = base.copy(rating = 4.5f)
+        val files = archivedFilesFor(listOf(book)) { epubPathIn(sourceDir, it.id) }
+        assertTrue("archive paths were not relative", files.all {
+            it.path.startsWith("files/") && !it.path.contains("..") && !it.path.startsWith("/")
+        })
+
+        val output = ByteArrayOutputStream()
+        writeBackup(output, BackupManifest(
+            books = listOf(book), settings = settings, files = files, sessions = 4
+        ), { File(it).inputStream().buffered() })
+
+        val state = InMemoryLibrary()
+        val summary = restoreLibraryFrom(ByteArrayInputStream(output.toByteArray()), targetDir, state)
+        assertEquals(1, summary.books)
+        assertEquals(4, summary.files)
+        assertEquals(settings, summary.settings)
+        assertEquals(4, summary.sessions)
+
+        // The library state is published before restoreFullBackup returns: no app restart and no
+        // extra refresh is needed for the books to appear.
+        val restored = state.snapshot().single()
+        assertEquals(4.5f, restored.rating ?: -1f, 0f)
+        assertEquals(epubPathIn(targetDir, book.id), epubPathIn(targetDir, restored.id))
+        assertTrue("EPUB was not remapped", File(epubPathIn(targetDir, restored.id)).isFile)
+        assertTrue("text was not remapped", File(restored.textPath).isFile)
+        assertTrue("cover was not remapped", File(requireNotNull(restored.coverPath)).isFile)
+        restored.images.forEach { image ->
+            assertTrue("inline image was not remapped", File(image.path).isFile)
+        }
+        listOf(restored.textPath, restored.coverPath, restored.images.single().path).forEach { path ->
+            assertTrue("$path did not point into the target directory", path.startsWith(targetDir.absolutePath))
+            assertFalse("$path still pointed at the source directory", path.startsWith(sourceDir.absolutePath))
+        }
+    }
+
+    @Test
+    fun restoreReplacesAStaleLocalCopyWithoutDuplicatingIt() {
+        val sourceDir = tempDir()
+        val targetDir = tempDir()
+        val (book, _) = fixture(sourceDir)
+        val files = archivedFilesFor(listOf(book)) { epubPathIn(sourceDir, it.id) }
+        val output = ByteArrayOutputStream()
+        writeBackup(output, BackupManifest(books = listOf(book), files = files), {
+            File(it).inputStream().buffered()
+        })
+
+        val stale = book.copy(title = "Old title", rating = 1f)
+        val state = InMemoryLibrary(listOf(stale))
+        val summary = restoreLibraryFrom(ByteArrayInputStream(output.toByteArray()), targetDir, state)
+        assertEquals(1, summary.duplicates)
+        assertEquals(1, state.snapshot().size)
+        assertEquals("The Reading Test", state.snapshot().single().title)
+        assertEquals(null, state.snapshot().single().rating)
+    }
+
+    @Test
+    fun aManifestThatIsNotTheFirstEntryIsStillRead() {
+        val sourceDir = tempDir()
+        val targetDir = tempDir()
+        val (book, _) = fixture(sourceDir)
+        val files = archivedFilesFor(listOf(book)) { epubPathIn(sourceDir, it.id) }
+        val payload = ByteArrayOutputStream()
+        ZipOutputStream(payload).use { zip ->
+            files.take(1).forEach { file ->
+                zip.putNextEntry(ZipEntry(file.path))
+                File(file.source).inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry(BACKUP_MANIFEST_ENTRY))
+            zip.write(Gson().toJson(BackupManifest(books = listOf(book), files = files)).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            files.drop(1).forEach { file ->
+                zip.putNextEntry(ZipEntry(file.path))
+                File(file.source).inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+
+        val state = InMemoryLibrary()
+        val summary = restoreLibraryFrom(ByteArrayInputStream(payload.toByteArray()), targetDir, state)
+        assertEquals(1, summary.books)
+        assertEquals(4, summary.files)
+        files.forEach { assertTrue(File(targetDir, File(it.path).name).isFile) }
+    }
+
+    @Test
+    fun invalidAndEmptyArchivesReportAspecificReason() {
+        val garbage = runCatching {
+            readBackup(ByteArrayInputStream("this is not a zip".toByteArray(Charsets.UTF_8)), { _, _ -> })
+        }
+        assertTrue("garbage was accepted", garbage.isFailure)
+        assertTrue(garbage.exceptionOrNull()?.message?.contains("not a valid", ignoreCase = true) == true)
+
+        val empty = ByteArrayOutputStream()
+        writeBackup(empty, BackupManifest(books = emptyList()), { null })
+        val noBooks = runCatching {
+            readBackup(ByteArrayInputStream(empty.toByteArray()), { _, _ -> })
+        }
+        assertTrue("an empty library was accepted", noBooks.isFailure)
+        assertTrue(noBooks.exceptionOrNull()?.message?.contains("no books", ignoreCase = true) == true)
+
+        val noManifest = ByteArrayOutputStream()
+        ZipOutputStream(noManifest).use { zip ->
+            zip.putNextEntry(ZipEntry("notes.txt"))
+            zip.write("not a manifest".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        val missing = runCatching {
+            readBackup(ByteArrayInputStream(noManifest.toByteArray()), { _, _ -> })
+        }
+        assertTrue("an archive without a manifest was accepted", missing.isFailure)
+        assertTrue(missing.exceptionOrNull()?.message?.contains("manifest.json is missing") == true)
+
+        val truncated = ByteArrayOutputStream()
+        ZipOutputStream(truncated).use { zip ->
+            zip.putNextEntry(ZipEntry(BACKUP_MANIFEST_ENTRY))
+            val manifest = BackupManifest(
+                books = listOf(Book("t", "Test", "", "EPUB", "/missing.txt", null)),
+                files = listOf(ArchivedFile("files/t.txt", "/missing.txt", 3L))
+            )
+            zip.write(Gson().toJson(manifest).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        val incomplete = runCatching {
+            readBackup(ByteArrayInputStream(truncated.toByteArray()), { _, _ -> })
+        }
+        assertTrue("an archive missing a declared file was accepted", incomplete.isFailure)
+        assertTrue(incomplete.exceptionOrNull()?.message?.contains("incomplete", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun unsafeEntryNamesAreRejectedBeforeWriting() {
+        val failure = runCatching { archiveFileName("files/../../Android/data/secret") }
+        if (failure.isSuccess) fail("a traversal entry was accepted")
+        assertTrue(failure.exceptionOrNull()?.message?.contains("unsafe file name") == true)
     }
 }

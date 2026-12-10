@@ -23,7 +23,8 @@ class BookDetailsTest {
         author: String = "A. Nonymous",
         format: String = "EPUB",
         chapters: List<Chapter> = emptyList(),
-        finished: Boolean = false
+        finished: Boolean = false,
+        rating: Float? = null
     ) = Book(
         id = "b1",
         title = title,
@@ -33,7 +34,8 @@ class BookDetailsTest {
         coverPath = null,
         finished = finished,
         chapters = chapters,
-        category = if (finished) BookCategory.Finished else BookCategory.CurrentlyReading
+        category = if (finished) BookCategory.Finished else BookCategory.CurrentlyReading,
+        rating = rating
     )
 
     @Test
@@ -98,6 +100,21 @@ class BookDetailsTest {
         val rows = bookDetailItems(book(finished = true))
 
         assertEquals("Finished", rows.first { it.label == "Progress" }.value)
+    }
+
+    @Test
+    fun aRatedBookShowsItsScoreAndAnUnratedBookDoesNot() {
+        val unrated = bookDetailItems(book())
+        assertEquals(4, unrated.size)
+        assertFalse(unrated.any { it.label == "Rating" })
+
+        val rated = bookDetailItems(book(rating = 4.5f))
+        assertEquals(5, rated.size)
+        assertEquals("4.5 / 5", rated.first { it.label == "Rating" }.value)
+        rated.forEach { row ->
+            assertTrue("empty value for ${row.label}", row.value.isNotBlank())
+            assertFalse("breakable label: ${row.label}", row.label.any { it.isWhitespace() })
+        }
     }
 
     @Test

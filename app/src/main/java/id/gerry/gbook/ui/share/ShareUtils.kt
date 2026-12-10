@@ -23,8 +23,12 @@ import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.bookIsComplete
+import id.gerry.gbook.ratingScore
+import id.gerry.gbook.snapRating
 import java.io.File
 import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Story-format sharing: renders a polished 1080x1920 image for the Quote, Progress and Finished
@@ -350,7 +354,7 @@ private fun drawProgressPanel(
     drawStoryIdentity(canvas, book, layout)
 }
 
-/** The finished card: hero cover, completion badge, stats, identity, and the reader's review. */
+/** The finished card: hero cover, completion badge, optional rating, identity and review. */
 private fun drawFinishedPanel(
     canvas: Canvas,
     cover: Bitmap?,
@@ -381,17 +385,10 @@ private fun drawFinishedPanel(
             centerX = box.centerX
         )
     }
-    layout.stats?.let { box ->
-        drawCenteredText(
-            canvas = canvas,
-            text = StoryCopy.Completion,
-            color = 0xFFE9DCFF.toInt(),
-            size = 30f,
-            baselineY = box.bottom - 10f,
-            style = Typeface.NORMAL,
-            centerX = box.centerX
-        )
-    }
+    // "Finished reading" used to sit here directly under the FINISHED pill. It was pure
+    // repetition: the badge already says it. The space now belongs to the rating when there is
+    // one, and collapses to clean empty space when there is not.
+    layout.rating?.let { box -> drawStoryRating(canvas, box, book.rating) }
     drawStoryIdentity(canvas, book, layout)
 
     // The review block is drawn whenever the reader wrote one, independently of the finished
@@ -430,6 +427,75 @@ private fun drawFinishedPanel(
             centerVertically = false
         )
     }
+}
+
+/**
+ * Five crisp stars plus the score, centred in the band under the badge.
+ *
+ * Half stars are drawn by clipping a filled star to half its width, which keeps the outline and
+ * the fill on exactly the same path. The whole row is built around the layout box, so it cannot
+ * reach into the identity block below or the safe-zone chrome above.
+ */
+private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
+    val rating = snapRating(value) ?: return
+    val starSize = 46f
+    val gap = 12f
+    val score = ratingScore(rating).orEmpty()
+    val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ACCENT
+        textSize = 42f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    }
+    val scoreWidth = scorePaint.measureText(score)
+    val starsWidth = starSize * 5f + gap * 4f
+    val scoreGap = 20f
+    var x = box.centerX - (starsWidth + scoreGap + scoreWidth) / 2f
+    for (index in 0 until 5) {
+        drawStoryStar(
+            canvas = canvas,
+            centerX = x + starSize / 2f,
+            centerY = box.centerY,
+            radius = starSize / 2f,
+            fill = (rating - index).coerceIn(0f, 1f)
+        )
+        x += starSize + gap
+    }
+    scorePaint.textAlign = Paint.Align.LEFT
+    canvas.drawText(score, x + scoreGap, box.centerY + 14f, scorePaint)
+}
+
+/** One outlined star with its left [fill] fraction painted in the accent colour. */
+private fun drawStoryStar(canvas: Canvas, centerX: Float, centerY: Float, radius: Float, fill: Float) {
+    val star = storyStarPath(centerX, centerY, radius)
+    canvas.drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF554A60.toInt() })
+    if (fill > 0f) {
+        canvas.save()
+        canvas.clipPath(star)
+        canvas.drawRect(
+            centerX - radius, centerY - radius,
+            centerX - radius + radius * 2f * fill, centerY + radius,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
+        )
+        canvas.restore()
+    }
+    canvas.drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0x99CDB7FF.toInt()
+    })
+}
+
+/** Ten-point star, point up. Shared by every half-star on the finished card. */
+private fun storyStarPath(centerX: Float, centerY: Float, radius: Float): Path = Path().apply {
+    val inner = radius * 0.45f
+    for (index in 0 until 10) {
+        val angle = (-Math.PI / 2.0 + index * Math.PI / 5.0).toFloat()
+        val r = if (index % 2 == 0) radius else inner
+        val x = centerX + cos(angle) * r
+        val y = centerY + sin(angle) * r
+        if (index == 0) moveTo(x, y) else lineTo(x, y)
+    }
+    close()
 }
 
 /**

@@ -112,7 +112,7 @@ class LibraryStatsTest {
         assertEquals(100, sample.progressPercent)
         assertTrue(bookIsComplete(sample))
         assertTrue(bookIsComplete(sample, progress))
-        assertEquals("Finished reading", StoryCopy.Completion)
+        assertEquals("FINISHED", StoryCopy.FinishedBadge)
     }
 
     @Test

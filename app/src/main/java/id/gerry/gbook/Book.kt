@@ -91,6 +91,41 @@ data class BookImage(
 /** Where an image sits relative to its anchor paragraph. */
 enum class ImagePlacement { Before, After }
 
+/** Lowest selectable rating: one star out of five. */
+internal const val MinRating = 0.5f
+
+/** Highest selectable rating. */
+internal const val MaxRating = 5f
+
+/** Every rating is a whole or half star; there is no quarter-step state. */
+internal const val RatingStep = 0.5f
+
+/**
+ * Normalises a rating to a whole or half star between [MinRating] and [MaxRating].
+ *
+ * Null means unrated. A non-positive value is treated as unrated so an old JSON file that wrote
+ * `0` for "no rating" cannot turn into a one-star review. Everything else snaps to the nearest
+ * half star and is then clamped, so a corrupt `9.7` becomes five stars rather than breaking the
+ * share card.
+ */
+internal fun snapRating(value: Float?): Float? {
+    if (value == null || value.isNaN() || value.isInfinite() || value <= 0f) return null
+    val steps = Math.round(value / RatingStep).toFloat()
+    return (steps * RatingStep).coerceIn(MinRating, MaxRating)
+}
+
+/** Compact score for a share card or details sheet, e.g. `4.5` or `5`. Locale-free by design. */
+internal fun ratingScore(value: Float?): String? {
+    val rating = snapRating(value) ?: return null
+    val whole = rating.toInt()
+    val half = ((rating - whole) * 10f).toInt()
+    return if (half == 0) "$whole" else "$whole.$half"
+}
+
+/** Full readout for the rating control, e.g. `4.5 / 5`. */
+internal fun ratingReadout(value: Float?): String? =
+    ratingScore(value)?.let { "$it / 5" }
+
 /** Only EPUB books can be imported since v1.1.0. The extension check is the real gate. */
 internal val SUPPORTED_IMPORT_EXTENSIONS = setOf("epub")
 
@@ -144,7 +179,9 @@ data class Book(
     /** Review the reader last wrote for this book, shown on the finished share card. */
     val review: String? = null,
     /** Last highlighted passage the reader shared from this book. */
-    val savedQuote: String? = null
+    val savedQuote: String? = null,
+    /** Optional whole- or half-star rating, 0.5 to 5.0. Null means the book is unrated. */
+    val rating: Float? = null
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float

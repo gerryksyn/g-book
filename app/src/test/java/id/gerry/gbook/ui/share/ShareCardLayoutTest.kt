@@ -139,7 +139,42 @@ class ShareCardLayoutTest {
                 }
             }
         }
-        assertEquals("Finished reading", StoryCopy.Completion)
+        // v1.1.9: the finished card no longer repeats "Finished reading" under the badge.
+        assertFalse(
+            storyCardCopy(StoryCardKind.Finished, true).any {
+                it.contains("finished reading", ignoreCase = true)
+            }
+        )
+    }
+
+    @Test
+    fun theFinishedCardShowsStarsOnlyWhenTheBookIsRated() {
+        val unrated = storyLayout(StoryCardKind.Finished)
+        val rated = storyLayout(StoryCardKind.Finished, rated = true)
+
+        assertEquals(null, unrated.rating)
+        assertFalse(unrated.blocks.any { it === rated.rating })
+
+        val stars = requireNotNull(rated.rating)
+        assertTrue("rating left the safe zone", stars.insideSafeZone())
+        assertTrue("rating was not under the badge", stars.top > requireNotNull(unrated.badge).bottom)
+        assertTrue("rating touched the identity block", stars.bottom < rated.title.top)
+        assertEquals(unrated.title.top, rated.title.top, 0f)
+        assertEquals(requireNotNull(unrated.body).bottom, requireNotNull(rated.body).bottom, 0f)
+        assertTrue(unrated.contentInsideSafeZone())
+        assertTrue(rated.contentInsideSafeZone())
+    }
+
+    @Test
+    fun ratedAndUnratedFinishedCardsNeverOverlapTheirBlocks() {
+        listOf(false, true).forEach { rated ->
+            val blocks = storyLayout(StoryCardKind.Finished, rated = rated).blocks
+            blocks.forEachIndexed { i, a ->
+                blocks.drop(i + 1).forEach { b ->
+                    assertFalse("rated=$rated blocks $a and $b overlap", a.overlaps(b))
+                }
+            }
+        }
     }
 
     @Test
