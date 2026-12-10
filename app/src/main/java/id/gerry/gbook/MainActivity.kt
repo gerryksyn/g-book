@@ -5,6 +5,8 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.view.KeyEvent
@@ -39,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -50,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
@@ -89,6 +93,8 @@ import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import id.gerry.gbook.BookCategory
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Root activity. After splash it lands on the Library (chunk 2); tapping a book opens the
@@ -265,6 +271,12 @@ private fun AppHost(
     var listView by remember { mutableStateOf(store.viewIsList()) }
     var recentSort by remember { mutableStateOf(store.sortIsRecent()) }
     var importBusy by remember { mutableStateOf(false) }
+    // Backup and restore hold a progress indicator instead of freezing the screen: both stream
+    // through SAF and run off the main thread, so large libraries stay responsive.
+    var archiveBusy by remember { mutableStateOf(false) }
+    var archiveProgress by remember { mutableStateOf(0 to 0) }
+    val archiveScope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
@@ -353,51 +365,66 @@ private fun AppHost(
             onDismiss = { reviewShareTarget = null },
             onShare = { review ->
                 reviewShareTarget = null
+                if (!review.isNullOrBlank()) {
+                    updateBook(target.id) { it.copy(review = review.trim()) }
+                }
                 shareProgress(activity, target, review)
             }
         )
     }
 
     val backupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
+        contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val saved = runCatching {
-            // Read at completion time so the backup contains the latest persisted progress even
-            // if playback or the reader updated a book while the document picker was open.
-            val csv = exportProgressCsv(store.books())
-            activity.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { writer ->
-                writer.write(csv)
-                writer.flush()
-            } ?: error("Could not open the selected file.")
-        }.isSuccess
-        Toast.makeText(
-            activity,
-            if (saved) "Reading progress backed up." else "Backup could not be saved.",
-            Toast.LENGTH_SHORT
-        ).show()
+        archiveBusy = true
+        archiveScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                activity.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                    store.exportFullBackup(output) { done, total ->
+                        mainHandler.post { archiveProgress = done to total }
+                    }
+                } ?: error("Could not open the selected file.")
+            }.isSuccess
+            mainHandler.post {
+                archiveBusy = false
+                Toast.makeText(
+                    activity,
+                    if (saved) "Full backup saved." else "Backup could not be saved.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val result = runCatching {
-            val csv = activity.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                ?: error("Could not open the selected file.")
-            // Merge into the latest stored rows rather than the snapshot from before the picker.
-            restoreProgressCsv(csv, store.books())
-        }
-        result.onSuccess { restored ->
-            persist(restored.books)
-            val message = when {
-                restored.restoredCount == 0 -> "No matching books were found on this device."
-                restored.missingCount > 0 -> "Restored ${restored.restoredCount} books; ${restored.missingCount} were not installed."
-                else -> "Restored progress for ${restored.restoredCount} books."
+        archiveBusy = true
+        archiveScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                activity.contentResolver.openInputStream(uri)?.use { input ->
+                    store.restoreFullBackup(input) { done, total ->
+                        mainHandler.post { archiveProgress = done to total }
+                    }
+                } ?: error("Could not open the selected file.")
             }
-            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
-        }.onFailure {
-            Toast.makeText(activity, "This backup file could not be restored.", Toast.LENGTH_LONG).show()
+            mainHandler.post {
+                archiveBusy = false
+                result.onSuccess { summary ->
+                    books = store.books()
+                    val message = when {
+                        summary.books == 0 -> "No books were found in this backup."
+                        summary.duplicates > 0 ->
+                            "Restored ${summary.books} books and ${summary.files} files; replaced ${summary.duplicates} existing entries."
+                        else -> "Restored ${summary.books} books, ${summary.files} files and all settings."
+                    }
+                    Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+                }.onFailure {
+                    Toast.makeText(activity, "This backup file could not be restored.", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -518,7 +545,7 @@ private fun AppHost(
                                             persist(books.filterNot { it.id == book.id })
                                         },
                                         onShare = { book ->
-                                            if (shareFinished(book)) {
+                                            if (bookIsComplete(book)) {
                                                 // Finished books: show the review dialog before sharing.
                                                 reviewShareTarget = book
                                             } else {
@@ -531,18 +558,12 @@ private fun AppHost(
                             Tab.Stats -> StatsScreen(
                                 books = books,
                                 store = store,
-                                onBackup = { backupLauncher.launch("gbook-progress-${LocalDate.now()}.csv") },
+                                archiveBusy = archiveBusy,
+                                archiveProgress = archiveProgress,
+                                onBackup = { backupLauncher.launch("gbook-backup-${LocalDate.now()}.zip") },
                                 onRestore = {
                                     restoreLauncher.launch(
-                                        arrayOf(
-                                            "text/csv",
-                                            "text/comma-separated-values",
-                                            "text/plain",
-                                            "application/csv",
-                                            // Excel and some file managers tag .csv this way.
-                                            "application/vnd.ms-excel",
-                                            "*/*"
-                                        )
+                                        arrayOf("application/zip", "application/octet-stream", "*/*")
                                     )
                                 }
                             )

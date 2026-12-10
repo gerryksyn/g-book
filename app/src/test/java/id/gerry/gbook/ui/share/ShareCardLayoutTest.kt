@@ -123,6 +123,36 @@ class ShareCardLayoutTest {
     }
 
     @Test
+    fun noCardCarriesAChapterOrPageCount() {
+        kinds.forEach { kind ->
+            listOf(false, true).forEach { finished ->
+                storyCardCopy(kind, finished).forEach { copy ->
+                    assertFalse(
+                        "$kind copy contained a number: $copy",
+                        copy.any { it.isDigit() }
+                    )
+                    assertFalse(
+                        "$kind copy mentioned a count: $copy",
+                        copy.contains("chapter", ignoreCase = true) ||
+                            copy.contains("page", ignoreCase = true)
+                    )
+                }
+            }
+        }
+        assertEquals("Finished reading", StoryCopy.Completion)
+    }
+
+    @Test
+    fun theProgressCardEndsOnTheBookIdentityWithoutAChapterLine() {
+        val layout = storyLayout(StoryCardKind.Progress)
+
+        assertEquals(null, layout.caption)
+        assertEquals(7, layout.blocks.size)
+        assertEquals(ShareSafeZone.Bottom - 44f, layout.author.bottom, 0f)
+        assertTrue(layout.title.height >= 120f)
+    }
+
+    @Test
     fun theQuoteCardGivesTheQuoteTheMostRoom() {
         val layout = storyLayout(StoryCardKind.Quote)
         val body = requireNotNull(layout.body)
@@ -148,13 +178,13 @@ class ShareCardLayoutTest {
         val percent = requireNotNull(layout.percent)
         val status = requireNotNull(layout.status)
         val bar = requireNotNull(layout.bar)
-        val chapter = requireNotNull(layout.chapter)
+        val caption = layout.caption
 
         assertTrue(percent.bottom <= status.top)
         assertTrue(status.bottom < bar.top)
-        assertTrue(bar.bottom < chapter.top)
-        assertTrue(chapter.bottom < layout.title.top)
+        assertTrue(bar.bottom + 160f <= layout.title.top)
         assertTrue(layout.title.bottom <= layout.author.top)
+        assertEquals(ShareSafeZone.Bottom - 44f, layout.author.bottom, 0f)
     }
 
     @Test

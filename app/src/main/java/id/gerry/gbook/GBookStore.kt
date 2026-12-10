@@ -246,7 +246,9 @@ class GBookStore(private val context: Context) {
                 chapters = parseChapters(o.optJSONArray("chapters")),
                 currentChapterId = o.optString("currentChapterId").takeIf { it.isNotBlank() },
                 category = category,
-                images = parseImages(o.optJSONArray("images"))
+                images = parseImages(o.optJSONArray("images")),
+                review = o.optString("review").takeIf { it.isNotBlank() },
+                savedQuote = o.optString("savedQuote").takeIf { it.isNotBlank() }
             )
         }
     }.getOrDefault(emptyList())
@@ -348,6 +350,8 @@ class GBookStore(private val context: Context) {
                 put("finished", b.finished); put("listeningMs", b.listeningMs); put("lastReadAt", b.lastReadAt)
                 put("currentChapterId", b.currentChapterId.orEmpty())
                 put("category", b.category.name)
+                put("review", b.review.orEmpty())
+                put("savedQuote", b.savedQuote.orEmpty())
                 if (b.images.isNotEmpty()) {
                     put("images", JSONArray().apply {
                         b.images.forEach { image ->
@@ -383,6 +387,104 @@ class GBookStore(private val context: Context) {
             editor.apply()
             true
         }
+    }
+
+    // ---- full archive backup --------------------------------------------------------
+
+    /** EPUB source file for an imported book. Kept here so the archive and the importer agree. */
+    fun epubPath(book: Book): String = File(booksDir, "${book.id}.epub").absolutePath
+
+    /** Persists the last highlighted passage with its book, ready for the next full backup. */
+    fun saveQuote(bookId: String, quote: String) {
+        saveBooks(books().map { if (it.id == bookId) it.copy(savedQuote = quote.trim()) else it })
+        libraryRevision.value++
+    }
+
+    /**
+     * Every saved preference except `books`, which the manifest carries as typed book records.
+     * Unknown future keys survive a backup automatically because this walks the whole file.
+     */
+    private fun preferenceSnapshot(): Map<String, ArchivedSetting> =
+        prefs.all.filterKeys { it != "books" }.mapValues { (_, value) ->
+            when (value) {
+                is String -> ArchivedSetting(ArchivedSetting.STRING, value)
+                is Boolean -> ArchivedSetting(ArchivedSetting.BOOLEAN, value.toString())
+                is Int -> ArchivedSetting(ArchivedSetting.INT, value.toString())
+                is Long -> ArchivedSetting(ArchivedSetting.LONG, value.toString())
+                is Float -> ArchivedSetting(ArchivedSetting.FLOAT, value.toString())
+                is Set<*> -> ArchivedSetting(
+                    ArchivedSetting.STRING_SET,
+                    org.json.JSONArray(value.map { it.toString() }).toString()
+                )
+                else -> ArchivedSetting(ArchivedSetting.STRING, value.toString())
+            }
+        }
+
+    private fun applyPreferences(settings: Map<String, ArchivedSetting>) {
+        val editor = prefs.edit().clear()
+        settings.forEach { (key, setting) ->
+            when (setting.type) {
+                ArchivedSetting.STRING -> editor.putString(key, setting.value)
+                ArchivedSetting.BOOLEAN -> editor.putBoolean(key, setting.value.toBoolean())
+                ArchivedSetting.INT -> editor.putInt(key, setting.value.toIntOrNull() ?: 0)
+                ArchivedSetting.LONG -> editor.putLong(key, setting.value.toLongOrNull() ?: 0L)
+                ArchivedSetting.FLOAT -> editor.putFloat(key, setting.value.toFloatOrNull() ?: 0f)
+                ArchivedSetting.STRING_SET -> {
+                    val array = org.json.JSONArray(setting.value)
+                    editor.putStringSet(key, (0 until array.length()).map { array.getString(it) }.toSet())
+                }
+            }
+        }
+        editor.apply()
+    }
+
+    /** Streams the whole library, every setting and the stats totals into one archive. */
+    fun exportFullBackup(output: java.io.OutputStream, onProgress: (Int, Int) -> Unit = { _, _ -> }) {
+        val snapshot = books()
+        val manifest = BackupManifest(
+            books = snapshot,
+            settings = preferenceSnapshot(),
+            files = archivedFilesFor(snapshot, ::epubPath),
+            sessions = sessionCount()
+        )
+        writeBackup(
+            output = output,
+            manifest = manifest,
+            openSource = { path -> runCatching { File(path).inputStream().buffered() }.getOrNull() },
+            onProgress = onProgress
+        )
+    }
+
+    /**
+     * Replaces the library from an archive.
+     *
+     * Files stream straight to [booksDir], book records are remapped to those files and merged by
+     * id, and preferences are restored last so the library JSON written by [saveBooks] wins over
+     * any stale copy in the preference snapshot.
+     */
+    fun restoreFullBackup(
+        input: java.io.InputStream,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): RestoreSummary {
+        var files = 0
+        val manifest = readBackup(input, onFile = { file, stream ->
+            val target = File(booksDir, file.path.substringAfterLast('/'))
+            target.outputStream().buffered().use { stream.copyTo(it, bufferSize = 64 * 1024) }
+            files++
+        }, onProgress = onProgress)
+
+        val local = books()
+        val incoming = restoredBooks(manifest.books, booksDir)
+        val byId = linkedMapOf<String, Book>()
+        (local + incoming).forEach { byId[it.id] = it }
+        val merged = byId.values.map { book ->
+            incoming.firstOrNull { it.id == book.id } ?: book
+        }
+        val duplicates = local.size + incoming.size - merged.size
+        saveBooks(merged)
+        applyPreferences(manifest.settings)
+        libraryRevision.value++
+        return RestoreSummary(books = incoming.size, files = files, duplicates = duplicates)
     }
 
     fun text(book: Book): String =
@@ -438,8 +540,13 @@ class GBookStore(private val context: Context) {
     fun recordListeningSession(book: Book, deltaMs: Long, nowMillis: Long): Book {
         if (deltaMs <= 0) return book
         recordListening((nowMillis - deltaMs).coerceAtLeast(0), nowMillis)
+        // One engine session is one count, independent of how many day buckets it crossed.
+        prefs.edit().putInt(SESSION_COUNT, prefs.getInt(SESSION_COUNT, 0) + 1).apply()
         return book.copy(listeningMs = book.listeningMs + deltaMs, lastReadAt = nowMillis)
     }
+
+    /** Number of TTS listening sessions recorded across the life of the library. */
+    fun sessionCount(): Int = prefs.getInt(SESSION_COUNT, 0)
 
     // ---- import -----------------------------------------------------------------------
 
@@ -1028,6 +1135,7 @@ class GBookStore(private val context: Context) {
         const val TAG = "GBookStore"
         const val PREFS = "gbook"
         /** Bumped when persisted paragraph indexes need remapping onto a new splitter. */
+        const val SESSION_COUNT = "session_count"
         const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
         const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
         /** Guards the one background migration across every store instance in this process. */

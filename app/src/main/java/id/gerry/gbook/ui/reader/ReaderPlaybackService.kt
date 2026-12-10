@@ -20,6 +20,7 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookCategory
 import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.GBookStore
@@ -288,12 +289,14 @@ class ReaderPlaybackService : Service() {
         if (start > 0) {
             val now = System.currentTimeMillis()
             val activePara = sentenceIndex.sentences.getOrNull(activeSentence)?.paraIndex ?: b.currentParagraph
+            val atEnd = activePara >= paragraphs.lastIndex
             val updated = store.recordListeningSession(
                 b.copy(
                     currentParagraph = activePara.coerceAtLeast(0),
                     currentSentence = activeSentence,
                     paragraphScrollOffset = if (activePara == b.currentParagraph) b.paragraphScrollOffset else 0,
-                    finished = activePara >= paragraphs.lastIndex
+                    finished = atEnd,
+                    category = if (atEnd) BookCategory.Finished else b.category
                 ),
                 now - start,
                 now

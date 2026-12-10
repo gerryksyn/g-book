@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import id.gerry.gbook.Book
+import id.gerry.gbook.bookIsComplete
+import id.gerry.gbook.libraryStats
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
@@ -62,12 +64,16 @@ import id.gerry.gbook.ui.theme.GBookDropdownMenu
 internal fun StatsScreen(
     books: List<Book>,
     store: GBookStore,
+    archiveBusy: Boolean = false,
+    archiveProgress: Pair<Int, Int> = 0 to 0,
     onBackup: () -> Unit,
     onRestore: () -> Unit
 ) {
     val now = LocalDate.now()
     val todayMillis = store.todayListeningMillis()
     val monthDays = store.readingDaysInMonth(now)
+    // Every count on this screen comes from the same library snapshot the tabs use.
+    val stats = remember(books, store.sessionCount()) { libraryStats(books, store.sessionCount()) }
 
     // "Current book" = the one whose read position moved most recently.
     val lastRead = books.maxByOrNull { it.lastReadAt }
@@ -82,7 +88,43 @@ internal fun StatsScreen(
             .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 122.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        StatsHeader(onBackup = onBackup, onRestore = onRestore)
+        StatsHeader(busy = archiveBusy, onBackup = onBackup, onRestore = onRestore)
+        if (archiveBusy) {
+            // Lightweight feedback: one thin bar, no blocking dialog. The work is on IO, so the
+            // page keeps scrolling while a large library is streamed.
+            val (done, total) = archiveProgress
+            if (total > 0) {
+                val fraction = (done.toFloat() / total).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Text(
+                if (total > 0) "Working · $done of $total files" else "Preparing backup",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        // ---- section 0: Library totals --------------------------------------------------
+        StatCard(
+            title = "Library",
+            subtitle = "Books and listening sessions"
+        ) {
+            MetricRow(
+                big = "${stats.finished} finished",
+                bigAccent = stats.finished > 0,
+                small = "${stats.total} books total · ${stats.toRead} to read"
+            )
+            MetricRow(
+                big = "${stats.inProgress} in progress",
+                bigAccent = stats.inProgress > 0,
+                small = "${stats.sessions} listening sessions · ${formatDuration(stats.listeningMs)} across all books"
+            )
+        }
         // ---- section 1: Today ----------------------------------------------------------
         StatCard(
             title = "Today",
@@ -128,7 +170,7 @@ internal fun StatsScreen(
 
 /** "My Stats" masthead shown above the three sections. */
 @Composable
-private fun StatsHeader(onBackup: () -> Unit, onRestore: () -> Unit) {
+private fun StatsHeader(busy: Boolean, onBackup: () -> Unit, onRestore: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         // Reserve the action width so long accessibility text never covers the overflow button.
@@ -160,11 +202,13 @@ private fun StatsHeader(onBackup: () -> Unit, onRestore: () -> Unit) {
                 onDismissRequest = { menuOpen = false }
             ) {
                 DropdownMenuItem(
-                    text = { Text("Backup progress") },
+                    text = { Text("Back up everything") },
+                    enabled = !busy,
                     onClick = rememberLightHapticAction { menuOpen = false; onBackup() }
                 )
                 DropdownMenuItem(
-                    text = { Text("Restore progress") },
+                    text = { Text("Restore from backup") },
+                    enabled = !busy,
                     onClick = rememberLightHapticAction { menuOpen = false; onRestore() }
                 )
             }
@@ -284,7 +328,7 @@ private fun CurrentBookBlock(book: Book) {
                  fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
-    if (book.finished) {
+    if (bookIsComplete(book, progress)) {
         Text(
             "Finished reading",
             style = MaterialTheme.typography.labelMedium,

@@ -160,6 +160,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.gerry.gbook.Book
+import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
 import id.gerry.gbook.ImagePlacement
 import id.gerry.gbook.InlineImageLoader
@@ -752,6 +753,9 @@ internal fun ReaderScreen(
     fun shareSelectedQuote() {
         val quote = selectionText.trim()
         if (quote.isBlank()) return
+        // Keep the last highlight with the book so a full archive can restore it. This is a
+        // single string in the books JSON, not a second copy of the source text.
+        store.saveQuote(book.id, quote)
         val sel = selection ?: return
         val start = sel.start()
         shareQuote(
@@ -995,6 +999,9 @@ internal fun ReaderScreen(
                 paragraphScrollOffset = offset,
                 paragraphCount = bookParagraphs.size,
                 finished = finished,
+                // Keep the tab, the flag and the percentage in step: reaching the last
+                // paragraph must move the book to Finished, not just light up a badge.
+                category = if (finished) BookCategory.Finished else latestBook.category,
                 lastReadAt = System.currentTimeMillis()
             )
         )

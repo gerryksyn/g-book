@@ -25,8 +25,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 49
-        versionName = "1.1.7"
+        versionCode = 50
+        versionName = "1.1.8"
         testInstrumentationRunner = "id.gerry.gbook.SentenceInstrumentation"
     }
 

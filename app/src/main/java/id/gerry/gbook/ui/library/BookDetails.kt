@@ -2,6 +2,7 @@ package id.gerry.gbook.ui.library
 
 import id.gerry.gbook.Book
 import id.gerry.gbook.chapterProgress
+import id.gerry.gbook.progressStatusLabel
 
 /**
  * Pure formatting rules for the Book Details sheet.
@@ -42,7 +43,7 @@ internal fun bookDetailItems(book: Book): List<DetailItem> = listOf(
     DetailItem("Format", normaliseDetailText(book.format).ifBlank { "Unknown" }),
     DetailItem(
         "Progress",
-        if (book.finished) "Finished" else "${book.progressPercent}% complete"
+        progressStatusLabel(book)
     ),
     DetailItem(
         "Chapters",

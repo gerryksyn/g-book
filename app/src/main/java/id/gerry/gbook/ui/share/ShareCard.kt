@@ -40,7 +40,7 @@ import id.gerry.gbook.Book
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
-import id.gerry.gbook.shareFinished
+import id.gerry.gbook.bookIsComplete
 import id.gerry.gbook.ui.theme.GBookColors
 
 /**
@@ -69,7 +69,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     val accent = GBookColors.Accent
     val bmp = CoverImageLoader.load(book.coverPath, 512)
     val progress = readingProgress(book)
-    val finished = shareFinished(book, progress)
+    val finished = bookIsComplete(book, progress)
     // Built once per card kind: the geometry never changes, so recomposing for a new percentage
     // must not rebuild it.
     val layout = remember(finished) {
@@ -140,23 +140,13 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 layout.status?.let {
                     StoryText(
                         box = it,
-                        text = "READ",
+                        text = storyStatusLabel(false),
                         size = layout.statusSize,
                         color = Color(0xFFE9DCFF),
                         weight = FontWeight.Bold
                     )
                 }
                 layout.bar?.let { ConceptProgressBar(it, progress.fraction, accent, showBookmark = true) }
-                layout.chapter?.let {
-                    StoryText(
-                        box = it,
-                        text = progress.chapterTitle,
-                        size = layout.chapterSize,
-                        color = Color(0xFFF7EBDD),
-                        weight = FontWeight.Normal,
-                        maxLines = 2
-                    )
-                }
                 StoryIdentity(book, layout)
             }
 
@@ -172,7 +162,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            "FINISHED",
+                            StoryCopy.FinishedBadge,
                             color = accent,
                             fontSize = (28f * PREVIEW_SCALE).sp,
                             fontWeight = FontWeight.Bold
@@ -180,17 +170,16 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                     }
                 }
                 layout.stats?.let {
-                    val chapters = progress.chapterCount
                     StoryText(
                         box = it,
-                        text = if (chapters > 1) "All $chapters chapters read" else "All chapters read",
+                        text = StoryCopy.Completion,
                         size = 30f,
                         color = Color(0xFFE9DCFF),
                         weight = FontWeight.Normal
                     )
                 }
                 StoryIdentity(book, layout)
-                val reviewBody = review.orEmpty().trim()
+                val reviewBody = (review?.takeIf { it.isNotBlank() } ?: book.review.orEmpty()).trim()
                 if (reviewBody.isNotEmpty()) {
                     layout.reviewLabel?.let { label ->
                         Box(
@@ -201,7 +190,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         )
                         StoryText(
                             box = label,
-                            text = "MY REVIEW",
+                            text = StoryCopy.ReviewLabel,
                             size = 28f,
                             color = accent,
                             weight = FontWeight.Bold,
@@ -210,7 +199,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         )
                     }
                     layout.body?.let { body ->
-                        val plan = reviewLayout(reviewWordCount(review), availableHeight = body.height)
+                        val plan = reviewLayout(reviewWordCount(reviewBody), availableHeight = body.height)
                         StoryText(
                             box = body,
                             text = reviewBody,

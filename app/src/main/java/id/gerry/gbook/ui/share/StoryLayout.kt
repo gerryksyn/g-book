@@ -142,6 +142,39 @@ internal fun brandWordX(startX: Float, iconSize: Float): Float = startX + iconSi
 internal const val brandLockupGap = 0f
 
 /**
+ * Every line of app-generated copy on a story card.
+ *
+ * The canvas renderer and the Compose preview both draw from these constants, so a card cannot
+ * show a chapter count in the exported PNG while the preview shows something else. None of them
+ * carries a chapter number, a page number or any other count: the only numbers on a card are the
+ * reading percentage and the progress bar, both of which the reader asked to keep.
+ */
+internal object StoryCopy {
+    const val Reading = "READ"
+    const val Complete = "COMPLETE"
+    const val FinishedBadge = "FINISHED"
+    const val Completion = "Finished reading"
+    const val QuoteCaption = "YOUR HIGHLIGHT"
+    const val ReviewLabel = "MY REVIEW"
+}
+
+/** Status line for the progress and quote cards. */
+internal fun storyStatusLabel(finished: Boolean): String =
+    if (finished) StoryCopy.Complete else StoryCopy.Reading
+
+/**
+ * All app-generated card copy, exposed so a JVM test can assert that no count ever appears on a
+ * card. Book titles, quotes and reviews are reader content and are deliberately not included.
+ */
+internal fun storyCardCopy(kind: StoryCardKind, finished: Boolean): List<String> = listOfNotNull(
+    StoryCopy.FinishedBadge.takeIf { kind == StoryCardKind.Finished },
+    StoryCopy.Completion.takeIf { kind == StoryCardKind.Finished },
+    storyStatusLabel(finished).takeIf { kind != StoryCardKind.Finished },
+    StoryCopy.QuoteCaption.takeIf { kind == StoryCardKind.Quote },
+    StoryCopy.ReviewLabel
+)
+
+/**
  * One card's full layout: every rectangle the renderer and the preview need, plus the type sizes
  * that belong to those rectangles.
  *
@@ -157,7 +190,7 @@ internal data class StoryLayout(
     val percent: StoryBox?,
     val status: StoryBox?,
     val bar: StoryBox?,
-    val chapter: StoryBox?,
+    val caption: StoryBox?,
     val badge: StoryBox?,
     val stats: StoryBox?,
     val title: StoryBox,
@@ -167,14 +200,14 @@ internal data class StoryLayout(
     val body: StoryBox?,
     val percentSize: Float,
     val statusSize: Float,
-    val chapterSize: Float,
+    val captionSize: Float,
     val titleSize: Float,
     val authorSize: Float,
     val coverRadius: Float
 ) {
     /** Every rectangle that carries content, in reading order. */
     val blocks: List<StoryBox> get() = listOfNotNull(
-        brand, cover, percent, status, bar, chapter, badge, stats,
+        brand, cover, percent, status, bar, caption, badge, stats,
         title, author, reviewLabel, body
     )
 
@@ -209,7 +242,7 @@ private const val QuoteCoverHeight = 368f
 private const val ProgressPercentSize = 124f
 private const val QuotePercentSize = 104f
 private const val StatusSize = 30f
-private const val ChapterSize = 34f
+private const val CaptionSize = 34f
 private const val TitleSize = 46f
 private const val AuthorSize = 32f
 
@@ -245,11 +278,10 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
             val status = StoryBox(ContentLeft, percent.bottom, ContentRight, percent.bottom + 44f)
             val barTop = status.bottom + 34f
             val bar = StoryBox(ContentLeft, barTop, ContentRight, barTop + 32f)
-            val chapterTop = bar.bottom + 40f
-            val chapter = StoryBox(ContentLeft, chapterTop, ContentRight, chapterTop + 92f)
-            val titleTop = chapter.bottom + 48f
-            val title = StoryBox(ContentLeft, titleTop, ContentRight, titleTop + 120f)
-            val author = StoryBox(ContentLeft, title.bottom + 8f, ContentRight, title.bottom + 46f)
+            // No chapter line: the space it used to take is folded into the gap above the title,
+            // so the identity block still lands exactly on the safe bottom.
+            val title = StoryBox(ContentLeft, bar.bottom + 160f, ContentRight, ContentBottom - 54f)
+            val author = StoryBox(ContentLeft, title.bottom + 8f, ContentRight, ContentBottom)
 
             StoryLayout(
                 kind = kind,
@@ -259,7 +291,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 percent = percent,
                 status = status,
                 bar = bar,
-                chapter = chapter,
+                caption = null,
                 badge = null,
                 stats = null,
                 title = title,
@@ -269,7 +301,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 body = null,
                 percentSize = ProgressPercentSize,
                 statusSize = StatusSize,
-                chapterSize = ChapterSize,
+                captionSize = CaptionSize,
                 titleSize = TitleSize,
                 authorSize = AuthorSize,
                 coverRadius = 26f
@@ -308,7 +340,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 percent = null,
                 status = null,
                 bar = null,
-                chapter = null,
+                caption = null,
                 badge = badge,
                 stats = stats,
                 title = title,
@@ -317,7 +349,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 body = body,
                 percentSize = ProgressPercentSize,
                 statusSize = StatusSize,
-                chapterSize = ChapterSize,
+                captionSize = CaptionSize,
                 titleSize = TitleSize,
                 authorSize = AuthorSize,
                 coverRadius = 26f
@@ -338,7 +370,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
             val status = StoryBox(metaLeft, percent.bottom, ContentRight, percent.bottom + 40f)
             val barTop = status.bottom + 26f
             val bar = StoryBox(metaLeft, barTop, ContentRight, barTop + 30f)
-            val chapter = StoryBox(
+            val caption = StoryBox(
                 metaLeft,
                 bar.bottom + 24f,
                 ContentRight,
@@ -358,7 +390,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 percent = percent,
                 status = status,
                 bar = bar,
-                chapter = chapter,
+                caption = caption,
                 badge = null,
                 stats = null,
                 title = title,
@@ -367,7 +399,7 @@ internal fun storyLayout(kind: StoryCardKind): StoryLayout {
                 body = body,
                 percentSize = QuotePercentSize,
                 statusSize = StatusSize,
-                chapterSize = 30f,
+                captionSize = 30f,
                 // On the quote card these are the footer attribution lines, not a title block.
                 titleSize = 36f,
                 authorSize = 30f,

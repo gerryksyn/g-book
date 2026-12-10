@@ -53,7 +53,14 @@ internal data class ReadingProgress(
     val chapterIndex: Int,
     val chapterNumber: Int,
     val chapterCount: Int,
-    val chapterTitle: String
+    val chapterTitle: String,
+    /**
+     * True when a real multi-paragraph book has been read to its last paragraph.
+     *
+     * A single-paragraph book is excluded: older imports default `paragraphCount` to 1 and must
+     * not be declared finished just because they were opened.
+     */
+    val atEnd: Boolean = false
 )
 
 /**
@@ -98,7 +105,8 @@ internal fun readingProgress(
     // The Finished category is as authoritative as the flag: books imported straight into
     // Finished may never have had the flag set, and before this every surface except the share
     // card still reported a partial percentage for them.
-    val isFinished = finished || book.category == BookCategory.Finished
+    val atEnd = safeCount > 1 && paragraph >= safeCount - 1
+    val isFinished = finished || book.category == BookCategory.Finished || atEnd
     val fraction = if (isFinished) 1f else {
         ((chapterIndex + localFraction) / chapters.count.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     }
@@ -111,17 +119,22 @@ internal fun readingProgress(
         chapterIndex = chapterIndex,
         chapterNumber = chapterIndex + 1,
         chapterCount = chapters.count,
-        chapterTitle = chapters.title(chapterIndex)
+        chapterTitle = chapters.title(chapterIndex),
+        atEnd = atEnd
     )
 }
 
 /**
- * Single "is this a finished share?" decision for every share surface. The percentage already
- * accounts for both the flag and the Finished category, so checking it last also covers books
- * that reached the end without either marker being persisted.
+ * The one completion decision behind the library tile, Book Details, Stats, the reader, the
+ * notification and every share card. A book is complete when it is explicitly finished, sits in
+ * the Finished tab, or has reached the last paragraph of a multi-paragraph book.
  */
-internal fun shareFinished(book: Book, progress: ReadingProgress = readingProgress(book)): Boolean =
-    book.finished || book.category == BookCategory.Finished || progress.percent >= 100
+internal fun bookIsComplete(book: Book, progress: ReadingProgress = readingProgress(book)): Boolean =
+    book.finished || book.category == BookCategory.Finished || progress.atEnd || progress.percent >= 100
+
+/** The status shown on a library tile and in Book Details, from the same completion decision. */
+internal fun progressStatusLabel(book: Book): String =
+    if (bookIsComplete(book)) "Finished" else "${book.progressPercent}% complete"
 
 /**
  * The chapter line used on Stats, the share cards and the media notification.

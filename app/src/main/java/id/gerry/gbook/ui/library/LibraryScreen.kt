@@ -85,6 +85,10 @@ import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.CoverImageLoader
+import id.gerry.gbook.bookIsComplete
+import id.gerry.gbook.libraryStats
+import id.gerry.gbook.libraryTabLabel
+import id.gerry.gbook.progressStatusLabel
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHapticAction
@@ -197,8 +201,9 @@ internal fun LibraryScreen(
             // Tab row synced with the pager. Labels are measured once against the real tab
             // width so a larger font can never be clipped mid-word ("readin...") — they simply
             // pick the biggest size that fits all three, down to a readable floor.
-            val tabLabels = remember(books, categories) {
-                categories.map { category -> "${category.label} · ${books.count { it.category == category }}" }
+            val tabLabels = remember(books) {
+                val stats = libraryStats(books)
+                categories.map { category -> libraryTabLabel(category, stats) }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val tabFontSize = rememberTabLabelSize(tabLabels, maxWidth, categories.size)
@@ -368,7 +373,7 @@ private fun GridBook(
         Box(Modifier.align(Alignment.TopEnd).padding(2.dp)) {
             IconButton(onClick = hapticMenu) { Icon(Icons.Default.MoreVert, null) }
         }
-        if (book.finished) {
+        if (bookIsComplete(book)) {
             Icon(
                 Icons.Default.CheckCircle, "Finished", tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(26.dp)
@@ -421,7 +426,7 @@ private fun ListBook(
                     )
                 }
                 Text(
-                    if (book.finished) "Finished" else "${book.progressPercent}% complete",
+                    progressStatusLabel(book),
                     color = MaterialTheme.colorScheme.primary
                 )
             }

@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.7.apk](docs/assets/apk/G-Book-v1.1.7.apk) · 11.9 MB · Android 8.0+
+**Download:** [G-Book-v1.1.8.apk](docs/assets/apk/G-Book-v1.1.8.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -74,12 +74,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.7 (versionCode 49) |
+| Version | 1.1.8 (versionCode 50) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 11.9 MB |
-| SHA-256 | `2271724b27d745ed1cf2f8871f09b4d1488e750385ffb3c753b88780437cd87a` |
+| Size | 12.0 MB |
+| SHA-256 | `9a642848ff2e6d378010ee70fb74b4aedff29ef87769216c3d0ebf4ed60df31a` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -187,6 +187,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.1.8**: All social cards are now free of chapter and page counts. The Finished card says "Finished reading" where it used to print "All 16 chapters read", the Progress card keeps its percentage and bar but no longer names a chapter, and the Quote card uses a fixed caption. One copy table in StoryLayout drives both the exported PNG and the preview, and the Instagram safe zones are unchanged. Backup and Restore is now a single portable .zip. It carries the EPUBs, extracted text, covers, inline images, every book record with its exact paragraph, sentence, scroll offset, chapter, category and stats, saved reviews and quotes, and every persisted setting from reader type and TTS voice to sort order and listening days. Both directions stream through Android's document streams in 64 KB chunks, show a thin progress bar, and restore by book id so a second copy of the same book never appears. The old CSV progress format is gone. Progress and counts now have one source of truth: reaching the last paragraph reports 100 percent and moves the book to Finished in the reader and in playback, and the Library tabs, Book Details, Stats, share cards and backup round-trip all read the same completion test and the same count helper. All 205 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.1.7**: Real-device testing found two problems the JVM tests could not see. A faint line ran through the "Share reading progress" row in the long-press sheet. It came from the hairline border on the shared sheet wrapper: the border traced the scrollable content column, not the visible panel, so its bottom edge landed inside the menu. The sheet now draws no border at all, and the drag handle, surface tone and scrim mark its edge. Book Details was rebuilt again, this time as a stacked list. The previous version still had a fixed-width label column, so "Category" and "Progress" had nowhere to break except the middle of the word when text grew. Each label now sits above its value with the full width of the sheet, the Close button is a fixed footer outside the scrollable area, and the space under the last item grows with the system font scale up to two times. The same audit covered the rest of the app: unnecessary single-line caps and ellipsis were removed from navigation labels, the library title and search field, dialog titles, import categories, the reader top bar and opening screen, the selection capsule, TTS voice names and reader settings rows. Cover art placeholders and the share card canvas keep their own bounds by design. All 206 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device confirmation of the two fixes is still pending.
 

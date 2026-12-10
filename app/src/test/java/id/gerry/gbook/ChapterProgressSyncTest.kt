@@ -25,6 +25,21 @@ class ChapterProgressSyncTest {
         Chapter("Four", 62, 79, depth = 0, navigationId = "ch4")
     )
 
+    /** Full-archive manifest round-trip, with no file entries needed for these book fixtures. */
+    private fun roundTrip(books: List<Book>): List<Book> {
+        val output = java.io.ByteArrayOutputStream()
+        writeBackup(
+            output = output,
+            manifest = BackupManifest(books = books),
+            openSource = { null }
+        )
+        val manifest = readBackup(
+            input = java.io.ByteArrayInputStream(output.toByteArray()),
+            onFile = { _, _ -> error("These fixtures have no file entries") }
+        )
+        return manifest.books
+    }
+
     private fun book(
         currentParagraph: Int = 0,
         paragraphCount: Int = 80,
@@ -76,11 +91,13 @@ class ChapterProgressSyncTest {
             id.gerry.gbook.ui.reader.compactChapterLabel(progress.chapterTitle, progress.chapterNumber)
         )
 
-        val restored = restoreProgressCsv(
-            exportProgressCsv(listOf(sample)),
-            listOf(book().copy(chapters = withIntro))
-        ).books.single()
-        assertEquals("ch1", restored.currentChapterId)
+        val restored = roundTrip(listOf(sample)).single()
+        // The archive preserves the stored id exactly. A book that never stored one still
+        // resolves the same chapter from its paragraph on every surface.
+        assertEquals(
+            "ch1",
+            chapterProgress(restored).navigationId(readingProgress(restored).chapterIndex)
+        )
         assertEquals(2, readingProgress(restored).chapterCount)
         assertEquals("One", readingProgress(restored).chapterTitle)
     }
@@ -201,7 +218,7 @@ class ChapterProgressSyncTest {
         assertEquals(1f, progress.fraction, 0.00001f)
         assertEquals(100, sample.progressPercent)
         assertEquals(1f, sample.progress, 0.00001f)
-        assertEquals(true, shareFinished(sample, progress))
+        assertEquals(true, bookIsComplete(sample, progress))
     }
 
     /**
@@ -250,8 +267,7 @@ class ChapterProgressSyncTest {
         val original = book(currentParagraph = 30, currentChapterId = "ch2")
         val before = readingProgress(original)
 
-        val csv = exportProgressCsv(listOf(original))
-        val restored = restoreProgressCsv(csv, listOf(book())).books.single()
+        val restored = roundTrip(listOf(original)).single()
         val after = readingProgress(restored)
 
         assertEquals(before.chapterIndex, after.chapterIndex)
@@ -293,9 +309,11 @@ class ChapterProgressSyncTest {
         )
         assertEquals(progress.percent, sample.progressPercent)
 
-        val restored = restoreProgressCsv(exportProgressCsv(listOf(sample)), listOf(book().copy(chapters = multipart)))
-            .books.single()
-        assertEquals("p2c2", restored.currentChapterId)
+        val restored = roundTrip(listOf(sample)).single()
+        assertEquals(
+            "p2c2",
+            chapterProgress(restored).navigationId(readingProgress(restored).chapterIndex)
+        )
         assertEquals(33, restored.currentParagraph)
         assertEquals("Chapter Two", readingProgress(restored).chapterTitle)
         assertEquals(6, readingProgress(restored).chapterCount)

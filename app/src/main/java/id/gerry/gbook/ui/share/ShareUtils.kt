@@ -22,7 +22,7 @@ import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.readingProgress
-import id.gerry.gbook.shareFinished
+import id.gerry.gbook.bookIsComplete
 import java.io.File
 import kotlin.math.ceil
 
@@ -62,7 +62,7 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     // every share surface now uses the same passed-in book and the same readingProgress().
     val source = book
     val progress = readingProgress(source)
-    val finished = shareFinished(source, progress)
+    val finished = bookIsComplete(source, progress)
 
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -71,7 +71,7 @@ internal fun renderShareImage(context: Context, book: Book, review: String? = nu
     drawBackdrop(canvas, cover)
     drawBrandHeader(context, canvas)
     if (finished) {
-        drawFinishedPanel(canvas, cover, source, progress, review)
+        drawFinishedPanel(canvas, cover, source, review?.takeIf { it.isNotBlank() } ?: source.review)
     } else {
         drawProgressPanel(canvas, cover, source, progress)
     }
@@ -336,7 +336,7 @@ private fun drawProgressPanel(
     layout.status?.let { box ->
         drawCenteredText(
             canvas = canvas,
-            text = "READ",
+            text = storyStatusLabel(false),
             color = 0xFFE9DCFF.toInt(),
             size = layout.statusSize,
             baselineY = box.bottom - 8f,
@@ -347,23 +347,6 @@ private fun drawProgressPanel(
     layout.bar?.let { box ->
         drawStoryProgressBar(canvas, box, progress.fraction, showBookmark = true)
     }
-    layout.chapter?.let { box ->
-        drawFittedParagraph(
-            canvas = canvas,
-            text = progress.chapterTitle,
-            paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFF7EBDD.toInt()
-                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                textAlign = Paint.Align.CENTER
-            },
-            box = box,
-            maxSize = layout.chapterSize,
-            minSize = 20f,
-            maxLines = 2,
-            align = Paint.Align.CENTER,
-            centerVertically = true
-        )
-    }
     drawStoryIdentity(canvas, book, layout)
 }
 
@@ -372,7 +355,6 @@ private fun drawFinishedPanel(
     canvas: Canvas,
     cover: Bitmap?,
     book: Book,
-    progress: ReadingProgress,
     review: String?
 ) {
     val layout = storyLayout(StoryCardKind.Finished)
@@ -391,7 +373,7 @@ private fun drawFinishedPanel(
         })
         drawCenteredText(
             canvas = canvas,
-            text = "FINISHED",
+            text = StoryCopy.FinishedBadge,
             color = ACCENT,
             size = 28f,
             baselineY = box.centerY + 10f,
@@ -400,10 +382,9 @@ private fun drawFinishedPanel(
         )
     }
     layout.stats?.let { box ->
-        val chapters = progress.chapterCount
         drawCenteredText(
             canvas = canvas,
-            text = if (chapters > 1) "All $chapters chapters read" else "All chapters read",
+            text = StoryCopy.Completion,
             color = 0xFFE9DCFF.toInt(),
             size = 30f,
             baselineY = box.bottom - 10f,
@@ -431,7 +412,7 @@ private fun drawFinishedPanel(
             textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("MY REVIEW", labelBox.left + 30f, labelBox.bottom - 8f, labelPaint)
+        canvas.drawText(StoryCopy.ReviewLabel, labelBox.left + 30f, labelBox.bottom - 8f, labelPaint)
 
         drawFittedParagraph(
             canvas = canvas,
@@ -472,7 +453,7 @@ private fun drawQuotePanel(
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
 
-    val finished = shareFinished(book, progress)
+    val finished = bookIsComplete(book, progress)
     layout.percent?.let { box ->
         drawCenteredText(
             canvas = canvas,
@@ -487,7 +468,7 @@ private fun drawQuotePanel(
     layout.status?.let { box ->
         drawCenteredText(
             canvas = canvas,
-            text = if (finished) "COMPLETE" else "READ",
+            text = storyStatusLabel(finished),
             color = 0xFFE9DCFF.toInt(),
             size = layout.statusSize,
             baselineY = box.bottom - 6f,
@@ -503,21 +484,15 @@ private fun drawQuotePanel(
             showBookmark = !finished
         )
     }
-    layout.chapter?.let { box ->
-        drawFittedParagraph(
+    layout.caption?.let { box ->
+        drawCenteredText(
             canvas = canvas,
-            text = progress.chapterTitle,
-            paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xDDF8F0FF.toInt()
-                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                textAlign = Paint.Align.CENTER
-            },
-            box = box,
-            maxSize = layout.chapterSize,
-            minSize = 18f,
-            maxLines = 2,
-            align = Paint.Align.CENTER,
-            centerVertically = true
+            text = StoryCopy.QuoteCaption,
+            color = 0xDDF8F0FF.toInt(),
+            size = layout.captionSize,
+            baselineY = box.centerY + 10f,
+            style = Typeface.BOLD,
+            centerX = box.centerX
         )
     }
 

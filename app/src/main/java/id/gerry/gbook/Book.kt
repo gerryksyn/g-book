@@ -140,7 +140,11 @@ data class Book(
     /** Library tab this book lives in. Defaults to CurrentlyReading for legacy saves. */
     val category: BookCategory = BookCategory.CurrentlyReading,
     /** Illustrations embedded in the text, in reading order. Empty for books without images. */
-    val images: List<BookImage> = emptyList()
+    val images: List<BookImage> = emptyList(),
+    /** Review the reader last wrote for this book, shown on the finished share card. */
+    val review: String? = null,
+    /** Last highlighted passage the reader shared from this book. */
+    val savedQuote: String? = null
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float
