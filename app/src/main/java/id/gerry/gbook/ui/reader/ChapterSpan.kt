@@ -1,6 +1,7 @@
 package id.gerry.gbook.ui.reader
 
 import id.gerry.gbook.Book
+import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.chapterProgress
 
 /**
@@ -33,6 +34,20 @@ internal data class ChapterSpan(
     fun title(i: Int): String = labels.getOrElse(i) { "Chapter ${i + 1}" }
     fun depth(i: Int): Int = depths.getOrElse(i) { 0 }
     fun navigationId(i: Int): String = navigationIds.getOrElse(i) { "" }
+
+    /**
+     * The chapter names the reader prints, in reading order.
+     *
+     * Both surfaces that name a chapter inside the reader take their label from this one list:
+     * the top bar prints the entry for the current chapter and the Contents sheet lists all of
+     * them. They used to resolve the name separately, and the top bar resolved it from the stored
+     * title while the sheet dropped the "Chapter" word, so one book could show "Chapter 4: The Old
+     * House" in the bar and "4: The Old House" one tap away. [ChapterTitles.menuTitle] is the only
+     * rule for turning a stored title into a printed one, so the two can no longer disagree.
+     */
+    fun displayLabels(): List<String> = labels.indices.map { index ->
+        ChapterTitles.menuTitle(title(index), index)
+    }
 
     /** First paragraph (inclusive) of chapter [i]; -1 when none. */
     fun start(i: Int): Int = starts.getOrNull(i) ?: -1

@@ -121,8 +121,9 @@ class GBookStore(private val context: Context) : LibraryState {
      * launch can try again without the user losing access to the app.
      */
     private fun startLibraryMigrations() {
-        val paragraphVersion = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0)
-        if (paragraphVersion >= PARAGRAPH_PARSER_VERSION_CURRENT) {
+        val paragraphPending = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0) < PARAGRAPH_PARSER_VERSION_CURRENT
+        val placeholderPending = prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) < PLACEHOLDER_TEXT_VERSION_CURRENT
+        if (!paragraphPending && !placeholderPending) {
             Log.i(TAG, "Library migrations already current")
             return
         }
@@ -133,7 +134,10 @@ class GBookStore(private val context: Context) : LibraryState {
         Log.i(TAG, "Starting library migrations in background")
         Thread {
             try {
-                migrateParagraphParser()
+                // Order matters: the placeholder cleanup works in the current paragraph index
+                // space, so the splitter remap has to land first.
+                if (paragraphPending) migrateParagraphParser()
+                if (placeholderPending) migratePlaceholderText()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -210,6 +214,89 @@ class GBookStore(private val context: Context) : LibraryState {
             paragraphScrollOffset = if (positionMoved) 0 else book.paragraphScrollOffset,
             paragraphCount = paragraphCount,
             chapters = chapters
+        )
+    }
+
+    /**
+     * Removes converter placeholder paragraphs ("Unknown") from books imported before the
+     * extractor learned to skip them.
+     *
+     * Runs after [migrateParagraphParser] because it works in the current paragraph index space.
+     * The text file is rewritten and every stored index is pushed through the same map, so the
+     * reading position, the chapter boundaries and the illustration anchors keep pointing at the
+     * words they pointed at before. A book with nothing to remove is left untouched, which also
+     * makes an interrupted run safe to repeat.
+     */
+    private fun migratePlaceholderText() {
+        if (prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) >= PLACEHOLDER_TEXT_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        var cleaned = 0
+        stored.forEach { book ->
+            val updated = runCatching { migrateBookPlaceholderText(book) }.getOrDefault(book)
+            if (updated == book) return@forEach
+            // One book at a time: the whole library is not held in memory as rewritten copies.
+            val committed = synchronized(BOOKS_LOCK) {
+                writeBooksLocked(
+                    readBooksLocked().map { if (it.id == book.id) updated else it },
+                    synchronous = true
+                )
+            }
+            if (committed) {
+                cleaned++
+            } else {
+                Log.w(TAG, "Placeholder cleanup not saved for ${book.id}")
+            }
+        }
+        Log.i(
+            TAG,
+            "Placeholder cleanup rewrote $cleaned book(s) in ${System.currentTimeMillis() - startedAt}ms"
+        )
+        prefs.edit().putInt(PLACEHOLDER_TEXT_VERSION, PLACEHOLDER_TEXT_VERSION_CURRENT).apply()
+        if (cleaned > 0) libraryRevision.value++
+    }
+
+    /**
+     * Rewrites one book's stored text without its placeholder lines.
+     *
+     * The text file is written first and the new indexes are only reported when that write
+     * landed, so a failure leaves the book exactly as it was rather than pointing at paragraphs
+     * that no longer exist.
+     */
+    private fun migrateBookPlaceholderText(book: Book): Book {
+        val file = File(book.textPath)
+        val rawText = runCatching { file.readText() }.getOrNull() ?: return book
+        val cleanedText = PlaceholderParagraphs.clean(rawText)
+        if (cleanedText.removed == 0) return book
+        if (runCatching { file.writeText(cleanedText.text) }.isFailure) return book
+
+        val paragraphCount = paragraphRanges(cleanedText.text).size.coerceAtLeast(1)
+        val oldParagraph = book.currentParagraph.coerceAtLeast(0)
+        val newParagraph = cleanedText.index(oldParagraph)
+        val positionMoved = newParagraph != oldParagraph
+        val chapters = book.chapters.map { chapter ->
+            val start = cleanedText.index(chapter.startParagraph)
+            val end = cleanedText.index(chapter.endParagraph).coerceAtLeast(start)
+            chapter.copy(startParagraph = start, endParagraph = end)
+        }
+        // An illustration anchored past the last paragraph sat at the end of the book; keep it
+        // there instead of letting the clamp pull it above the final paragraph.
+        val images = book.images.map { image ->
+            if (image.paragraphIndex >= cleanedText.paragraphs) {
+                image.copy(paragraphIndex = paragraphCount - 1, placement = ImagePlacement.After)
+            } else {
+                image.copy(paragraphIndex = cleanedText.index(image.paragraphIndex))
+            }
+        }
+        return book.copy(
+            currentParagraph = newParagraph,
+            // The old sentence number belongs to text that is no longer at that index. Starting
+            // the paragraph again is safer than speaking the wrong sentence.
+            currentSentence = if (positionMoved) -1 else book.currentSentence,
+            paragraphScrollOffset = if (positionMoved) 0 else book.paragraphScrollOffset,
+            paragraphCount = paragraphCount,
+            chapters = chapters,
+            images = images
         )
     }
 
@@ -1148,6 +1235,9 @@ class GBookStore(private val context: Context) : LibraryState {
         const val SESSION_COUNT = "session_count"
         const val PARAGRAPH_PARSER_VERSION = "paragraph_parser_version"
         const val PARAGRAPH_PARSER_VERSION_CURRENT = 2
+        /** Bumped when a library imported before the placeholder filter needs its text cleaned. */
+        const val PLACEHOLDER_TEXT_VERSION = "placeholder_text_version"
+        const val PLACEHOLDER_TEXT_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val PARAGRAPH_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */

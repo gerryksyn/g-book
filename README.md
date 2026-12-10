@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.3.apk](docs/assets/apk/G-Book-v1.2.3.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.4.apk](docs/assets/apk/G-Book-v1.2.4.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -76,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.3 (versionCode 55) |
+| Version | 1.2.4 (versionCode 56) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `5478eccf6b4d8e3f4486ab3ac4027846eb39c56ce5367799f5e4c286b1109aa2` |
+| SHA-256 | `71f55bbe7443c02d7969095d2ea866cbce3c73ea4c25aaf4f89646b768e900a4` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -189,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.4**: The reader top bar is one line per row now, and it stays that height. A long book title used to wrap to two lines and get cut off by the bar, so the end of the title was simply unreadable. Title and chapter name are both single line marquees with a 1.2 second pause before they start and a gentle glide, which means a short title sits completely still and only a title wider than the bar moves. The reading percentage stays pinned to the left of the chapter link and never scrolls or shrinks. The bar also stopped naming chapters its own way: the top bar and the Contents sheet read one shared list, so a book whose contents say "4: The Old House" no longer reads "Chapter 4: The Old House" in the bar and something else one tap away. Separately, the literal "Unknown" lines that appeared beside chapter headings are gone. They came from the converters that produce EPUBs, which write a fallback description onto decorative dividers, either as `alt="Unknown"` on the image or as `<title>Unknown</title>` on the SVG wrapper around it, and the wrapper title sat in the body where the metadata pass never looked. Both are now dropped at the source, a fallback description is never stored as an image description, and a one time migration rewrites books already in the library while moving the reading position, chapter boundaries and illustration anchors onto the paragraphs that remain. All 257 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.3**: The quote card no longer says "YOUR HIGHLIGHT". It now shows the authored chapter title the quote came from, and the progress card shows the same title in the band between its progress bar and the book title. Both cards read the title from one helper and one shared layout, so the Canvas export and the Compose preview cannot drift. Only real chapter metadata is used: a book with no table of contents is not given "Beginning", a blank label is not replaced with "Chapter N", and "Chapter 4 of 12" is reduced to "Chapter 4", so no placeholder or total reaches a card. When there is no usable title the band is absent and nothing is drawn in its place. Long titles wrap at word boundaries and step down in size rather than being ellipsized. The finished card is unchanged. All 239 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

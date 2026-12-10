@@ -54,7 +54,11 @@ internal object EpubImages {
             if (src.isNullOrBlank() || src.startsWith("data:", ignoreCase = true)) {
                 return@replace " "
             }
-            val alt = ALT_ATTRIBUTE.find(tag)?.groupValues?.get(1).orEmpty()
+            // A converter's fallback description ("Unknown") is not a description. Storing it
+            // verbatim made the image announce itself as "Unknown" to TalkBack and gave any
+            // text pass that reads `alt` a word to print. Blank here means "no description",
+            // which the reader already renders as "Illustration".
+            val alt = PlaceholderParagraphs.sanitizeAlt(ALT_ATTRIBUTE.find(tag)?.groupValues?.get(1))
             val index = refs.size
             refs += EpubImageRef(src, alt)
             "$OPEN$index$CLOSE"
@@ -71,6 +75,11 @@ internal object EpubImages {
      * An image's anchor is the index of the paragraph that follows it, which is exactly where it
      * sat in the source. An image at the very end of a document anchors at `paragraphs.size`,
      * which resolves to the next document's first paragraph, or to the end of the book.
+     *
+     * A paragraph that is nothing but an image fallback ("Unknown") is dropped before it is
+     * added. Because an anchor is recorded as the current paragraph count, dropping the
+     * paragraph a divider introduced makes the decoration point at the real text below it,
+     * with no separate renumbering pass.
      */
     fun split(text: String): EpubDocumentText {
         val paragraphs = ArrayList<String>(64)
@@ -78,14 +87,13 @@ internal object EpubImages {
         for (block in splitParagraphs(text)) {
             val markers = MARKER.findAll(block).toList()
             if (markers.isEmpty()) {
-                val trimmed = block.trim()
-                if (trimmed.isNotEmpty()) paragraphs += trimmed
+                addParagraph(paragraphs, block)
                 continue
             }
             var cursor = 0
             for (marker in markers) {
-                val before = block.substring(cursor, marker.range.first).trim()
-                if (before.isNotEmpty()) paragraphs += before
+                val before = block.substring(cursor, marker.range.first)
+                addParagraph(paragraphs, before)
                 val refIndex = marker.groupValues[1].toIntOrNull()
                 if (refIndex != null) {
                     // The image is drawn before whatever paragraph comes next.
@@ -93,9 +101,15 @@ internal object EpubImages {
                 }
                 cursor = marker.range.last + 1
             }
-            val tail = block.substring(cursor).trim()
-            if (tail.isNotEmpty()) paragraphs += tail
+            addParagraph(paragraphs, block.substring(cursor))
         }
         return EpubDocumentText(paragraphs, images)
+    }
+
+    /** Keeps real prose and drops blank blocks and converter placeholder text. */
+    private fun addParagraph(out: MutableList<String>, block: String) {
+        val trimmed = block.trim()
+        if (trimmed.isEmpty() || PlaceholderParagraphs.isPlaceholder(trimmed)) return
+        out += trimmed
     }
 }

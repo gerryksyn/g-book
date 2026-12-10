@@ -24,8 +24,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -164,7 +166,6 @@ import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
 import id.gerry.gbook.ImagePlacement
 import id.gerry.gbook.InlineImageLoader
-import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.splitParagraphs
@@ -1040,6 +1041,8 @@ internal fun ReaderScreen(
     }
     val chapterIdx = liveProgress.chapterIndex
     val progressPct = liveProgress.percent
+    // One list, two surfaces: the top bar and the Contents sheet both print these names.
+    val chapterLabels = remember(chapterSpan) { chapterSpan.displayLabels() }
     val latestProgressChange by rememberUpdatedState(onProgressChange)
     val latestBookSnapshot by rememberUpdatedState(book)
 
@@ -1304,7 +1307,7 @@ internal fun ReaderScreen(
                 settings = settings,
                 chromeInsets = chromeInsets,
                 chapterCount = liveProgress.chapterCount,
-                chapterTitle = liveProgress.chapterTitle,
+                chapterTitle = chapterLabels.getOrElse(chapterIdx) { liveProgress.chapterTitle },
                 progressPct = progressPct,
                 chromeBg = chromeBg,
                 onBack = { exitToLibrary() },
@@ -1408,7 +1411,7 @@ internal fun ReaderScreen(
 
     if (showChapters) {
         ChaptersDialog(
-            labels = (0 until chapterSpan.count).map { chapterSpan.title(it) },
+            labels = chapterLabels,
             depths = (0 until chapterSpan.count).map { chapterSpan.depth(it) },
             current = chapterIdx,
             onPick = { i -> gotoChapter(i); showChapters = false },
@@ -2677,6 +2680,23 @@ private fun SelectionHandle(
 }
 
 // ---- Top header -----------------------------------------------------------------
+
+/**
+ * How long a title has to overflow before it starts to glide.
+ *
+ * The reader opens on a title that is often long, and a bar that starts moving the instant the
+ * screen appears reads as a glitch rather than as a hint that there is more text. A beat of
+ * stillness also means a short title, which never moves at all, and a long one begin the same way.
+ */
+private const val MarqueeStartDelay = 1200
+
+/**
+ * Glide speed. Slow enough to read the passing words without chasing them, fast enough that the
+ * end of a forty character title arrives before the reader looks away.
+ */
+private val MarqueeVelocity = 30.dp
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TopBar(
     book: Book,
@@ -2721,27 +2741,45 @@ private fun TopBar(
                     .weight(1f)
                     .padding(horizontal = 2.dp)
             ) {
+                // One line, always. A long title used to wrap to two lines and get cut off by the
+                // bar's height, so the end of a title was simply unreadable. Marquee keeps the bar
+                // a fixed height and still lets the whole title through: text that fits sits
+                // completely still, and only text wider than the bar glides.
                 Text(
                     text = book.title,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(initialDelayMillis = MarqueeStartDelay, velocity = MarqueeVelocity),
                     color = fg,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("$progressPct%", color = accent, style = MaterialTheme.typography.bodySmall)
-                    Text("  ·  ", color = sub)
+                    // The percentage is the reader's fixed anchor: it never scrolls, never
+                    // shrinks and is measured before the chapter link, so it cannot be pushed
+                    // off the edge by a long chapter name.
+                    Text(
+                        "$progressPct%",
+                        color = accent,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text("  ·  ", color = sub, maxLines = 1, softWrap = false)
                     Text(
                         text = if (chapterCount > 1) chapterTitle else "One sitting",
                         color = accent,
                         style = MaterialTheme.typography.bodySmall,
                         textDecoration = TextDecoration.Underline,
-                        maxLines = 2,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .weight(1f)
+                            .basicMarquee(initialDelayMillis = MarqueeStartDelay, velocity = MarqueeVelocity)
                             .clickable(onClick = rememberHapticAction(HapticStyle.Light, onOpenChapters))
                     )
                 }
@@ -3330,11 +3368,12 @@ private fun ChaptersDialog(
                             ),
                         verticalAlignment = Alignment.Top
                     ) {
-                        // Titles only. A sequential index cannot be trusted when the source TOC
-                        // contains front matter, so the row shows the authored name and nothing
-                        // else. Wrapped lines stay inside this one text column.
+                        // Titles only, already resolved once by ChapterSpan.displayLabels() so
+                        // this row and the top bar can never print different names. A sequential
+                        // index cannot be trusted when the source TOC contains front matter, so
+                        // the row shows the authored name and nothing else.
                         Text(
-                            ChapterTitles.menuTitle(label, i),
+                            label,
                             Modifier.weight(1f),
                             color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
