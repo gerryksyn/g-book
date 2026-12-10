@@ -739,8 +739,8 @@ private fun HouseItem(
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            // A longer label wraps instead of being cut to "Librar...".
+            maxLines = 2,
             color = contentColor
         )
     }
@@ -782,8 +782,11 @@ private fun HouseBrandRow() {
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = GBookColors.Accent,
+            // The brand lockup must stay whole. Clip rather than ellipsize so a large system
+            // font can never turn "-Book" into "-B...".
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Clip
         )
     }
 }
@@ -804,8 +807,7 @@ private fun ImportCategoryDialog(
         title = {
             Text(
                 "Where should this book go?",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2
+                style = MaterialTheme.typography.titleMedium
             )
         },
         text = {
@@ -844,8 +846,8 @@ private fun ImportCategoryDialog(
                             category.label,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = if (selected == category) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false
+                            maxLines = 2,
+                            softWrap = true
                         )
                     }
                 }
@@ -885,8 +887,7 @@ private fun ReviewDialog(
         title = {
             Text(
                 "Share your review",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2
+                style = MaterialTheme.typography.titleMedium
             )
         },
         text = {

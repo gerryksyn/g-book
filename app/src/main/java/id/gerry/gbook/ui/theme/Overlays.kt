@@ -73,10 +73,17 @@ internal fun GBookDialog(
 }
 
 /**
- * House bottom sheet: AMOLED shell, no tonal tint, accent-quiet drag handle, hairline border.
+ * House bottom sheet: AMOLED shell, no tonal tint, accent-quiet drag handle, and no border.
  *
- * [ModalBottomSheet] draws its own scrim and handles the drag, so the only thing this wrapper
- * controls is what the sheet looks like once it is up.
+ * The v1.1.6 wrapper drew a hairline border here and it produced a faint horizontal line straight
+ * across the middle of the long-press menu, through the "Share reading progress" row. A border
+ * traces the bounds of whatever node it is attached to, and a sheet's node is the scrollable
+ * content column, whose height is the content height rather than the visible panel. Whenever the
+ * two disagree the border's bottom edge lands inside the sheet as a stray rule.
+ *
+ * The sheet therefore draws nothing at its edges. The surface tone, the scrim behind it and the
+ * drag handle already mark where it begins, and the only way to guarantee no seam is to draw no
+ * seam. Do not add a border, divider or elevation here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,7 +100,6 @@ internal fun GBookBottomSheet(
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = 0.62f),
         dragHandle = { BottomSheetDefaults.DragHandle(color = GBookColors.OutlineSoft) },
-        modifier = Modifier.border(1.dp, GBookColors.OverlayOutline, GBookSheetShape),
         content = content
     )
 }

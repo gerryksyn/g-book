@@ -151,7 +151,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntOffset
@@ -1565,18 +1564,14 @@ private fun LoadingPage(
                 color = fg,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
             if (book.author.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = book.author,
                     color = sub,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
             Spacer(Modifier.height(22.dp))
@@ -2724,8 +2719,7 @@ private fun TopBar(
                     modifier = Modifier.fillMaxWidth(),
                     color = fg,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2738,8 +2732,7 @@ private fun TopBar(
                         color = accent,
                         style = MaterialTheme.typography.bodySmall,
                         textDecoration = TextDecoration.Underline,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 2,
                         modifier = Modifier
                             .weight(1f)
                             .clickable(onClick = rememberHapticAction(HapticStyle.Light, onOpenChapters))
@@ -2854,8 +2847,6 @@ private fun SelectionToolbar(
             color = accent,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f)
         )
@@ -3175,8 +3166,7 @@ private fun SettingsDialog(
                                                         Text(
                                                             text = voiceLabels.getValue(voice.name),
                                                             fontSize = 12.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            maxLines = 2
                                                         )
                                                     },
                                                     onClick = rememberLightHapticAction {
@@ -3288,9 +3278,7 @@ private fun SettingSwitchRow(
             fontSize = 14.sp,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 16.dp),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+                .padding(end = 16.dp)
         )
         Switch(checked = checked, onCheckedChange = hapticToggle)
     }

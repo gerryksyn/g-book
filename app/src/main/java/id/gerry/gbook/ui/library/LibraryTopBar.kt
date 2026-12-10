@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
@@ -74,8 +73,6 @@ internal fun LibraryTopBar(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
 
@@ -150,7 +147,7 @@ internal fun LibraryTopBar(
                     value = query,
                     onValueChange = onQueryChange,
                     placeholder = {
-                        Text("Search by title", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Search by title", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     },
                     leadingIcon = {
                         Icon(SearchGlyph, null, tint = accent, modifier = Modifier.size(22.dp))

@@ -6,10 +6,10 @@ import id.gerry.gbook.chapterProgress
 /**
  * Pure formatting rules for the Book Details sheet.
  *
- * These live outside the composable for one reason: the sheet's failure mode is silent. A value
- * that is quietly ellipsized still *looks* like a value, so nothing catches it until a reader
- * notices their book is called "The Keybo…". Keeping the rules here lets the JVM tests assert
- * that no field is ever shortened and that wrapping only ever happens between words.
+ * These live outside the composable for one reason: the sheet's failure mode is silent. A label
+ * broken into "Catego / ry" still looks like a label, so nothing catches it until a reader notices
+ * their metadata is unreadable. Keeping the rules here lets the JVM tests assert that no field is
+ * ever shortened and that the sheet's spacing keeps up with the system font scale.
  */
 
 /** One label/value pair in the details sheet. */
@@ -32,6 +32,10 @@ internal fun normaliseDetailText(raw: String): String =
  * where a label sits alone. The chapter count comes from [chapterProgress] rather than the raw
  * table of contents, which is the same count the reader, Stats, the notification and the share
  * cards report.
+ *
+ * The labels are deliberately single words. The sheet stacks each label above its value and gives
+ * both the full width of the sheet, so a label can only ever wrap between words, and a label with
+ * no spaces can never wrap at all. That is the property the v1.1.7 tests pin.
  */
 internal fun bookDetailItems(book: Book): List<DetailItem> = listOf(
     DetailItem("Category", normaliseDetailText(book.category.label).ifBlank { "Reading" }),
@@ -50,48 +54,35 @@ internal fun bookDetailItems(book: Book): List<DetailItem> = listOf(
     )
 )
 
-/** Extra characters a label needs on top of its own width before the value starts. */
-private const val LabelGapChars = 3
+/**
+ * The spacing of the details sheet at one font scale.
+ *
+ * One spec drives the composable and the JVM tests, so a change to the spacing cannot quietly
+ * break the clearance guarantee. All values are in dp.
+ */
+internal data class DetailLayoutSpec(
+    val labelGapDp: Float,
+    val itemGapDp: Float,
+    val footerClearanceDp: Float
+)
 
 /**
- * Splits [text] into lines of at most [maxChars] characters, breaking only between words.
+ * Spacing for [fontScale].
  *
- * A word longer than the column is left intact and allowed to overflow its line. That is
- * deliberate: breaking it is exactly the "keybo / ard" artefact this release removes, and an
- * intact word that runs slightly past the column reads far better than a word cut in half.
+ * A fixed gap that reads as separation at 1x closes up into one block at 1.5x, because the text
+ * grew and the gap did not. Scaling the gap keeps the grouping obvious, and the ceiling stops a
+ * 2x system setting from turning the sheet into four islands. The footer clearance grows too: it
+ * is the room between the last value and the fixed Close button, and it has to keep up with the
+ * height of a value that now wraps onto more lines.
  */
-internal fun wrapAtWordBoundaries(text: String, maxChars: Int): List<String> {
-    val limit = maxChars.coerceAtLeast(1)
-    val clean = normaliseDetailText(text)
-    if (clean.isEmpty()) return listOf("")
-    val lines = mutableListOf<String>()
-    var current = StringBuilder()
-    clean.split(' ').forEach { word ->
-        when {
-            current.isEmpty() -> current.append(word)
-            current.length + 1 + word.length <= limit -> current.append(' ').append(word)
-            else -> {
-                lines += current.toString()
-                current = StringBuilder(word)
-            }
-        }
-    }
-    if (current.isNotEmpty()) lines += current.toString()
-    return lines
+internal fun detailLayout(fontScale: Float): DetailLayoutSpec {
+    val scale = fontScale.coerceIn(1f, MaxDetailFontScale)
+    return DetailLayoutSpec(
+        labelGapDp = 4f,
+        itemGapDp = 20f * scale,
+        footerClearanceDp = 28f * scale
+    )
 }
 
-/**
- * True when a label and its value cannot share one line without squeezing each other.
- *
- * The details sheet uses this to stack the label above the value instead of shrinking the font or
- * clipping either side. [availableChars] is the row's usable width in characters; the estimate is
- * generous, because a wrong guess here only changes which of two non-truncating layouts is used.
- */
-internal fun detailRowStacks(label: String, value: String, availableChars: Int): Boolean {
-    if (availableChars <= 0) return true
-    val labelChars = label.length + LabelGapChars
-    // A label that eats a third of the row leaves the value a column too narrow to read.
-    if (labelChars * 3 > availableChars) return true
-    val valueChars = (availableChars - labelChars).coerceAtLeast(1)
-    return wrapAtWordBoundaries(value, valueChars).size > 2
-}
+/** Upper bound on how far the sheet's spacing follows the system font scale. */
+internal const val MaxDetailFontScale = 2f

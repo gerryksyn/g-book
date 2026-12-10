@@ -9,11 +9,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Formatting rules for the Book Details sheet.
+ * Formatting and font-scale rules for the Book Details sheet.
  *
  * The sheet's failure mode is silent: a value cut with an ellipsis still looks like a value, and
- * a title broken mid-word still looks like a title. These tests pin the two properties that make
- * the sheet readable instead: nothing is shortened, and lines only ever break between words.
+ * a label broken into "Catego / ry" still looks like a label. These tests pin the properties that
+ * make it readable at every system font scale: nothing is shortened, labels are single words with
+ * the full width of the sheet, and the spacing around a value grows as the text grows.
  */
 class BookDetailsTest {
 
@@ -51,22 +52,29 @@ class BookDetailsTest {
             assertTrue("empty label", row.label.isNotBlank())
             assertTrue("empty value for ${row.label}", row.value.isNotBlank())
         }
-        // A missing format is named, not left blank.
         assertEquals("Unknown", rows.first { it.label == "Format" }.value)
     }
 
     @Test
-    fun aLongTitleIsNeverShortened() {
-        val title = "The Extraordinarily Long and Unabbreviated Title of a Very Long Novel"
+    fun everyLabelIsASingleWordSoItCanNeverSplitMidWord() {
+        // v1.1.6 put these in an 84dp column. "Category" and "Progress" have no space, so when
+        // the column got narrower than the word Compose broke the word itself. The v1.1.7 sheet
+        // stacks the label above its value, and each label is a single word with no space in it.
+        bookDetailItems(book()).forEach { row ->
+            assertFalse("breakable label: ${row.label}", row.label.any { it.isWhitespace() })
+            assertEquals(row.label, row.label.trim())
+        }
+    }
 
-        // The sheet renders normaliseDetailText(book.title) with no line cap, so the only thing
-        // that could shorten it is the normaliser itself.
-        assertEquals(title, normaliseDetailText(title))
-        assertFalse(normaliseDetailText(title).contains("…"))
-        // And it still wraps into whole words when the column is narrow.
-        wrapAtWordBoundaries(title, 20).forEach { line ->
-            assertTrue(line, line.length <= 20)
-            assertTrue(line, title.split(' ').any { word -> line.contains(word) })
+    @Test
+    fun noFieldIsEverShortenedWithAnEllipsis() {
+        val longTitle = "The Extraordinarily Long and Unabbreviated Title of a Very Long Novel"
+        assertFalse(normaliseDetailText(longTitle).contains("…"))
+        assertEquals(longTitle, normaliseDetailText(longTitle))
+
+        bookDetailItems(book()).forEach { row ->
+            assertFalse("${row.label} was shortened", row.value.contains("…"))
+            assertFalse("${row.label} was shortened", row.label.contains("…"))
         }
     }
 
@@ -79,7 +87,10 @@ class BookDetailsTest {
         val rows = bookDetailItems(book(chapters = chapters))
 
         assertEquals("2", rows.first { it.label == "Chapters" }.value)
-        assertEquals("No table of contents", bookDetailItems(book()).first { it.label == "Chapters" }.value)
+        assertEquals(
+            "No table of contents",
+            bookDetailItems(book()).first { it.label == "Chapters" }.value
+        )
     }
 
     @Test
@@ -90,50 +101,38 @@ class BookDetailsTest {
     }
 
     @Test
-    fun wrappingOnlyEverBreaksBetweenWords() {
-        val text = "keyboard and monitor and a very long sentence about reading"
-        val lines = wrapAtWordBoundaries(text, 18)
+    fun spacingGrowsWithTheSystemFontScale() {
+        val small = detailLayout(1f)
+        val medium = detailLayout(1.3f)
+        val large = detailLayout(1.5f)
 
-        assertTrue(lines.size > 1)
-        lines.forEach { line ->
-            assertTrue("line too long: $line", line.length <= 18)
+        assertTrue(small.itemGapDp < medium.itemGapDp)
+        assertTrue(medium.itemGapDp < large.itemGapDp)
+        assertTrue(small.footerClearanceDp < medium.footerClearanceDp)
+        assertTrue(medium.footerClearanceDp < large.footerClearanceDp)
+        assertEquals(4f, large.labelGapDp, 0f)
+    }
+
+    @Test
+    fun spacingStopsGrowingAtTwoTimes() {
+        val cap = detailLayout(MaxDetailFontScale)
+        val beyond = detailLayout(10f)
+
+        assertEquals(cap.itemGapDp, beyond.itemGapDp, 0f)
+        assertEquals(cap.footerClearanceDp, beyond.footerClearanceDp, 0f)
+        // Sub-1x scales are clamped too, so the sheet cannot collapse into one block.
+        assertEquals(detailLayout(1f).itemGapDp, detailLayout(0.5f).itemGapDp, 0f)
+    }
+
+    @Test
+    fun theLastItemAlwaysHasRoomAboveTheCloseFooter() {
+        for (scale in listOf(1f, 1.15f, 1.3f, 1.5f, 2f)) {
+            val layout = detailLayout(scale)
+            assertTrue("no clearance at $scale", layout.footerClearanceDp >= 28f)
+            assertTrue(
+                "clearance collapsed at $scale",
+                layout.footerClearanceDp > layout.itemGapDp
+            )
         }
-        // Rejoining the lines with single spaces must give the input back, word for word.
-        assertEquals(normaliseDetailText(text), lines.joinToString(" "))
-        // And no line may start or end with a partial word.
-        lines.forEach { line ->
-            assertTrue(line, text.split(' ').any { word -> line.contains(word) })
-        }
-    }
-
-    @Test
-    fun aWordWiderThanTheColumnStaysWhole() {
-        val lines = wrapAtWordBoundaries("keyboard", 3)
-
-        assertEquals(listOf("keyboard"), lines)
-    }
-
-    @Test
-    fun anEmptyValueStillProducesOneLine() {
-        assertEquals(listOf(""), wrapAtWordBoundaries("   ", 10))
-    }
-
-    @Test
-    fun aNarrowRowStacksTheLabelAboveTheValue() {
-        // "Chapters" plus its gap takes a third of a 12 character row, so the columns collapse.
-        assertTrue(detailRowStacks("Chapters", "12", 12))
-        assertTrue(detailRowStacks("Category", "Reading", 0))
-    }
-
-    @Test
-    fun aWideRowKeepsLabelAndValueOnOneLine() {
-        assertFalse(detailRowStacks("Chapters", "12", 60))
-        assertFalse(detailRowStacks("Format", "EPUB", 80))
-    }
-
-    @Test
-    fun aValueThatWouldNeedThreeLinesStacksInstead() {
-        val value = "A Very Long Category Name That Wraps Across Several Lines"
-        assertTrue(detailRowStacks("Category", value, 40))
     }
 }

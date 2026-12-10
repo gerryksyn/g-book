@@ -57,7 +57,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +78,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -163,7 +161,7 @@ internal fun LibraryScreen(
                 Text(
                     "Remove from library?",
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2
+                    softWrap = true
                 )
             },
             text = {
@@ -438,13 +436,20 @@ private fun ListBook(
 // ---- Responsive book details sheet -------------------------------------------
 
 /**
- * Book details, sized by its content.
+ * Book details.
  *
- * v1.1.6 rewrite. The previous version capped the sheet at 560dp, gave every text field a fixed
- * line budget and shrank the type until it fit, ellipsizing at the floor. That is what produced
- * "Keybo…" in the label column and titles that stopped mid-word: a field can only be truncated by
- * a line limit, and every field here had one. The sheet now wraps at word boundaries, has no line
- * limit at all, and scrolls when the content is taller than the screen. Nothing is shortened.
+ * v1.1.7 rewrite. v1.1.6 removed the line caps but kept a table: a fixed-width label column with
+ * the value beside it. On a phone at 1.3x to 1.5x system font the label column could not hold
+ * "Category" or "Progress", and because a label has no space in it Compose had nowhere to break
+ * the line except the middle of the word, which is where "Catego / ry" came from.
+ *
+ * The table is gone. Every item is now a stacked pair: a muted small label with the full width of
+ * the sheet, then the value directly underneath. A single word can never wrap, so no label can
+ * break at any font scale, and the value has the whole column too. The sheet also no longer pins
+ * the system font scale, so it grows with the reader's own setting instead of fighting it.
+ *
+ * The Close button is a fixed footer outside the scroll area, with [DetailLayoutSpec.footerClearanceDp] of
+ * clearance under the last item, so the final row can never be clipped by the button.
  */
 @Composable
 private fun BookDetailsSheet(
@@ -453,26 +458,32 @@ private fun BookDetailsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val hapticDismiss = rememberLightHapticAction(onDismiss)
-    val currentDensity = LocalDensity.current
+    val fontScale = LocalDensity.current.fontScale
+    val layout = remember(fontScale) { detailLayout(fontScale) }
+    val items = remember(book) { bookDetailItems(book) }
 
-    // The app normally fixes fontScale globally, but keeping the sheet self-contained prevents a
-    // future host/theme change from allowing an oversized system font to break this compact view.
-    CompositionLocalProvider(
-        LocalDensity provides Density(currentDensity.density, fontScale = 1f)
-    ) {
-        GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-            BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()) {
+    GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    // Weight, not fillMaxHeight: a short book keeps a short sheet, a long one
+                    // takes the room it needs and the footer stays put either way.
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = 24.dp,
+                        end = 24.dp,
+                        top = 4.dp,
+                        bottom = layout.footerClearanceDp.dp
+                    )
+            ) {
                 val compact = maxWidth < 360.dp
                 val coverWidth = if (compact) 76.dp else 92.dp
 
                 Column(
-                    Modifier
-                        .fillMaxWidth()
-                        // Scrolls rather than clips: a long title, a long author and four metadata
-                        // rows can legitimately be taller than a short phone's sheet.
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(layout.itemGapDp.dp)
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -490,8 +501,7 @@ private fun BookDetailsSheet(
                             Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // Word-boundary wrapping, no maxLines, no ellipsis. The type size is
-                            // fixed so a long title grows the sheet instead of shrinking the text.
+                            // Word-boundary wrapping, no line cap, no ellipsis.
                             Text(
                                 text = normaliseDetailText(book.title).ifBlank { "Untitled" },
                                 style = MaterialTheme.typography.titleLarge.copy(
@@ -512,85 +522,50 @@ private fun BookDetailsSheet(
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        bookDetailItems(book).forEach { item ->
-                            DetailRow(item.label, item.value)
-                        }
-                    }
-
-                    TextButton(
-                        onClick = hapticDismiss,
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text("Close", maxLines = 1)
+                    items.forEach { item ->
+                        DetailItemBlock(item.label, item.value, layout.labelGapDp)
                     }
                 }
+            }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = hapticDismiss) { Text("Close", maxLines = 1) }
             }
         }
     }
 }
 
 /**
- * Rough width of one body character, in dp, at the app's body type scale.
+ * One metadata item: label above value, both using the full width of the sheet.
  *
- * Used only to choose between two layouts that both wrap cleanly, never to clip anything. Compose
- * measures the real text; this is just the "will a label and a value share a line" estimate.
- */
-private const val ApproxBodyCharWidth = 8.6f
-
-/**
- * One metadata row.
- *
- * On a wide row the label sits in its own column and the value takes the rest. When the pair is
- * too cramped for that, the label moves above the value and both get the full width. Either way
- * the text wraps between words and is never truncated, which is the whole point of the rewrite.
+ * There is deliberately no width modifier and no line cap anywhere in here. The label is a single
+ * word and the value wraps between words, so nothing in this block can be shortened or broken.
  */
 @Composable
-private fun DetailRow(label: String, value: String) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val availableChars = (maxWidth.value / ApproxBodyCharWidth).toInt()
-        val stacked = detailRowStacks(label, value, availableChars)
-        val labelWidth = if (maxWidth < 320.dp) 76.dp else 92.dp
-
-        val labelText: @Composable (Modifier) -> Unit = { modifier ->
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                    lineBreak = LineBreak.Paragraph
-                ),
-                softWrap = true,
-                modifier = modifier
-            )
-        }
-        val valueText: @Composable (Modifier) -> Unit = { modifier ->
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    lineBreak = LineBreak.Paragraph
-                ),
-                softWrap = true,
-                modifier = modifier
-            )
-        }
-
-        if (stacked) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                labelText(Modifier)
-                valueText(Modifier)
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                labelText(Modifier.width(labelWidth))
-                valueText(Modifier.weight(1f))
-            }
-        }
+private fun DetailItemBlock(label: String, value: String, labelGapDp: Float) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
+            ),
+            softWrap = true
+        )
+        Spacer(Modifier.height(labelGapDp.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+                lineBreak = LineBreak.Paragraph
+            ),
+            softWrap = true
+        )
     }
 }
 
@@ -623,7 +598,6 @@ private fun BookOptionsMenu(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val currentDensity = LocalDensity.current
 
     // Every action must first slide the sheet away, then run — otherwise the sheet vanishes
     // abruptly when the action's own dialog (details, share, confirm-remove) takes over.
@@ -635,90 +609,84 @@ private fun BookOptionsMenu(
         }
     }
 
-    // As with the details sheet: pin fontScale so an oversized system font cannot break this
-    // compact list even if the host theme stops fixing it globally.
-    CompositionLocalProvider(
-        LocalDensity provides Density(currentDensity.density, fontScale = 1f)
-    ) {
-        GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-            Column(
+    // The system font scale is left alone, as in the details sheet. The rows wrap and the sheet
+    // scrolls, so a 1.5x setting makes the menu taller rather than unreadable.
+    GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 20.dp)
+        ) {
+            // Header: which book these actions apply to.
+            //
+            // The title and author wrap at word boundaries with no line cap, so a long book name
+            // shows in full instead of stopping mid-word. The cover is 36dp rather than 40dp:
+            // every dp the cover gives up is a dp the text column gets.
+            Row(
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 20.dp)
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Header: which book these actions apply to.
-                //
-                // The title and author wrap at word boundaries with no line cap, so a long book
-                // name shows in full instead of stopping mid-word. The cover is 36dp rather than
-                // 40dp: every dp the cover gives up is a dp the text column gets.
-                Row(
+                Cover(
+                    book,
                     Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Cover(
-                        book,
-                        Modifier
-                            .width(36.dp)
-                            .aspectRatio(0.70f)
-                            .clip(RoundedCornerShape(6.dp))
+                        .width(36.dp)
+                        .aspectRatio(0.70f)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = normaliseDetailText(book.title).ifBlank { "Untitled" },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            lineBreak = LineBreak.Paragraph
+                        ),
+                        softWrap = true
                     )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = normaliseDetailText(book.title).ifBlank { "Untitled" },
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                lineBreak = LineBreak.Paragraph
-                            ),
-                            softWrap = true
-                        )
-                        Text(
-                            text = normaliseDetailText(book.author).ifBlank { "Unknown author" },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineBreak = LineBreak.Paragraph
-                            ),
-                            softWrap = true
-                        )
-                    }
+                    Text(
+                        text = normaliseDetailText(book.author).ifBlank { "Unknown author" },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineBreak = LineBreak.Paragraph
+                        ),
+                        softWrap = true
+                    )
                 }
-
-                BookOptionRow(
-                    label = "Details",
-                    icon = Icons.Default.Info,
-                    onClick = { runAndDismiss { onDetails(book) } }
-                )
-                BookOptionRow(
-                    label = "Share reading progress",
-                    icon = Icons.Default.Share,
-                    onClick = { runAndDismiss { onShare(book) } }
-                )
-                // Move-to-category: show all three categories, skip the current one.
-                //
-                // Uses the category's single standard name, the same one the Library tabs show,
-                // so the two can never disagree. maxLines = 1 with softWrap = false guarantees a
-                // single line regardless of scale.
-                BookCategory.entries.forEach { targetCategory ->
-                    if (targetCategory != book.category) {
-                        BookOptionRow(
-                            label = "Move to ${targetCategory.label}",
-                            icon = Icons.Default.SwapHoriz,
-                            onClick = { runAndDismiss { onMoveCategory(book, targetCategory) } }
-                        )
-                    }
-                }
-                BookOptionRow(
-                    label = "Remove from library",
-                    icon = Icons.Default.Delete,
-                    onClick = { runAndDismiss { onRemoveClick(book) } },
-                    destructive = true
-                )
             }
+
+            BookOptionRow(
+                label = "Details",
+                icon = Icons.Default.Info,
+                onClick = { runAndDismiss { onDetails(book) } }
+            )
+            BookOptionRow(
+                label = "Share reading progress",
+                icon = Icons.Default.Share,
+                onClick = { runAndDismiss { onShare(book) } }
+            )
+            // Move-to-category: show all three categories, skip the current one.
+            // Uses the category's single standard name, the same one the Library tabs show,
+            // so the two can never disagree. The label wraps naturally if the font grows.
+            BookCategory.entries.forEach { targetCategory ->
+                if (targetCategory != book.category) {
+                    BookOptionRow(
+                        label = "Move to ${targetCategory.label}",
+                        icon = Icons.Default.SwapHoriz,
+                        onClick = { runAndDismiss { onMoveCategory(book, targetCategory) } }
+                    )
+                }
+            }
+            BookOptionRow(
+                label = "Remove from library",
+                icon = Icons.Default.Delete,
+                onClick = { runAndDismiss { onRemoveClick(book) } },
+                destructive = true
+            )
         }
     }
 }
@@ -797,6 +765,8 @@ internal fun Cover(book: Book, modifier: Modifier) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
                 Icon(Icons.Default.AutoStories, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.height(6.dp))
+                // This is a stand-in for cover artwork, drawn inside a fixed 2:3 frame. It is
+                // not a metadata field: the real title is shown in full beside the cover.
                 Text(book.title, maxLines = 4, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
             }
         }
