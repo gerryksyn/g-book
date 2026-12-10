@@ -29,11 +29,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,10 +84,14 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     // must not rebuild it.
     // Same helper as the Canvas exporter, so the preview cannot show stars the PNG omits.
     val rating = finishedStoryRating(book)
-    val layout = remember(finished, rating) {
+    // The same authored-title handoff as the Canvas exporter. A blank title produces null, which
+    // removes the chapter band instead of leaving a placeholder line.
+    val chapterTitle = storyChapterTitle(book, progress)
+    val layout = remember(finished, rating, chapterTitle) {
         storyLayout(
             kind = if (finished) StoryCardKind.Finished else StoryCardKind.Progress,
-            rated = rating != null
+            rated = rating != null,
+            chapter = chapterTitle != null
         )
     }
 
@@ -157,6 +166,9 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                     )
                 }
                 layout.bar?.let { ConceptProgressBar(it, progress.fraction, accent, showBookmark = true) }
+                if (chapterTitle != null) {
+                    layout.chapter?.let { StoryChapterTitle(it, chapterTitle) }
+                }
                 StoryIdentity(book, layout)
             }
 
@@ -341,6 +353,56 @@ private fun StoryIdentity(book: Book, layout: StoryLayout) {
         weight = FontWeight.Normal,
         maxLines = 2
     )
+}
+
+/**
+ * The chapter title on the progress preview.
+ *
+ * Unlike the fixed-size blocks, this one measures the wrapped text and steps the type down until
+ * it fits the chapter band. It never sets `maxLines`, so a long title wraps onto as many lines as
+ * it needs instead of being ellipsized. That mirrors the Canvas renderer, which uses the same
+ * fit-then-draw approach for chapter titles.
+ */
+@Composable
+private fun StoryChapterTitle(box: StoryBox, text: String) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widthPx = with(density) { p(box.width).toPx() }
+    val heightPx = with(density) { p(box.height).toPx() }
+    val size = remember(text, widthPx, heightPx, measurer) {
+        var candidate = 30f
+        while (candidate > 10f) {
+            val measured = measurer.measure(
+                text = AnnotatedString(text),
+                style = TextStyle(
+                    fontSize = (candidate * PREVIEW_SCALE).sp,
+                    lineHeight = (candidate * PREVIEW_SCALE * 1.36f).sp,
+                    fontFamily = FontFamily.Serif
+                ),
+                constraints = Constraints(maxWidth = widthPx.toInt().coerceAtLeast(1))
+            )
+            if (measured.size.height <= heightPx) break
+            candidate -= 1f
+        }
+        candidate
+    }
+    Box(
+        Modifier
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = Color(0xDDF8F0FF),
+            fontSize = (size * PREVIEW_SCALE).sp,
+            lineHeight = (size * PREVIEW_SCALE * 1.36f).sp,
+            fontFamily = FontFamily.Serif,
+            textAlign = TextAlign.Center,
+            softWrap = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
 }
 
 /**

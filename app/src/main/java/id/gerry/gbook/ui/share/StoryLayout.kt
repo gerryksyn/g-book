@@ -1,6 +1,10 @@
 package id.gerry.gbook.ui.share
 
 import id.gerry.gbook.Book
+import id.gerry.gbook.ChapterTitles
+import id.gerry.gbook.ReadingProgress
+import id.gerry.gbook.chapterProgress
+import id.gerry.gbook.readingProgress
 import id.gerry.gbook.snapRating
 
 /**
@@ -156,7 +160,6 @@ internal object StoryCopy {
     const val Reading = "READ"
     const val Complete = "COMPLETE"
     const val FinishedBadge = "FINISHED"
-    const val QuoteCaption = "YOUR HIGHLIGHT"
     const val ReviewLabel = "MY REVIEW"
 }
 
@@ -170,6 +173,48 @@ internal object StoryCopy {
  */
 internal fun finishedStoryRating(book: Book): Float? = snapRating(book.rating)
 
+/**
+ * The authored chapter title for the reader's current position, or null when the book has none.
+ *
+ * This deliberately does not use [ReadingProgress.chapterTitle] on its own. The chapter catalog
+ * fills a missing label with "Chapter N", and a book with no table of contents becomes a single
+ * chapter called "Beginning". Both are useful in the chapter picker, where something has to be
+ * listed, but on a share card they would be invented text. The card only prints a title the
+ * publisher actually wrote; anything blank or placeholder returns null so the chapter band
+ * collapses instead of showing a made-up label.
+ *
+ * The raw chapter is found by the catalog's navigation id first and by its start paragraph
+ * second, so filtering and merging in the catalog cannot make this point at a different chapter
+ * than the one [readingProgress] reports.
+ */
+internal fun storyChapterTitle(
+    book: Book,
+    progress: ReadingProgress = readingProgress(book)
+): String? {
+    if (book.chapters.isEmpty()) return null
+    val catalog = chapterProgress(book, progress.paragraphCount)
+    val index = progress.chapterIndex
+    val navigationId = catalog.navigationId(index)
+    val start = catalog.start(index)
+    val raw = book.chapters.firstOrNull {
+        navigationId.isNotBlank() && it.navigationId == navigationId
+    } ?: book.chapters.firstOrNull { it.startParagraph == start }
+    val cleaned = ChapterTitles.clean(raw?.title)
+    if (cleaned.isEmpty() || ChapterTitles.isPlaceholder(cleaned)) return null
+    // A page number is not a chapter title, and a card never shows a total.
+    if (PageLabel.matches(cleaned)) return null
+    // Some tables of contents write "Chapter 4 of 12" as the label itself; keep the chapter,
+    // drop the count.
+    val authored = ChapterTotal.replace(cleaned, "$1")
+    return ChapterTitles.normalize(authored, index)
+}
+
+/** "Chapter 4 of 12" -> "Chapter 4". Only the chapter label is kept. */
+private val ChapterTotal = Regex("^(chapter\\s+\\d+)\\s+of\\s+\\d+\\b", RegexOption.IGNORE_CASE)
+
+/** "Page 12" and "p. 12 of 300" are positions, not chapter names. */
+private val PageLabel = Regex("^(?:page|pg|p)\\.?\\s*\\d+(?:\\s+of\\s+\\d+)?$", RegexOption.IGNORE_CASE)
+
 /** Status line for the progress and quote cards. */
 internal fun storyStatusLabel(finished: Boolean): String =
     if (finished) StoryCopy.Complete else StoryCopy.Reading
@@ -181,7 +226,6 @@ internal fun storyStatusLabel(finished: Boolean): String =
 internal fun storyCardCopy(kind: StoryCardKind, finished: Boolean): List<String> = listOfNotNull(
     StoryCopy.FinishedBadge.takeIf { kind == StoryCardKind.Finished },
     storyStatusLabel(finished).takeIf { kind != StoryCardKind.Finished },
-    StoryCopy.QuoteCaption.takeIf { kind == StoryCardKind.Quote },
     StoryCopy.ReviewLabel
 )
 
@@ -201,7 +245,8 @@ internal data class StoryLayout(
     val percent: StoryBox?,
     val status: StoryBox?,
     val bar: StoryBox?,
-    val caption: StoryBox?,
+    /** Authored chapter title. Null when the book has no usable chapter metadata. */
+    val chapter: StoryBox?,
     val badge: StoryBox?,
     /** Star row directly under the FINISHED badge. Null on an unrated finished book. */
     val rating: StoryBox?,
@@ -212,14 +257,14 @@ internal data class StoryLayout(
     val body: StoryBox?,
     val percentSize: Float,
     val statusSize: Float,
-    val captionSize: Float,
+    val chapterSize: Float,
     val titleSize: Float,
     val authorSize: Float,
     val coverRadius: Float
 ) {
     /** Every rectangle that carries content, in reading order. */
     val blocks: List<StoryBox> get() = listOfNotNull(
-        brand, cover, percent, status, bar, caption, badge, rating,
+        brand, cover, percent, status, bar, chapter, badge, rating,
         title, author, reviewLabel, body
     )
 
@@ -254,8 +299,15 @@ private const val QuoteCoverHeight = 368f
 private const val ProgressPercentSize = 124f
 private const val QuotePercentSize = 104f
 private const val StatusSize = 30f
-private const val CaptionSize = 34f
+private const val ChapterSize = 30f
 private const val TitleSize = 46f
+
+/**
+ * Height of the chapter band. Two comfortable lines at [ChapterSize], or three smaller lines
+ * after the renderer fits a long title. Both cards use the same band so a title wraps the same
+ * way on each.
+ */
+private const val ChapterBandHeight = 104f
 private const val AuthorSize = 32f
 
 /**
@@ -267,7 +319,11 @@ private const val AuthorSize = 32f
  * or the review length: a long review is fitted inside [StoryLayout.body], never by moving the
  * blocks around it.
  */
-internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayout {
+internal fun storyLayout(
+    kind: StoryCardKind,
+    rated: Boolean = false,
+    chapter: Boolean = false
+): StoryLayout {
     val card = StoryBox(ShareSafeZone.Left, ShareCardTop, ShareSafeZone.Right, ShareCardBottom)
     val brandTop = brandIconTop()
     val brand = StoryBox(
@@ -290,8 +346,17 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
             val status = StoryBox(ContentLeft, percent.bottom, ContentRight, percent.bottom + 44f)
             val barTop = status.bottom + 34f
             val bar = StoryBox(ContentLeft, barTop, ContentRight, barTop + 32f)
-            // No chapter line: the space it used to take is folded into the gap above the title,
-            // so the identity block still lands exactly on the safe bottom.
+            // The chapter sits in the band between the bar and the identity block. When the book
+            // has no authored title the band is null and the identity block keeps the original
+            // spacing, so nothing is left holding a blank line.
+            val chapterBox = if (chapter) {
+                StoryBox(
+                    ContentLeft,
+                    bar.bottom + 34f,
+                    ContentRight,
+                    bar.bottom + 34f + ChapterBandHeight
+                )
+            } else null
             val title = StoryBox(ContentLeft, bar.bottom + 160f, ContentRight, ContentBottom - 54f)
             val author = StoryBox(ContentLeft, title.bottom + 8f, ContentRight, ContentBottom)
 
@@ -303,7 +368,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 percent = percent,
                 status = status,
                 bar = bar,
-                caption = null,
+                chapter = chapterBox,
                 badge = null,
                 rating = null,
                 title = title,
@@ -313,7 +378,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 body = null,
                 percentSize = ProgressPercentSize,
                 statusSize = StatusSize,
-                captionSize = CaptionSize,
+                chapterSize = ChapterSize,
                 titleSize = TitleSize,
                 authorSize = AuthorSize,
                 coverRadius = 26f
@@ -357,7 +422,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 percent = null,
                 status = null,
                 bar = null,
-                caption = null,
+                chapter = null,
                 badge = badge,
                 rating = rating,
                 title = title,
@@ -366,7 +431,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 body = body,
                 percentSize = ProgressPercentSize,
                 statusSize = StatusSize,
-                captionSize = CaptionSize,
+                chapterSize = ChapterSize,
                 titleSize = TitleSize,
                 authorSize = AuthorSize,
                 coverRadius = 26f
@@ -387,12 +452,17 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
             val status = StoryBox(metaLeft, percent.bottom, ContentRight, percent.bottom + 40f)
             val barTop = status.bottom + 26f
             val bar = StoryBox(metaLeft, barTop, ContentRight, barTop + 30f)
-            val caption = StoryBox(
-                metaLeft,
-                bar.bottom + 24f,
-                ContentRight,
-                (cover.bottom - 4f).coerceAtLeast(bar.bottom + 24f + 40f)
-            )
+            // The chapter title replaces the old "YOUR HIGHLIGHT" caption in the header column.
+            // The band stops at the cover's lower edge so it can never run into the quote rule.
+            val chapterBox = if (chapter) {
+                val top = bar.bottom + 12f
+                StoryBox(
+                    metaLeft,
+                    top,
+                    ContentRight,
+                    (top + ChapterBandHeight).coerceAtMost(cover.bottom - 4f)
+                )
+            } else null
             // Attribution is pinned to the safe bottom; the quote owns everything above it.
             val title = StoryBox(ContentLeft, ContentBottom - 136f, ContentRight, ContentBottom - 60f)
             val author = StoryBox(ContentLeft, ContentBottom - 52f, ContentRight, ContentBottom - 14f)
@@ -407,7 +477,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 percent = percent,
                 status = status,
                 bar = bar,
-                caption = caption,
+                chapter = chapterBox,
                 badge = null,
                 rating = null,
                 title = title,
@@ -416,7 +486,7 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 body = body,
                 percentSize = QuotePercentSize,
                 statusSize = StatusSize,
-                captionSize = 30f,
+                chapterSize = ChapterSize,
                 // On the quote card these are the footer attribution lines, not a title block.
                 titleSize = 36f,
                 authorSize = 30f,

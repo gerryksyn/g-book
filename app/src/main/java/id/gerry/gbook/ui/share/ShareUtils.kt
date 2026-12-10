@@ -324,7 +324,8 @@ private fun drawProgressPanel(
     book: Book,
     progress: ReadingProgress
 ) {
-    val layout = storyLayout(StoryCardKind.Progress)
+    val chapterTitle = storyChapterTitle(book, progress)
+    val layout = storyLayout(StoryCardKind.Progress, chapter = chapterTitle != null)
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
 
@@ -352,6 +353,9 @@ private fun drawProgressPanel(
     }
     layout.bar?.let { box ->
         drawStoryProgressBar(canvas, box, progress.fraction, showBookmark = true)
+    }
+    layout.chapter?.let { box ->
+        drawChapterTitle(canvas, chapterTitle.orEmpty(), box, layout.chapterSize)
     }
     drawStoryIdentity(canvas, book, layout)
 }
@@ -520,7 +524,8 @@ private fun drawQuotePanel(
     quote: String,
     progress: ReadingProgress
 ) {
-    val layout = storyLayout(StoryCardKind.Quote)
+    val chapterTitle = storyChapterTitle(book, progress)
+    val layout = storyLayout(StoryCardKind.Quote, chapter = chapterTitle != null)
     val cleanQuote = normaliseStoryText(quote)
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
@@ -556,16 +561,8 @@ private fun drawQuotePanel(
             showBookmark = !finished
         )
     }
-    layout.caption?.let { box ->
-        drawCenteredText(
-            canvas = canvas,
-            text = StoryCopy.QuoteCaption,
-            color = 0xDDF8F0FF.toInt(),
-            size = layout.captionSize,
-            baselineY = box.centerY + 10f,
-            style = Typeface.BOLD,
-            centerX = box.centerX
-        )
+    layout.chapter?.let { box ->
+        drawChapterTitle(canvas, chapterTitle.orEmpty(), box, layout.chapterSize)
     }
 
     val dividerY = quoteDividerY(layout)
@@ -702,11 +699,62 @@ private fun fitParagraph(
 }
 
 /**
+ * Draws an authored chapter title inside [box] without ever cutting it.
+ *
+ * [drawFittedParagraph] ellipsizes when even its minimum size does not fit, which is acceptable
+ * for a book title but not for a chapter title: the requirement is zero truncation. This keeps
+ * wrapping and steps the type down until every line fits, so the last line is never replaced by
+ * an ellipsis. The floor is deliberately low because a publisher can name a chapter anything.
+ */
+private fun drawChapterTitle(canvas: Canvas, text: String, box: StoryBox, maxSize: Float) {
+    val clean = normaliseStoryText(text)
+    if (clean.isEmpty()) return
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDDF8F0FF.toInt()
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    val fitted = fitChapterParagraph(
+        text = clean,
+        paint = paint,
+        maxWidth = box.width,
+        maxHeight = box.height,
+        maxSize = maxSize
+    )
+    var baseline = box.top + (box.height - fitted.blockHeight) / 2f + fitted.size
+    fitted.lines.forEach { line ->
+        canvas.drawText(line, box.centerX, baseline, paint)
+        baseline += fitted.lineHeight
+    }
+}
+
+/** Wraps a chapter title and shrinks it until every line fits. Never ellipsizes. */
+private fun fitChapterParagraph(
+    text: String,
+    paint: Paint,
+    maxWidth: Float,
+    maxHeight: Float,
+    maxSize: Float
+): FittedParagraph {
+    var size = maxSize
+    while (size > 10f) {
+        paint.textSize = size
+        val wrapped = wrapText(text, paint, maxWidth)
+        if (wrapped.size * size * 1.36f <= maxHeight) {
+            return FittedParagraph(wrapped, size, size * 1.36f)
+        }
+        size -= 1f
+    }
+    paint.textSize = 10f
+    val wrapped = wrapText(text, paint, maxWidth)
+    return FittedParagraph(wrapped, 10f, 10f * 1.36f)
+}
+
+/**
  * Draws [text] inside [box] at the largest size that fits, optionally centred vertically.
  *
- * Used for the chapter line and the review body, which are the two places where the source text
- * has no length limit: a publisher can name a chapter anything, and the reader can write a
- * paragraph. Both shrink to fit before they are ever cut.
+ * Used for the review body, which is the other place where the source text has no length limit:
+ * the reader can write a paragraph. It shrinks to fit before it is ever cut.
  */
 private fun drawFittedParagraph(
     canvas: Canvas,

@@ -1,10 +1,13 @@
 package id.gerry.gbook.ui.share
 
 import id.gerry.gbook.Book
+import id.gerry.gbook.Chapter
 import id.gerry.gbook.ratingCardScore
+import id.gerry.gbook.readingProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -213,14 +216,139 @@ class ShareCardLayoutTest {
     }
 
     @Test
-    fun theProgressCardEndsOnTheBookIdentityWithoutAChapterLine() {
-        val layout = storyLayout(StoryCardKind.Progress)
+    fun theProgressCardCollapsesTheChapterBandWhenThereIsNoTitle() {
+        val layout = storyLayout(StoryCardKind.Progress, chapter = false)
 
-        assertEquals(null, layout.caption)
+        assertNull(layout.chapter)
         assertEquals(7, layout.blocks.size)
         assertEquals(ShareSafeZone.Bottom - 44f, layout.author.bottom, 0f)
         assertTrue(layout.title.height >= 120f)
     }
+
+    @Test
+    fun theProgressCardPlacesTheChapterBetweenTheBarAndTheTitle() {
+        val layout = storyLayout(StoryCardKind.Progress, chapter = true)
+        val bar = requireNotNull(layout.bar)
+        val chapter = requireNotNull(layout.chapter)
+
+        assertTrue("chapter started at ${chapter.top}", chapter.top > bar.bottom)
+        assertTrue("chapter ended at ${chapter.bottom}", chapter.bottom < layout.title.top)
+        assertTrue(chapter.insideSafeZone())
+        assertFalse(chapter.overlaps(layout.title))
+        assertFalse(chapter.overlaps(bar))
+        // The identity block does not move: the chapter uses the band that was already there.
+        assertEquals(
+            storyLayout(StoryCardKind.Progress, chapter = false).title.top,
+            layout.title.top,
+            0f
+        )
+    }
+
+    @Test
+    fun theQuoteCardReplacedTheYourHighlightCaptionWithTheChapter() {
+        StoryCardKind.entries.forEach { kind ->
+            listOf(false, true).forEach { finished ->
+                assertFalse(
+                    "$kind still carries the old caption",
+                    storyCardCopy(kind, finished).any {
+                        it.contains("your highlight", ignoreCase = true)
+                    }
+                )
+            }
+        }
+        val layout = storyLayout(StoryCardKind.Quote, chapter = true)
+        val chapter = requireNotNull(layout.chapter)
+        assertTrue(chapter.insideSafeZone())
+        assertFalse(chapter.overlaps(layout.cover))
+        assertTrue("chapter ran past the cover", chapter.bottom <= layout.cover.bottom)
+    }
+
+    @Test
+    fun anAuthoredChapterTitleReachesBothCards() {
+        val book = chapterBook("The Long Road Home", "A Storm Comes")
+        val progress = readingProgress(book, currentParagraph = 12)
+        val title = storyChapterTitle(book, progress)
+
+        assertEquals("A Storm Comes", title)
+        listOf(StoryCardKind.Quote, StoryCardKind.Progress).forEach { kind ->
+            val layout = storyLayout(kind, chapter = title != null)
+            assertNotNull("$kind had no chapter band", layout.chapter)
+            assertTrue("$kind chapter left the safe zone", layout.contentInsideSafeZone())
+            assertFalse("$kind chapter overlapped a block", layout.blocks.any {
+                it !== layout.chapter && it.overlaps(requireNotNull(layout.chapter))
+            })
+        }
+    }
+
+    @Test
+    fun blankOrMissingChapterMetadataCollapsesTheBand() {
+        val blank = chapterBook("   ")
+        assertNull(storyChapterTitle(blank, readingProgress(blank)))
+
+        val noChapters = Book(
+            id = "b", title = "A Book", author = "Writer", format = "EPUB",
+            textPath = "/text.txt", coverPath = null
+        )
+        assertNull(storyChapterTitle(noChapters, readingProgress(noChapters)))
+
+        // The catalog invents "Chapter 1" and "Beginning" for those books; the card must not.
+        val layout = storyLayout(StoryCardKind.Quote, chapter = false)
+        assertNull(layout.chapter)
+        assertTrue(layout.contentInsideSafeZone())
+    }
+
+    @Test
+    fun aChapterTitleNeverBringsItsTotalOntoTheCard() {
+        val bare = chapterBook("Chapter 4 of 12")
+        assertEquals("Chapter 4", storyChapterTitle(bare, readingProgress(bare)))
+
+        val named = chapterBook("Chapter 4 of 12: The Storm")
+        val title = storyChapterTitle(named, readingProgress(named))
+
+        assertEquals("Chapter 4: The Storm", title)
+        assertFalse(title.orEmpty().contains(" of ", ignoreCase = true))
+    }
+
+    @Test
+    fun aPageNumberIsNotAChapterTitle() {
+        listOf("Page 12", "p. 12 of 300", "pg 7").forEach { label ->
+            val book = chapterBook(label)
+            assertNull("$label was treated as a title", storyChapterTitle(book, readingProgress(book)))
+        }
+    }
+
+    @Test
+    fun aLongChapterTitleStaysInsideItsBand() {
+        val long = "The Extremely Long Chapter Title That Keeps Going And Going Without Any Reason At All"
+        val book = chapterBook(long)
+        val title = storyChapterTitle(book, readingProgress(book))
+
+        assertEquals(long, title)
+        listOf(StoryCardKind.Quote, StoryCardKind.Progress).forEach { kind ->
+            val layout = storyLayout(kind, chapter = true)
+            val chapter = requireNotNull(layout.chapter)
+            assertTrue("$kind chapter left the safe zone", chapter.insideSafeZone())
+            assertTrue("$kind chapter had no room", chapter.height >= 90f)
+        }
+    }
+
+    private fun chapterBook(vararg titles: String): Book = Book(
+        id = "b",
+        title = "A Book",
+        author = "Writer",
+        format = "EPUB",
+        textPath = "/text.txt",
+        coverPath = null,
+        currentParagraph = 0,
+        chapters = titles.mapIndexed { index, title ->
+            Chapter(
+                title = title,
+                startParagraph = index * 10,
+                endParagraph = index * 10 + 9,
+                navigationId = "nav:$index"
+            )
+        }
+    )
 
     @Test
     fun theQuoteCardGivesTheQuoteTheMostRoom() {
@@ -248,7 +376,6 @@ class ShareCardLayoutTest {
         val percent = requireNotNull(layout.percent)
         val status = requireNotNull(layout.status)
         val bar = requireNotNull(layout.bar)
-        val caption = layout.caption
 
         assertTrue(percent.bottom <= status.top)
         assertTrue(status.bottom < bar.top)

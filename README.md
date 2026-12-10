@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.2.apk](docs/assets/apk/G-Book-v1.2.2.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.3.apk](docs/assets/apk/G-Book-v1.2.3.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -76,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.2 (versionCode 54) |
+| Version | 1.2.3 (versionCode 55) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `c5242edda5c61b0699bacc43244c447faa159f8d7121a5e39f5d0d86f769fd66` |
+| SHA-256 | `5478eccf6b4d8e3f4486ab3ac4027846eb39c56ce5367799f5e4c286b1109aa2` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -189,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.3**: The quote card no longer says "YOUR HIGHLIGHT". It now shows the authored chapter title the quote came from, and the progress card shows the same title in the band between its progress bar and the book title. Both cards read the title from one helper and one shared layout, so the Canvas export and the Compose preview cannot drift. Only real chapter metadata is used: a book with no table of contents is not given "Beginning", a blank label is not replaced with "Chapter N", and "Chapter 4 of 12" is reduced to "Chapter 4", so no placeholder or total reaches a card. When there is no usable title the band is absent and nothing is drawn in its place. Long titles wrap at word boundaries and step down in size rather than being ellipsized. The finished card is unchanged. All 239 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.2**: Library category swiping now gives one crisp vibration, not several. The pulse was still watching targetPage, which is chosen from the drag velocity and can flip back and forth while the finger is deciding, so one gesture could buzz repeatedly. The observer now watches currentPage, which only changes when the visible page really crosses the halfway point. PagerHapticTracker remains the only place a category haptic can fire, and it now holds a 100ms cooldown with an injected clock, so a jitter around the midpoint is swallowed and the rules are unit tested without waiting. The tracker is remembered on the pager state, so a recomposition can never reset it and re-fire. All 232 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
