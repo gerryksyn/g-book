@@ -26,6 +26,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -73,7 +74,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -82,6 +82,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -176,6 +177,8 @@ import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.model.TtsSettings
 import id.gerry.gbook.ui.share.shareQuote
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.GBookDialog
+import id.gerry.gbook.ui.theme.GBookDialogShape
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
@@ -413,7 +416,8 @@ internal fun ReaderScreen(
 
     val accent = MaterialTheme.colorScheme.primary
     val ink = if (settings.highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
-    val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else Color(0xFF0E0C12)
+    // Same AMOLED shell as every sheet and dialog in the app, from one token.
+    val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else GBookColors.SheetSurface
 
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -2933,10 +2937,11 @@ private fun SettingsDialog(
     onTts: (TtsSettings) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetBg = Color(0xFF0E0C12)
+    // Every colour here comes from the palette, so the reader's settings sheet, the TTS voice
+    // dropdown inside it and the library sheets all sit on the same AMOLED surface.
     val sheetText = Color(0xFFF3EDF7)
     val sheetSubText = Color(0xFFD8CCDE)
-    val fieldBg = Color(0xFF1A1422)
+    val fieldBg = GBookColors.MenuSurface
     val hapticView = LocalView.current
 
     // Changes stay local until OK is pressed, so dismissing the dialog never applies a partial
@@ -2962,12 +2967,15 @@ private fun SettingsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = sheetBg.copy(alpha = 0.98f),
-            tonalElevation = 8.dp,
+            shape = GBookDialogShape,
+            color = GBookColors.SheetSurface,
+            // No tonal elevation: it is what tinted this sheet grey. The hairline border below
+            // draws the edge instead.
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 30.dp)
+                .border(1.dp, GBookColors.OverlayOutline, GBookDialogShape)
         ) {
             Column(
                 Modifier
@@ -3133,11 +3141,20 @@ private fun SettingsDialog(
                                                 color = sheetText,
                                                 fontSize = 14.sp
                                             ),
-                                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                                         )
                                         ExposedDropdownMenu(
                                             expanded = expanded,
-                                            onDismissRequest = { expanded = false }
+                                            onDismissRequest = { expanded = false },
+                                            // Same AMOLED step as every other menu in the app,
+                                            // instead of Material's tonal grey.
+                                            shape = RoundedCornerShape(18.dp),
+                                            containerColor = GBookColors.MenuSurface,
+                                            tonalElevation = 0.dp,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                GBookColors.OverlayOutline
+                                            )
                                         ) {
                                             DropdownMenuItem(
                                                 text = { Text("System default voice", fontSize = 12.sp) },
@@ -3300,7 +3317,7 @@ private fun ChaptersDialog(
     onDismiss: () -> Unit
 ) {
     val hapticPick = rememberLightHapticAction<Int>(onPick)
-    AlertDialog(
+    GBookDialog(
         onDismissRequest = onDismiss,
         title = { Text("Contents", fontSize = 18.sp) },
         text = {

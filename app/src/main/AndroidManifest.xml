@@ -16,9 +16,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.GBook">
 
+        <!-- Portrait only. The reading column, the story share cards and every sheet in the app
+             are laid out for a tall narrow canvas; a landscape rotation gave the reader a short,
+             wide column with a squeezed cover row instead of an optimised layout. Locking the
+             orientation here covers the whole task, so the fullscreen image viewer and all
+             dialogs inherit it without any per-composable work. -->
         <activity
             android:name=".SplashActivity"
             android:exported="true"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.GBook.Splash"
             tools:ignore="DiscouragedApi">
             <intent-filter>
@@ -32,6 +38,7 @@
             android:configChanges="fontScale|orientation|screenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
+            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
 
         <service

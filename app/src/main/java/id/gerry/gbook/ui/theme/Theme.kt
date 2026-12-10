@@ -59,11 +59,33 @@ object GBookColors {
     /** Hairlines and dividers. */
     val OutlineSoft = Color(0xFF2A2536)
 
+    /**
+     * Overlay chrome: bottom sheets, dialogs, dropdown menus.
+     *
+     * These sit *above* the page, so they cannot reuse the page surfaces without disappearing into
+     * them. [SheetSurface] is the near-black shell every modal uses, one step off true black so the
+     * card edge still reads against an AMOLED page, and [MenuSurface] is the small step up that
+     * keeps a dropdown legible where it overlaps a sheet. [OverlayOutline] is the only border
+     * colour used on a modal: bright enough to draw a crisp edge on black, dark enough to stay
+     * quiet next to the accent.
+     */
+    val SheetSurface = Color(0xFF0E0C12)
+    val MenuSurface = Color(0xFF15111C)
+    val OverlayOutline = Color(0xFF322B40)
+
     /** The one surface that must never change: the reading page. */
     val ReaderPaper = Color(0xFF000000)
 }
 
 // Modern dark scheme: layered charcoal/violet surfaces with the original purple accent.
+//
+// The surfaceContainer* ramp is spelled out on purpose. Left to its defaults, Material 3 derives
+// those five tones by blending the accent into `surface`, which is what produced the grey, washed
+// out menus and sheets that clashed with the rest of the app: a dropdown or a dialog that never
+// named a container colour landed on a tonal-elevation grey. Naming the whole ramp here means
+// every stock Material surface (menu, sheet, dialog, text field) starts from the same AMOLED
+// charcoal the rest of the UI is built on, and each individual surface only has to opt into a
+// border or a sharper step when it needs one.
 private val ModernDarkColors = darkColorScheme(
     primary = GBookColors.Accent,
     onPrimary = Color(0xFF24153F),
@@ -81,6 +103,13 @@ private val ModernDarkColors = darkColorScheme(
     onSurface = Color(0xFFF3EDF7),
     surfaceVariant = GBookColors.SurfaceHigh,
     onSurfaceVariant = Color(0xFFD8CCDE),
+    surfaceBright = GBookColors.SurfaceHighest,
+    surfaceDim = GBookColors.BackdropBottom,
+    surfaceContainerLowest = GBookColors.SheetSurface,
+    surfaceContainerLow = GBookColors.SurfaceLow,
+    surfaceContainer = GBookColors.SurfaceMid,
+    surfaceContainerHigh = GBookColors.SurfaceHigh,
+    surfaceContainerHighest = GBookColors.SurfaceHighest,
     outline = Color(0xFF8A7D90),
     outlineVariant = GBookColors.OutlineSoft,
     error = Color(0xFFFFB4AB),

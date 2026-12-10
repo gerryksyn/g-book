@@ -1,35 +1,160 @@
 package id.gerry.gbook.ui.share
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure layout rules for the larger story cards and the dynamic Finished-card review block.
- * The canvas renderer and the Compose preview both consume these numbers, so the exported PNG
- * and what the reader sees before sharing cannot drift apart.
+ * Geometry rules for the three Instagram Story cards.
+ *
+ * The property these tests exist for is the one that cannot be checked by looking at the card in
+ * the app: on a real phone, Instagram draws its own chrome over the top and bottom of the story.
+ * Content that lands there is invisible to the reader even though it renders perfectly in the
+ * preview. Every rectangle the renderer draws is asserted to sit inside [ShareSafeZone].
  */
 class ShareCardLayoutTest {
 
-    @Test
-    fun allThreeCardsShareWideSafeMargins() {
-        val quote = storyCardFrame(StoryCardKind.Quote)
-        val progress = storyCardFrame(StoryCardKind.Progress)
-        val finished = storyCardFrame(StoryCardKind.Finished)
+    private val kinds = StoryCardKind.entries.toList()
 
-        listOf(quote, progress, finished).forEach { frame ->
-            assertEquals(48f, frame.left, 0f)
-            assertEquals(1032f, frame.right, 0f)
-            assertEquals(984f, frame.width, 0f)
-            assertEquals(1856f, frame.bottomLimit, 0f)
-            // Wider than the old 936px progress card and 972px quote card.
-            assertTrue(frame.width > 972f)
+    @Test
+    fun theSafeZoneMatchesInstagramStoryProportions() {
+        // Roughly 13% reserved at the top and 15 to 16% at the bottom of a 1920px canvas.
+        val topPercent = ShareSafeZone.Top / ShareCanvasHeight
+        val bottomPercent = (ShareCanvasHeight - ShareSafeZone.Bottom) / ShareCanvasHeight
+
+        assertTrue("top reserve was $topPercent", topPercent in 0.12f..0.145f)
+        assertTrue("bottom reserve was $bottomPercent", bottomPercent in 0.15f..0.165f)
+        assertEquals(1370f, ShareSafeZone.Height, 0f)
+    }
+
+    @Test
+    fun everyCardKeepsAllContentInsideTheInstagramSafeZone() {
+        kinds.forEach { kind ->
+            val layout = storyLayout(kind)
+            layout.blocks.forEach { block ->
+                assertTrue(
+                    "$kind block $block left the safe zone",
+                    block.insideSafeZone()
+                )
+                assertTrue("$kind block $block has no area", block.width > 0f && block.height > 0f)
+            }
+            assertTrue("$kind content left the safe zone", layout.contentInsideSafeZone())
         }
-        assertEquals(264f, quote.top, 0f)
-        assertEquals(320f, progress.top, 0f)
-        assertEquals(progress.top, finished.top, 0f)
-        // 64px below the card, clear of the story UI.
-        assertTrue(ShareCanvasHeight - quote.bottomLimit >= 64f)
+    }
+
+    @Test
+    fun noContentSitsInTheTopOrBottomReservedBands() {
+        kinds.forEach { kind ->
+            val layout = storyLayout(kind)
+            layout.blocks.forEach { block ->
+                assertTrue(
+                    "$kind block $block reached into the top band",
+                    block.top >= ShareSafeZone.Top
+                )
+                assertTrue(
+                    "$kind block $block reached into the bottom band",
+                    block.bottom <= ShareSafeZone.Bottom
+                )
+            }
+        }
+    }
+
+    @Test
+    fun theBrandLockupClearsTheTopBand() {
+        kinds.forEach { kind ->
+            val brand = storyLayout(kind).brand
+            assertTrue("$kind lockup top was ${brand.top}", brand.top >= ShareSafeZone.Top)
+            assertEquals(brandIconTop() + BrandIconSize, brand.bottom, 0.01f)
+        }
+    }
+
+    @Test
+    fun theCardFillsTheSafeZoneTopToBottom() {
+        kinds.forEach { kind ->
+            val layout = storyLayout(kind)
+            val bounds = layout.contentBounds
+
+            // Starts at the top of the safe zone, allowing for the lockup's own cap-height nudge.
+            assertTrue(
+                "$kind content started at ${bounds.top}",
+                bounds.top - ShareSafeZone.Top <= 24f
+            )
+            // And ends within one foot-pad of the safe bottom, so the canvas is not half empty.
+            assertTrue(
+                "$kind content ended at ${bounds.bottom}",
+                ShareSafeZone.Bottom - bounds.bottom <= 64f
+            )
+            assertEquals(ShareSafeZone.Bottom, layout.card.bottom, 0f)
+            assertTrue(layout.card.height >= ShareSafeZone.Height * 0.9f)
+        }
+    }
+
+    @Test
+    fun theBlocksDoNotOverlapEachOther() {
+        kinds.forEach { kind ->
+            val blocks = storyLayout(kind).blocks
+            blocks.forEachIndexed { i, a ->
+                blocks.drop(i + 1).forEach { b ->
+                    assertFalse("$kind blocks $a and $b overlap", a.overlaps(b))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theCoverIsAHeroElementNotAThumbnail() {
+        kinds.forEach { kind ->
+            val layout = storyLayout(kind)
+            assertTrue(
+                "$kind cover was only ${layout.cover.width} wide",
+                layout.cover.width >= layout.card.width * 0.22f
+            )
+            assertTrue("$kind cover was only ${layout.cover.height} tall", layout.cover.height >= 300f)
+            if (kind == StoryCardKind.Quote) {
+                // The quote card is an editorial layout: the cover anchors the header on the left
+                // and the reading metadata sits beside it.
+                assertEquals(layout.card.left + ShareCardPad, layout.cover.left, 0.01f)
+            } else {
+                // Progress and finished cards centre the hero cover on the canvas.
+                assertEquals(ShareCanvasWidth / 2f, layout.cover.centerX, 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun theQuoteCardGivesTheQuoteTheMostRoom() {
+        val layout = storyLayout(StoryCardKind.Quote)
+        val body = requireNotNull(layout.body)
+
+        assertTrue("quote area was only ${body.height}", body.height >= 500f)
+        assertTrue(body.height > layout.cover.height)
+        // The attribution is pinned near the safe bottom, not floating in the middle.
+        assertTrue(ShareSafeZone.Bottom - layout.author.bottom <= 64f)
+    }
+
+    @Test
+    fun theFinishedReviewEndsExactlyOnTheSafeBottom() {
+        val layout = storyLayout(StoryCardKind.Finished)
+        val body = requireNotNull(layout.body)
+
+        assertEquals(ShareSafeZone.Bottom - 44f, body.bottom, 0f)
+        assertTrue("review area was only ${body.height}", body.height >= 240f)
+    }
+
+    @Test
+    fun theProgressCardShowsTheReadingShowcaseInOrder() {
+        val layout = storyLayout(StoryCardKind.Progress)
+        val percent = requireNotNull(layout.percent)
+        val status = requireNotNull(layout.status)
+        val bar = requireNotNull(layout.bar)
+        val chapter = requireNotNull(layout.chapter)
+
+        assertTrue(percent.bottom <= status.top)
+        assertTrue(status.bottom < bar.top)
+        assertTrue(bar.bottom < chapter.top)
+        assertTrue(chapter.bottom < layout.title.top)
+        assertTrue(layout.title.bottom <= layout.author.top)
     }
 
     @Test
@@ -43,8 +168,7 @@ class ShareCardLayoutTest {
         assertEquals(ReviewLength.Long, long.length)
         assertTrue(short.textSize > medium.textSize)
         assertTrue(medium.textSize > long.textSize)
-        assertTrue(short.labelGap < long.labelGap)
-        assertTrue(short.labelToBody < long.labelToBody)
+        assertTrue(short.lineHeight > long.lineHeight)
     }
 
     @Test
@@ -54,8 +178,16 @@ class ShareCardLayoutTest {
 
         assertTrue(long.estimatedLines > short.estimatedLines)
         assertTrue(longBlockHeight(long) > longBlockHeight(short))
-        assertTrue(longBlockHeight(long) <= ReviewAvailableHeight)
+        assertTrue(
+            "long review needed ${longBlockHeight(long)} of $ReviewAvailableHeight",
+            longBlockHeight(long) <= ReviewAvailableHeight
+        )
         assertTrue(long.maxLines >= long.estimatedLines)
+    }
+
+    @Test
+    fun theReviewBudgetMatchesTheFinishedCardBody() {
+        assertEquals(requireNotNull(storyLayout(StoryCardKind.Finished).body).height, ReviewAvailableHeight, 0f)
     }
 
     @Test
@@ -63,7 +195,8 @@ class ShareCardLayoutTest {
         val plan = reviewLayout(300, availableHeight = 180f)
 
         assertTrue(plan.estimatedLines * plan.lineHeight <= 180f + 0.01f)
-        assertEquals(24f, plan.textSize, 0f)
+        // Never below the readable floor, however tight the box gets.
+        assertTrue(plan.textSize >= 24f)
     }
 
     @Test
@@ -74,5 +207,5 @@ class ShareCardLayoutTest {
     }
 
     private fun longBlockHeight(plan: ReviewLayout): Float =
-        plan.labelGap + plan.estimatedLines * plan.lineHeight + plan.floor
+        plan.estimatedLines * plan.lineHeight
 }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +44,7 @@ import id.gerry.gbook.formatDuration
 import java.time.LocalDate
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.GBookDropdownMenu
 
 /**
  * Reading-habit stats (chunk 4). Deliverable content is split into exactly three stacked
@@ -155,7 +155,7 @@ private fun StatsHeader(onBackup: () -> Unit, onRestore: () -> Unit) {
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-            DropdownMenu(
+            GBookDropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false }
             ) {

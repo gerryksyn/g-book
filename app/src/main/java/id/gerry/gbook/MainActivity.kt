@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
@@ -84,6 +83,7 @@ import id.gerry.gbook.ui.share.shareProgress
 import id.gerry.gbook.ui.stats.StatsScreen
 import id.gerry.gbook.ui.theme.GBookBackdropSurface
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookTheme
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.rememberReduceMotion
@@ -799,7 +799,7 @@ private fun ImportCategoryDialog(
     onSelect: (BookCategory) -> Unit
 ) {
     var selected by remember { mutableStateOf(BookCategory.CurrentlyReading) }
-    AlertDialog(
+    GBookDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -875,7 +875,7 @@ private fun ReviewDialog(
     onShare: (String?) -> Unit
 ) {
     var reviewText by remember { mutableStateOf("") }
-    AlertDialog(
+    GBookDialog(
         onDismissRequest = onDismiss,
         // Dialog type is deliberately NOT the page-heading scale. AlertDialog's title uses
         // `titleLarge`, which v0.7.5 raised to 26sp for page headings — inside a phone-width

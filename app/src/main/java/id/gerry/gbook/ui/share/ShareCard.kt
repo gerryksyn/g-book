@@ -3,14 +3,15 @@ package id.gerry.gbook.ui.share
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,9 +30,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
@@ -43,41 +46,41 @@ import id.gerry.gbook.ui.theme.GBookColors
 /**
  * In-app preview of the story graphic produced by [renderShareImage].
  *
- * This is a *proportional* mirror of the 1080x1920 PNG, not a pixel-exact one: every offset
- * below is the PNG's coordinate multiplied by [PREVIEW_SCALE], so the composition (and therefore
- * the thing the reader is judging) matches. Keep the two in step when either changes.
+ * This is a *proportional* mirror of the 1080x1920 PNG, not a pixel-exact one: every rectangle
+ * comes from the same [storyLayout] the canvas renderer draws, scaled by [PREVIEW_SCALE], so the
+ * composition (and therefore the thing the reader is judging) matches. Type still renders with
+ * Compose metrics rather than Paint metrics, which is why the preview is a guide rather than a
+ * proof: the exported PNG is the artefact.
  */
-internal const val SHARE_ASPECT = 0.5625f // 1080x1920 story
-
-private const val PREVIEW_SCALE = 0.3125f // 600dp preview of a 1920px canvas
+internal const val SHARE_ASPECT = ShareCanvasWidth.toFloat() / ShareCanvasHeight.toFloat()
 
 /**
- * Target width for the cover used as the share card's background wash.
- *
- * The card is rasterised at 1080x1920, but the cover is drawn behind a dark scrim and cropped,
- * so it never needs more than about a third of that width to look sharp. Sampling to
- * 512 px instead of decoding the original (often 1600x2400, ~15 MB) keeps the card generation
- * fast and the footprint small.
+ * Preview height in dp. 380dp is the tallest story card that fits inside the share dialog without
+ * pushing the buttons off a short phone screen, and it keeps the 9:16 frame honest at 214dp wide.
  */
-private const val SHARE_COVER_TARGET_PX = 512
+private val PreviewHeight = 380.dp
 
-private fun p(value: Float) = (value * PREVIEW_SCALE).dp
-private fun fs(value: Float) = (value * PREVIEW_SCALE).sp
+private const val PREVIEW_SCALE = 380f / ShareCanvasHeight
+
+private fun p(value: Float): Dp = (value * PREVIEW_SCALE).dp
 
 @Composable
 internal fun ShareProgressCard(book: Book, review: String? = null) {
     val accent = GBookColors.Accent
-    val bmp = CoverImageLoader.load(book.coverPath, SHARE_COVER_TARGET_PX)
+    val bmp = CoverImageLoader.load(book.coverPath, 512)
     val progress = readingProgress(book)
     val finished = shareFinished(book, progress)
-    val hasReview = !review.isNullOrBlank()
-    val frame = storyCardFrame(if (finished) StoryCardKind.Finished else StoryCardKind.Progress)
-    val reviewPlan = reviewLayout(reviewWordCount(review))
+    // Built once per card kind: the geometry never changes, so recomposing for a new percentage
+    // must not rebuild it.
+    val layout = remember(finished) {
+        storyLayout(if (finished) StoryCardKind.Finished else StoryCardKind.Progress)
+    }
 
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
     Box(
         Modifier
-            .fillMaxWidth()
-            .heightIn(min = p(ShareCanvasHeight.toFloat()))
+            .height(PreviewHeight)
+            .aspectRatio(SHARE_ASPECT)
             .clip(RoundedCornerShape(p(56f)))
             .background(
                 Brush.verticalGradient(
@@ -85,6 +88,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 )
             )
     ) {
+        // Full-bleed background: the wash and the scrim run edge to edge, exactly like the PNG.
         if (bmp != null) {
             Image(
                 bmp.asImageBitmap(),
@@ -108,167 +112,259 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             )
         )
 
-        // Header lockup.
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = p(206f)),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Same cap-height correction as drawBrandHeader. Without it the preview showed a
-            // level lockup while the exported PNG showed the icon sitting above the dash.
-            Box(Modifier.offset(y = p(brandIconVerticalShift()))) {
-                BookLogoBadge(p(BrandIconSize))
-            }
-            // Flush lockup, driven by the same brandLockupGap the canvas renderer uses, so the
-            // preview and the exported PNG cannot drift apart. HouseBrandRow in MainActivity is
-            // the reference: the tile draws the "G", the hyphen carries its own left bearing, and
-            // any explicit gap reads as a broken word.
-            Spacer(Modifier.width(brandLockupGap.dp))
-            Text("-Book", color = accent, fontSize = fs(BrandWordmarkSize), fontFamily = FontFamily.Serif)
-        }
+        BrandLockup()
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = p(frame.top))
-                .fillMaxWidth(frame.width / ShareCanvasWidth)
+        // Card shell.
+        Box(
+            Modifier
+                .offset(x = p(layout.card.left), y = p(layout.card.top))
+                .size(p(layout.card.width), p(layout.card.height))
                 .clip(RoundedCornerShape(p(56f)))
                 .background(Color(0xF20B0910))
                 .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(p(56f)))
-                .padding(p(ShareCardPad))
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .width(p(ShareCoverWidth))
-                        .height(p(ShareCoverHeight))
-                        .clip(RoundedCornerShape(p(14f)))
-                        .background(Color(0xFF3A2B55)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bmp.asImageBitmap(),
-                            contentDescription = book.title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Text("G", color = accent, fontSize = fs(90f), fontFamily = FontFamily.Serif)
-                    }
-                }
-                Spacer(Modifier.width(p(46f)))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        if (finished) "100%" else "${progress.percent}%",
+        )
+
+        HeroCover(bmp, layout.cover, layout.coverRadius, book.title, accent)
+
+        when (layout.kind) {
+            StoryCardKind.Progress -> {
+                layout.percent?.let {
+                    StoryText(
+                        box = it,
+                        text = "${progress.percent}%",
+                        size = layout.percentSize,
                         color = accent,
-                        fontSize = fs(SharePercentSize),
-                        fontFamily = FontFamily.Serif,
-                        lineHeight = fs(SharePercentSize * 1.1f)
-                    )
-                    Text(
-                        if (finished) "COMPLETE" else "READ",
-                        color = Color(0xFFE9DCFF),
-                        fontSize = fs(30f),
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                    Spacer(Modifier.height(p(36f)))
-                    ConceptProgressBar(if (finished) 1f else progress.fraction, accent, showBookmark = !finished)
-                    Spacer(Modifier.height(p(62f)))
-                    Text(
-                        if (finished) "All chapters read"
-                        else progress.chapterTitle,
-                        color = Color(0xFFF7EBDD),
-                        fontSize = fs(28f),
-                        lineHeight = fs(36f),
-                        fontFamily = FontFamily.Serif,
-                        textAlign = TextAlign.End,
-                        // Long authored titles wrap here instead of being cut mid-word. The
-                        // rendered PNG uses drawFittedChapterTitle with the same rule.
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        weight = FontWeight.Normal
                     )
                 }
+                layout.status?.let {
+                    StoryText(
+                        box = it,
+                        text = "READ",
+                        size = layout.statusSize,
+                        color = Color(0xFFE9DCFF),
+                        weight = FontWeight.Bold
+                    )
+                }
+                layout.bar?.let { ConceptProgressBar(it, progress.fraction, accent, showBookmark = true) }
+                layout.chapter?.let {
+                    StoryText(
+                        box = it,
+                        text = progress.chapterTitle,
+                        size = layout.chapterSize,
+                        color = Color(0xFFF7EBDD),
+                        weight = FontWeight.Normal,
+                        maxLines = 2
+                    )
+                }
+                StoryIdentity(book, layout)
             }
 
-            Spacer(Modifier.height(p(46f)))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(accent.copy(alpha = 0.20f)))
-            Spacer(Modifier.height(p(64f)))
-
-            Text(
-                book.title.ifBlank { "Untitled" },
-                color = Color.White,
-                fontSize = fs(ShareTitleSize),
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Serif,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(p(34f)))
-            Text(
-                book.author.ifBlank { "Unknown author" },
-                color = accent.copy(alpha = 0.80f),
-                fontSize = fs(34f),
-                fontFamily = FontFamily.Serif,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            if (hasReview) {
-                // No divider above the review block: the old rule read as a footer separator.
-                // Spacing, type size and the accent bar all follow the same review plan the
-                // exported PNG uses, so a long review no longer clips in the preview.
-                Spacer(Modifier.height(p(reviewPlan.labelGap)))
-                Text(
-                    "MY REVIEW",
-                    color = accent,
-                    fontSize = fs(28f),
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Spacer(Modifier.height(p(reviewPlan.labelToBody)))
-                Row {
+            StoryCardKind.Finished -> {
+                layout.badge?.let { badge ->
                     Box(
                         Modifier
-                            .width(p(6f))
-                            .height(p(reviewPlan.lineHeight * minOf(reviewPlan.estimatedLines, 4)))
-                            .background(accent, RoundedCornerShape(p(3f)))
-                    )
-                    Spacer(Modifier.width(p(30f)))
-                    Text(
-                        review.orEmpty().trim(),
-                        color = Color(0xFFF3EDF7),
-                        fontSize = fs(reviewPlan.textSize),
-                        lineHeight = fs(reviewPlan.lineHeight),
-                        fontFamily = FontFamily.Serif,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                        maxLines = reviewPlan.maxLines,
-                        overflow = TextOverflow.Ellipsis
+                            .offset(x = p(badge.left), y = p(badge.top))
+                            .size(p(badge.width), p(badge.height))
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.18f))
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(50)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "FINISHED",
+                            color = accent,
+                            fontSize = (28f * PREVIEW_SCALE).sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                layout.stats?.let {
+                    val chapters = progress.chapterCount
+                    StoryText(
+                        box = it,
+                        text = if (chapters > 1) "All $chapters chapters read" else "All chapters read",
+                        size = 30f,
+                        color = Color(0xFFE9DCFF),
+                        weight = FontWeight.Normal
                     )
                 }
+                StoryIdentity(book, layout)
+                val reviewBody = review.orEmpty().trim()
+                if (reviewBody.isNotEmpty()) {
+                    layout.reviewLabel?.let { label ->
+                        Box(
+                            Modifier
+                                .offset(x = p(label.left), y = p(label.top))
+                                .size(p(6f), p(label.height + 22f))
+                                .background(accent, RoundedCornerShape(p(3f)))
+                        )
+                        StoryText(
+                            box = label,
+                            text = "MY REVIEW",
+                            size = 28f,
+                            color = accent,
+                            weight = FontWeight.Bold,
+                            align = TextAlign.Start,
+                            insetStart = 30f
+                        )
+                    }
+                    layout.body?.let { body ->
+                        val plan = reviewLayout(reviewWordCount(review), availableHeight = body.height)
+                        StoryText(
+                            box = body,
+                            text = reviewBody,
+                            size = plan.textSize,
+                            color = Color(0xFFF3EDF7),
+                            weight = FontWeight.Normal,
+                            align = TextAlign.Start,
+                            maxLines = plan.maxLines,
+                            italic = true,
+                            insetStart = 30f
+                        )
+                    }
+                }
             }
+
+            StoryCardKind.Quote -> Unit // Quote cards are shared straight from the reader.
+        }
+    }
+    }
+}
+
+/**
+ * The G-Book lockup: icon plus wordmark, flush, centred on the canvas.
+ *
+ * The icon is nudged by [brandIconVerticalShift] so the preview shows the same cap-height
+ * alignment the exported PNG has. Without it the preview showed a level lockup while the PNG
+ * showed the icon sitting above the dash.
+ */
+@Composable
+private fun BoxScope.BrandLockup() {
+    Row(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .offset(y = p(brandIconTop() + brandIconVerticalShift())),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BookLogoBadge(p(BrandIconSize))
+        Spacer(Modifier.width(brandLockupGap.dp))
+        Text(
+            "-Book",
+            color = GBookColors.Accent,
+            fontSize = (BrandWordmarkSize * PREVIEW_SCALE).sp,
+            fontFamily = FontFamily.Serif
+        )
+    }
+}
+
+/** Rounded hero cover at [box], with the same soft shadow offset the canvas renderer uses. */
+@Composable
+private fun HeroCover(
+    bmp: android.graphics.Bitmap?,
+    box: StoryBox,
+    radius: Float,
+    title: String,
+    accent: Color
+) {
+    Box(
+        Modifier
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
+            .clip(RoundedCornerShape(p(radius)))
+            .background(Color(0xFF3A2B55))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(p(radius))),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bmp.asImageBitmap(),
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text("G", color = accent, fontSize = (90f * PREVIEW_SCALE).sp, fontFamily = FontFamily.Serif)
         }
     }
 }
 
+/** Book title and author, in the layout's identity boxes. */
 @Composable
-private fun ConceptProgressBar(frac: Float, accent: Color, showBookmark: Boolean) {
+private fun StoryIdentity(book: Book, layout: StoryLayout) {
+    StoryText(
+        box = layout.title,
+        text = book.title.ifBlank { "Untitled" },
+        size = layout.titleSize,
+        color = Color.White,
+        weight = FontWeight.Bold,
+        maxLines = 2
+    )
+    StoryText(
+        box = layout.author,
+        text = book.author.ifBlank { "Unknown author" },
+        size = layout.authorSize,
+        color = GBookColors.Accent.copy(alpha = 0.80f),
+        weight = FontWeight.Normal,
+        maxLines = 2
+    )
+}
+
+/**
+ * One text block placed in its layout rectangle.
+ *
+ * Every story block goes through this so a block can only ever be as large as its box: the
+ * preview cannot show text spilling outside the safe zone even if the real string is long.
+ */
+@Composable
+private fun StoryText(
+    box: StoryBox,
+    text: String,
+    size: Float,
+    color: Color,
+    weight: FontWeight,
+    align: TextAlign = TextAlign.Center,
+    maxLines: Int = 1,
+    italic: Boolean = false,
+    insetStart: Float = 0f
+) {
     Box(
         Modifier
-            .fillMaxWidth()
-            .height(p(36f))
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
+            .padding(start = p(insetStart)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = (size * PREVIEW_SCALE).sp,
+            lineHeight = (size * PREVIEW_SCALE * 1.36f).sp,
+            fontWeight = weight,
+            fontFamily = FontFamily.Serif,
+            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+            textAlign = align,
+            maxLines = maxLines,
+            softWrap = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/** Slim rounded progress bar with an optional bookmark tab at the far end. */
+@Composable
+private fun ConceptProgressBar(box: StoryBox, frac: Float, accent: Color, showBookmark: Boolean) {
+    Box(
+        Modifier
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
             .clip(RoundedCornerShape(50))
             .background(Color(0xFF221A2E))
     ) {
         Box(
             Modifier
                 .fillMaxWidth(frac.coerceIn(0f, 1f))
-                .height(p(36f))
+                .height(p(box.height))
                 .clip(RoundedCornerShape(50))
                 .background(Brush.horizontalGradient(listOf(accent, GBookColors.AccentGlow)))
         )
@@ -287,7 +383,7 @@ private fun ConceptProgressBar(frac: Float, accent: Color, showBookmark: Boolean
 }
 
 @Composable
-internal fun BookLogoBadge(size: androidx.compose.ui.unit.Dp) {
+internal fun BookLogoBadge(size: Dp) {
     Image(
         painter = painterResource(R.drawable.ic_logo),
         contentDescription = "G-Book logo",
@@ -297,4 +393,3 @@ internal fun BookLogoBadge(size: androidx.compose.ui.unit.Dp) {
             .clip(RoundedCornerShape(size / 4))
     )
 }
-

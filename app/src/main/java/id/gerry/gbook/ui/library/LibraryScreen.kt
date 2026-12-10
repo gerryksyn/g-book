@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,14 +45,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -77,7 +74,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
@@ -91,12 +87,13 @@ import androidx.compose.ui.unit.sp
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.CoverImageLoader
-import id.gerry.gbook.chapterProgress
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
+import id.gerry.gbook.ui.theme.GBookBottomSheet
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookMotion
 import kotlinx.coroutines.launch
 
@@ -158,7 +155,7 @@ internal fun LibraryScreen(
 
     // Confirm-before-delete dialog.
     removeTarget?.let { target ->
-        AlertDialog(
+        GBookDialog(
             onDismissRequest = { removeTarget = null },
             // Dialog titles use the body scale, not the page-heading scale — see the note on
             // ReviewDialog in MainActivity.
@@ -440,6 +437,15 @@ private fun ListBook(
 
 // ---- Responsive book details sheet -------------------------------------------
 
+/**
+ * Book details, sized by its content.
+ *
+ * v1.1.6 rewrite. The previous version capped the sheet at 560dp, gave every text field a fixed
+ * line budget and shrank the type until it fit, ellipsizing at the floor. That is what produced
+ * "Keybo…" in the label column and titles that stopped mid-word: a field can only be truncated by
+ * a line limit, and every field here had one. The sheet now wraps at word boundaries, has no line
+ * limit at all, and scrolls when the content is taller than the screen. Nothing is shortened.
+ */
 @Composable
 private fun BookDetailsSheet(
     book: Book,
@@ -454,28 +460,18 @@ private fun BookDetailsSheet(
     CompositionLocalProvider(
         LocalDensity provides Density(currentDensity.density, fontScale = 1f)
     ) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp
-        ) {
-            BoxWithConstraints(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .navigationBarsPadding()
-            ) {
+        GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+            BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()) {
                 val compact = maxWidth < 360.dp
-                val titleSize = if (compact) 22.sp else 26.sp
-                val coverWidth = if (compact) 72.dp else 88.dp
+                val coverWidth = if (compact) 76.dp else 92.dp
 
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        // Scrolls rather than clips: a long title, a long author and four metadata
+                        // rows can legitimately be taller than a short phone's sheet.
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     Row(
@@ -494,48 +490,39 @@ private fun BookDetailsSheet(
                             Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            AutoSizeText(
-                                text = book.title,
+                            // Word-boundary wrapping, no maxLines, no ellipsis. The type size is
+                            // fixed so a long title grows the sheet instead of shrinking the text.
+                            Text(
+                                text = normaliseDetailText(book.title).ifBlank { "Untitled" },
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    lineBreak = LineBreak.Paragraph
                                 ),
-                                maxFontSize = titleSize,
-                                minFontSize = 17.sp,
-                                maxLines = 3
+                                softWrap = true
                             )
-                            AutoSizeText(
-                                text = book.author.ifBlank { "Unknown author" },
+                            Text(
+                                text = normaliseDetailText(book.author).ifBlank { "Unknown author" },
                                 style = MaterialTheme.typography.bodyLarge.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineBreak = LineBreak.Paragraph
                                 ),
-                                maxFontSize = if (compact) 15.sp else 17.sp,
-                                minFontSize = 12.sp,
-                                maxLines = 2
+                                softWrap = true
                             )
                         }
                     }
 
-                    DetailRow("Category", book.category.label)
-                    DetailRow("Format", book.format.ifBlank { "Unknown" })
-                    DetailRow(
-                        "Progress",
-                        if (book.finished) "Finished" else "${book.progressPercent}% complete"
-                    )
-                    DetailRow(
-                        "Chapters",
-                        // The count the reader, Stats, the notification and the share cards show.
-                        // Reading the raw table of contents here counted front matter, so this
-                        // sheet could disagree with the picker about the same book.
-                        if (book.chapters.isEmpty()) "No table of contents"
-                        else chapterProgress(book).count.toString()
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        bookDetailItems(book).forEach { item ->
+                            DetailRow(item.label, item.value)
+                        }
+                    }
 
                     TextButton(
                         onClick = hapticDismiss,
                         modifier = Modifier.align(Alignment.End)
                     ) {
-                        Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Close", maxLines = 1)
                     }
                 }
             }
@@ -543,87 +530,67 @@ private fun BookDetailsSheet(
     }
 }
 
+/**
+ * Rough width of one body character, in dp, at the app's body type scale.
+ *
+ * Used only to choose between two layouts that both wrap cleanly, never to clip anything. Compose
+ * measures the real text; this is just the "will a label and a value share a line" estimate.
+ */
+private const val ApproxBodyCharWidth = 8.6f
+
+/**
+ * One metadata row.
+ *
+ * On a wide row the label sits in its own column and the value takes the rest. When the pair is
+ * too cramped for that, the label moves above the value and both get the full width. Either way
+ * the text wraps between words and is never truncated, which is the whole point of the rewrite.
+ */
 @Composable
 private fun DetailRow(label: String, value: String) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 320.dp
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            AutoSizeText(
+        val availableChars = (maxWidth.value / ApproxBodyCharWidth).toInt()
+        val stacked = detailRowStacks(label, value, availableChars)
+        val labelWidth = if (maxWidth < 320.dp) 76.dp else 92.dp
+
+        val labelText: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    lineBreak = LineBreak.Paragraph
                 ),
-                maxFontSize = 15.sp,
-                minFontSize = 11.sp,
-                maxLines = 1,
-                modifier = Modifier.width(if (compact) 72.dp else 84.dp)
+                softWrap = true,
+                modifier = modifier
             )
-            AutoSizeText(
+        }
+        val valueText: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
                 text = value,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineBreak = LineBreak.Paragraph
                 ),
-                maxFontSize = 16.sp,
-                minFontSize = 11.sp,
-                maxLines = 2,
-                modifier = Modifier.weight(1f)
+                softWrap = true,
+                modifier = modifier
             )
         }
-    }
-}
 
-/**
- * Shrinks text in half-sp increments until every complete word fits inside its measured bounds.
- * Ellipsis is enabled only after the minimum readable size has been tried, avoiding premature
- * truncation on narrow screens while keeping pathological metadata safely bounded.
- *
- * `hasVisualOverflow` is the only public overflow signal Compose 1.5 exposes here. It already
- * includes the "needs one line too many" case (`didExceedMaxLines`) as well as horizontal spill,
- * so a single check covers both a long word and a long title. The loop steps down in half-sp
- * increments until the whole string fits or [minFontSize] is reached; ellipsis is applied only at
- * that floor, where shrinking further would hurt readability more than a short ellipsis would.
- */
-@Composable
-private fun AutoSizeText(
-    text: String,
-    style: TextStyle,
-    maxFontSize: TextUnit,
-    minFontSize: TextUnit,
-    maxLines: Int,
-    modifier: Modifier = Modifier
-) {
-    BoxWithConstraints(modifier) {
-        var resolvedSize by remember(text, maxWidth, maxHeight, maxFontSize, minFontSize, maxLines) {
-            mutableStateOf(maxFontSize)
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                labelText(Modifier)
+                valueText(Modifier)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                labelText(Modifier.width(labelWidth))
+                valueText(Modifier.weight(1f))
+            }
         }
-        val atMinimum = resolvedSize.value <= minFontSize.value
-
-        Text(
-            text = text,
-            style = style.copy(
-                fontSize = resolvedSize,
-                lineHeight = (resolvedSize.value * 1.22f).sp
-            ),
-            maxLines = maxLines,
-            softWrap = true,
-            // Ellipsis only once the smallest readable size has been tried. Before that, the text
-            // is clipped *and* the shrink loop below reacts to the line count, so the clipping is
-            // transient and is resolved within a frame or two.
-            overflow = if (atMinimum) TextOverflow.Ellipsis else TextOverflow.Clip,
-            onTextLayout = { result ->
-                if (result.hasVisualOverflow && !atMinimum) {
-                    resolvedSize = (resolvedSize.value - 0.5f)
-                        .coerceAtLeast(minFontSize.value)
-                        .sp
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
@@ -673,13 +640,7 @@ private fun BookOptionsMenu(
     CompositionLocalProvider(
         LocalDensity provides Density(currentDensity.density, fontScale = 1f)
     ) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp
-        ) {
+        GBookBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -689,10 +650,9 @@ private fun BookOptionsMenu(
             ) {
                 // Header: which book these actions apply to.
                 //
-                // The title and author are given two lines each and are allowed to shrink, so a
-                // long book name shows in full instead of stopping mid-word. The cover is 36dp
-                // rather than 40dp: every dp the cover gives up is a dp the text column gets, and
-                // the text is the part that was truncating.
+                // The title and author wrap at word boundaries with no line cap, so a long book
+                // name shows in full instead of stopping mid-word. The cover is 36dp rather than
+                // 40dp: every dp the cover gives up is a dp the text column gets.
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -708,28 +668,22 @@ private fun BookOptionsMenu(
                             .clip(RoundedCornerShape(6.dp))
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        AutoSizeText(
-                            text = book.title,
+                        Text(
+                            text = normaliseDetailText(book.title).ifBlank { "Untitled" },
                             style = MaterialTheme.typography.titleMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                lineBreak = LineBreak.Paragraph
                             ),
-                            maxFontSize = 18.sp,
-                            minFontSize = 12.sp,
-                            maxLines = 2
+                            softWrap = true
                         )
-                        AutoSizeText(
-                            text = book.author.ifBlank { "Unknown author" },
+                        Text(
+                            text = normaliseDetailText(book.author).ifBlank { "Unknown author" },
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineBreak = LineBreak.Paragraph
                             ),
-                            maxFontSize = 14.sp,
-                            minFontSize = 11.sp,
-                            // Two lines: a long author name ("Gabriel Garcia Marquez de la
-                            // Fuente") was clipped to a single line and cut mid-word. The author
-                            // is subordinate to the title, so it shrinks to stay tidy rather than
-                            // taking the title's room.
-                            maxLines = 2
+                            softWrap = true
                         )
                     }
                 }
@@ -773,11 +727,11 @@ private fun BookOptionsMenu(
  * One tappable line in the book options sheet. Kept out of [DropdownMenuItem] so the sheet's
  * own spacing, icon tint and destructive colour apply without fighting menu defaults.
  *
- * The label is allowed to wrap to two lines. It used to be `maxLines = 1, softWrap = false`,
- * which guaranteed the truncation the reader reported — "Share reading progress" became
- * "Sharing Reading Pro…". Two lines is enough for every label in this sheet at the enlarged
- * v0.7.5 type scale, and the icon column is a fixed width so the text gets the whole rest of
- * the row.
+ * The label wraps freely. It used to be `maxLines = 1, softWrap = false`, which guaranteed the
+ * truncation the reader reported — "Share reading progress" became "Sharing Reading Pro…". The
+ * line cap went next, because a cap is all it takes to bring the ellipsis back at a larger font
+ * scale: the label now grows the row instead, and the icon column is a fixed width so the text
+ * gets the whole rest of the row.
  */
 @Composable
 private fun BookOptionRow(
@@ -806,10 +760,10 @@ private fun BookOptionRow(
         )
         Text(
             label,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph),
             color = tint,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            softWrap = true,
+            modifier = Modifier.weight(1f)
         )
     }
 }

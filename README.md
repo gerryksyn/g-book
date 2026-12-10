@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.5.apk](docs/assets/apk/G-Book-v1.1.5.apk) · 10.3 MB · Android 8.0+
+**Download:** [G-Book-v1.1.6.apk](docs/assets/apk/G-Book-v1.1.6.apk) · 11.9 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -74,12 +74,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.5 (versionCode 47) |
+| Version | 1.1.6 (versionCode 48) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 11.9 MB |
-| SHA-256 | `625fccae4f38164769a5b3d1794b6a540f99adf795fcbaa9cf1a55af08dcec4e` |
+| SHA-256 | `5cdcfd1db3edcdbacf16208037875a9c707d888f9d48414f816cc115036f0a2b` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -187,6 +187,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.1.6**: G-Book locks to portrait, so the reader, the fullscreen image viewer and every dialog stay in the layout they were designed for. Long pressing a book no longer opens a grey menu: every menu, dropdown, bottom sheet and dialog now sits on the same AMOLED surface, true black or one step of charcoal above it, with a single hairline border and no Material tonal tint washing the colour out. Book Details was rebuilt around the text it has to show. The old sheet capped its height, gave each field a line budget and shrank the type until it fit, which is how a title became "Keybo..." and a label broke mid word. It now wraps at word boundaries, never ellipsizes a field, and scrolls when a long title and four metadata rows need the room. All three share cards were redesigned for the 9:16 story canvas: the background still bleeds edge to edge, but the content now fills the safe middle zone, with roughly 13 percent reserved at the top for the profile row and 16 percent at the bottom for the reply bar, so nothing hides behind Instagram's own UI. Each card leads with a large hero cover, the brand lockup moved down inside the safe zone, and the Quote card gives its text the full column between the header and the attribution. One layout planner drives both the exported PNG and the in-app preview, and the JVM tests assert that every rectangle stays inside both safe margins. This release skipped the manual phone check as requested. All 208 JVM tests pass and the signed APK carries CN=Gerry, but real-device verification is still pending.
 
 **1.1.5**: the fullscreen image viewer now runs on Telephoto, the open-source pan and zoom library, instead of G-Book's own gesture code. Every custom pinch, pan, fling and focal-point calculation is gone, together with the unit tests that guarded it. What is left is a thin frame around the library: Telephoto owns pinch zoom up to 5x, one-finger panning with real momentum, double tap zoom anchored on the pixel you touched, and double tap and hold to zoom with one finger. Because the viewer now tells the library where the artwork actually sits inside the letterboxed layout, edge clamping follows the image rather than the empty margin around it. A vertical flick closes the viewer, and it is armed only while the image sits at fit zoom so it can never fight a pan. A tap still inspects a zoomed image and closes it from the fit view, and the close button and the system back gesture both return to the exact reading position. Supporting the library meant moving the project to Kotlin 2.1.21, Compose 1.8 and compileSdk 35, while targetSdk stays at 34 so Android 15 runtime behaviour does not change in this release. This release skipped the manual phone check as requested. All 186 JVM tests pass and the signed APK carries CN=Gerry, but real-device verification is still pending.
 

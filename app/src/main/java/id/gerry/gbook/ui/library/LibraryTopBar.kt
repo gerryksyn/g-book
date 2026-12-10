@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +37,7 @@ import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.GBookDropdownMenu
 import id.gerry.gbook.ui.theme.GBookMotion
 
 /**
@@ -98,7 +98,7 @@ internal fun LibraryTopBar(
                         tint = if (sortMenuOpen) accent else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                GBookDropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text("Most recently read") },
                         onClick = rememberLightHapticAction {
