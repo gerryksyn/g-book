@@ -126,6 +126,16 @@ internal fun ratingScore(value: Float?): String? {
 internal fun ratingReadout(value: Float?): String? =
     ratingScore(value)?.let { "$it / 5" }
 
+/**
+ * Numeric label drawn beside the gold stars on the finished share card, e.g. `4/5` or `4.5/5`.
+ *
+ * Both the Canvas exporter and the Compose preview use this one formatter, so the score cannot
+ * read `4.5` in one and `4.5/5` in the other. It snaps through [ratingScore], so an old or corrupt
+ * stored value still produces a valid label.
+ */
+internal fun ratingCardScore(value: Float?): String? =
+    ratingScore(value)?.let { "$it/5" }
+
 /** Only EPUB books can be imported since v1.1.0. The extension check is the real gate. */
 internal val SUPPORTED_IMPORT_EXTENSIONS = setOf("epub")
 

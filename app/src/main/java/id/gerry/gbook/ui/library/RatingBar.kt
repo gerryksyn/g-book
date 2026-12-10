@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -135,7 +137,9 @@ internal fun RatingBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(ReadoutRowHeight),
+                // A hard height clipped the Clear label at larger text sizes. A minimum lets the
+                // row grow with the type while keeping the star row above completely fixed.
+                .defaultMinSize(minHeight = 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -146,8 +150,11 @@ internal fun RatingBar(
                 softWrap = true
             )
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = clear) {
-                Text("Clear", softWrap = true)
+            TextButton(
+                onClick = clear,
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                Text("Clear", maxLines = 1, softWrap = false)
             }
         }
     }
@@ -156,4 +163,3 @@ internal fun RatingBar(
 /** Fixed geometry: the sheet must not grow or shrink while a finger slides across the stars. */
 private val StarRowWidth = 300.dp
 private val StarRowHeight = 56.dp
-private val ReadoutRowHeight = 36.dp

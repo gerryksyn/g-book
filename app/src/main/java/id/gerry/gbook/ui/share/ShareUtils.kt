@@ -23,7 +23,7 @@ import id.gerry.gbook.R
 import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.bookIsComplete
-import id.gerry.gbook.ratingScore
+import id.gerry.gbook.ratingCardScore
 import id.gerry.gbook.snapRating
 import id.gerry.gbook.ui.theme.RatingStarEmptyArgb
 import id.gerry.gbook.ui.theme.RatingStarGoldArgb
@@ -446,7 +446,7 @@ private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
     val rating = snapRating(value) ?: return
     val starSize = 46f
     val gap = 12f
-    val score = ratingScore(rating).orEmpty()
+    val score = ratingCardScore(rating).orEmpty()
     val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = RatingStarGoldArgb
         textSize = 42f

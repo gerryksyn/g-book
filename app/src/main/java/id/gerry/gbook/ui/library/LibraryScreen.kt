@@ -139,17 +139,15 @@ internal fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val hapticView = LocalView.current
 
-    // The pulse belongs to the moment the finger commits to a new category, not to the end of
-    // the settle animation. targetPage flips as soon as the swipe passes the halfway point, so
-    // snapshotFlow on it feels instant at 120Hz. lastHapticPage also suppresses the second pulse
-    // a tab tap would otherwise produce when targetPage changes.
-    var lastHapticPage by remember { mutableStateOf(pagerState.targetPage) }
+    // One tracker for both entry points. targetPage flips as soon as the swipe commits, so the
+    // pulse still feels instant, but a tab tap and the targetPage change it causes share the same
+    // lastPage value and cannot both buzz.
+    val pagerHaptics = remember(pagerState) { PagerHapticTracker(pagerState.targetPage) }
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.targetPage }
             .distinctUntilChanged()
             .collect { page ->
-                if (page != lastHapticPage) {
-                    lastHapticPage = page
+                if (pagerHaptics.onTargetPage(page)) {
                     hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
             }
@@ -215,10 +213,11 @@ internal fun LibraryScreen(
                 categories = categories,
                 tabLabels = tabLabels,
                 onSelect = { index ->
-                    // Tap feedback is immediate. Marking the page first stops the targetPage
-                    // flow from buzzing a second time when the animation starts.
-                    lastHapticPage = index
-                    hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    // Claim the page before animating so the targetPage collector sees it as
+                    // already pulsed and stays silent.
+                    if (pagerHaptics.onTabTap(index)) {
+                        hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
                     scope.launch { pagerState.animateScrollToPage(index) }
                 }
             )

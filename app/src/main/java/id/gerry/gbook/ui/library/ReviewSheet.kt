@@ -1,5 +1,6 @@
 package id.gerry.gbook.ui.library
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,27 +102,31 @@ internal fun ReviewSheet(
             )
 
             Spacer(Modifier.height(20.dp))
-            Row(Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = rememberHapticAction(HapticStyle.Medium) {
-                        onShare(reviewText.takeIf { it.isNotBlank() }, rating)
-                    },
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Text("Share", softWrap = true)
-                }
-                Spacer(Modifier.weight(0.15f))
+            Button(
+                onClick = rememberHapticAction(HapticStyle.Medium) {
+                    onShare(reviewText.takeIf { it.isNotBlank() }, rating)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Share", maxLines = 1, softWrap = false)
+            }
+            // Two columns, not three: at the app's type scale a three-item row squeezed
+            // "Cancel" into "Canc / el". Each label now has half the sheet to itself.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 TextButton(
                     onClick = rememberLightHapticAction { onShare(null, rating) },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Skip", softWrap = true)
+                    Text("Skip", maxLines = 1, softWrap = false)
                 }
                 TextButton(
                     onClick = rememberLightHapticAction(onDismiss),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Cancel", softWrap = true)
+                    Text("Cancel", maxLines = 1, softWrap = false)
                 }
             }
         }

@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.0.apk](docs/assets/apk/G-Book-v1.2.0.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.1.apk](docs/assets/apk/G-Book-v1.2.1.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -76,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.0 (versionCode 52) |
+| Version | 1.2.1 (versionCode 53) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `9f641f81547201f6e303e7b15bf16becee883caa3c846fc2fde7d633033466b5` |
+| SHA-256 | `a4b676578e2b9202b0411801ff39eae2e85e59bb90425111309e85ba3d43b6e0` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -147,7 +147,7 @@ bump, signing, checksums, the site update and the GitHub release.
 │       │   ├── Parsed.kt  Book.kt       models and text helpers
 │       │   ├── ChapterProgress.kt       progress model
 │       │   ├── EpubNavigationParser.kt  EPUB 3 nav + EPUB 2 NCX
-│       │   ├── ProgressBackup.kt        CSV backup and restore
+│       │   ├── BackupArchive.kt         ZIP backup and restore
 │       │   └── ui/
 │       │       ├── library/             grid/list, cover art, sort, menus
 │       │       ├── reader/              reader surface, TTS engine, playback service
@@ -174,7 +174,7 @@ versioned APK stays there until it has been tried on a real phone; only then is 
 being reshuffled per release, so package names and imports never break between versions.
 
 Unit tests cover the parts that are easy to get wrong: EPUB navigation parsing, chapter
-progress maths, and the CSV backup format.
+progress maths, ratings, pager haptics, and the ZIP backup format.
 
 ## Tech
 
@@ -189,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.1**: Library category swiping now buzzes exactly once. A swipe and a tab tap used to keep two separate lastPage guards, so a tap could pulse on click and again when the pager animation moved targetPage. Both paths now go through one PagerHapticTracker with a single lastPage value, and the pulse still fires as soon as the swipe commits. The finished share card prints the score as 4/5 or 4.5/5 instead of a bare number, with one formatter for the exported PNG and the preview. The Rate & review sheet no longer clips: the readout row has a 48dp minimum instead of a rigid height, Clear has room around its label, and the actions are now a full-width Share button above a two-column Skip and Cancel row. All 227 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.0**: The finished share card now draws the selected rating. The Canvas exporter was asking the layout planner for a card without stars, so the exported PNG showed a gap even though the preview showed the score. Both renderers now read the same snapshotted rating and the same layout decision, with warm gold stars, a charcoal empty track and the numeric score inline. The Rate & review popup is now a full-width AMOLED bottom sheet with a compact header, a fixed-height star row and readout row, a spacious elevated review field, and Share, Skip and Cancel in one balanced action row. One stable pointer block handles tap and drag, ticks only when the snapped half-star value changes, and never resizes the sheet mid gesture. Library category swiping now pre-composes the neighbouring pages, interpolates the tab indicator from the pager offset fraction, and ticks the moment the target page changes rather than after the animation settles. All 221 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

@@ -2,6 +2,7 @@ package id.gerry.gbook.ui.library
 
 import androidx.compose.ui.graphics.Color
 import id.gerry.gbook.MaxRating
+import id.gerry.gbook.ratingCardScore
 import id.gerry.gbook.MinRating
 import id.gerry.gbook.ratingReadout
 import id.gerry.gbook.ratingScore
@@ -49,6 +50,18 @@ class RatingTest {
         assertEquals("5 / 5", ratingReadout(9f))
         assertNull(ratingScore(null))
         assertNull(ratingReadout(null))
+    }
+
+    @Test
+    fun theShareCardScoreAlwaysShowsTheOutOfFiveDenominator() {
+        assertEquals("4/5", ratingCardScore(4f))
+        assertEquals("4.5/5", ratingCardScore(4.5f))
+        assertEquals("5/5", ratingCardScore(5f))
+        assertEquals("0.5/5", ratingCardScore(0.4f))
+        // A corrupt value is snapped before it is formatted.
+        assertEquals("5/5", ratingCardScore(9.7f))
+        assertNull(ratingCardScore(null))
+        assertNull(ratingCardScore(0f))
     }
 
     @Test

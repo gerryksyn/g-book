@@ -42,7 +42,7 @@ import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.bookIsComplete
-import id.gerry.gbook.ratingScore
+import id.gerry.gbook.ratingCardScore
 import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.RatingStarEmpty
 import id.gerry.gbook.ui.theme.RatingStarGold
@@ -256,7 +256,7 @@ private fun StoryStars(box: StoryBox, rating: Float?) {
         }
         Spacer(Modifier.width(p(20f)))
         Text(
-            text = ratingScore(value).orEmpty(),
+            text = ratingCardScore(value).orEmpty(),
             color = RatingStarGold,
             fontSize = (42f * PREVIEW_SCALE).sp,
             fontFamily = FontFamily.Serif,

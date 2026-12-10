@@ -1,7 +1,7 @@
 package id.gerry.gbook.ui.share
 
 import id.gerry.gbook.Book
-import id.gerry.gbook.ratingScore
+import id.gerry.gbook.ratingCardScore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -185,7 +185,7 @@ class ShareCardLayoutTest {
         assertEquals(4.5f, ratedValue ?: -1f, 0f)
         val ratedLayout = storyLayout(StoryCardKind.Finished, rated = ratedValue != null)
         assertNotNull(ratedLayout.rating)
-        assertEquals("4.5", ratingScore(ratedValue))
+        assertEquals("4.5/5", ratingCardScore(ratedValue))
         assertTrue(ratedLayout.contentInsideSafeZone())
 
         val unratedValue = finishedStoryRating(book(null))
