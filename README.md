@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.1.apk](docs/assets/apk/G-Book-v1.2.1.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.2.apk](docs/assets/apk/G-Book-v1.2.2.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -76,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.1 (versionCode 53) |
+| Version | 1.2.2 (versionCode 54) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `a4b676578e2b9202b0411801ff39eae2e85e59bb90425111309e85ba3d43b6e0` |
+| SHA-256 | `c5242edda5c61b0699bacc43244c447faa159f8d7121a5e39f5d0d86f769fd66` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -189,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.2**: Library category swiping now gives one crisp vibration, not several. The pulse was still watching targetPage, which is chosen from the drag velocity and can flip back and forth while the finger is deciding, so one gesture could buzz repeatedly. The observer now watches currentPage, which only changes when the visible page really crosses the halfway point. PagerHapticTracker remains the only place a category haptic can fire, and it now holds a 100ms cooldown with an injected clock, so a jitter around the midpoint is swallowed and the rules are unit tested without waiting. The tracker is remembered on the pager state, so a recomposition can never reset it and re-fire. All 232 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.1**: Library category swiping now buzzes exactly once. A swipe and a tab tap used to keep two separate lastPage guards, so a tap could pulse on click and again when the pager animation moved targetPage. Both paths now go through one PagerHapticTracker with a single lastPage value, and the pulse still fires as soon as the swipe commits. The finished share card prints the score as 4/5 or 4.5/5 instead of a bare number, with one formatter for the exported PNG and the preview. The Rate & review sheet no longer clips: the readout row has a 48dp minimum instead of a rigid height, Clear has room around its label, and the actions are now a full-width Share button above a two-column Skip and Cancel row. All 227 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

@@ -110,7 +110,8 @@ import kotlin.math.abs
  *
  * Three tabs (Reading / To Read / Finished) implemented as a
  * [HorizontalPager]. Swiping between tabs or tapping a tab header scrolls to
- * the corresponding category page. A light haptic fires when a page lands.
+ * the corresponding category page. Exactly one light haptic fires per category
+ * change, through [PagerHapticTracker].
  *
  * Each tab reuses the existing [GridBook] / [ListBook] / [Cover] composables,
  * showing only the books whose [Book.category] matches that tab. The
@@ -139,15 +140,21 @@ internal fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val hapticView = LocalView.current
 
-    // One tracker for both entry points. targetPage flips as soon as the swipe commits, so the
-    // pulse still feels instant, but a tab tap and the targetPage change it causes share the same
-    // lastPage value and cannot both buzz.
-    val pagerHaptics = remember(pagerState) { PagerHapticTracker(pagerState.targetPage) }
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.targetPage }
+    // One tracker for both entry points, and the only place a category change can buzz.
+    //
+    // currentPage, not targetPage. targetPage is chosen from the drag velocity and can flip on a
+    // tiny drag, then flip back and forth while the finger is still deciding, which is what made
+    // a single swipe vibrate several times. currentPage only changes when the visible page really
+    // crosses the halfway point, so it still feels instant but cannot twitch. The tracker keeps
+    // its own lastPage and cooldown, so a tap and the animation it starts share one pulse.
+    //
+    // Remembered on pagerState so a recomposition never rebuilds the tracker and resets lastPage.
+    val pagerHaptics = remember(pagerState) { PagerHapticTracker(pagerState.currentPage) }
+    LaunchedEffect(pagerState, pagerHaptics) {
+        snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
             .collect { page ->
-                if (pagerHaptics.onTargetPage(page)) {
+                if (pagerHaptics.onPage(page)) {
                     hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
             }
@@ -213,8 +220,8 @@ internal fun LibraryScreen(
                 categories = categories,
                 tabLabels = tabLabels,
                 onSelect = { index ->
-                    // Claim the page before animating so the targetPage collector sees it as
-                    // already pulsed and stays silent.
+                    // Claim the page before animating so the currentPage collector sees it as
+                    // already pulsed and stays silent when the animation arrives.
                     if (pagerHaptics.onTabTap(index)) {
                         hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
