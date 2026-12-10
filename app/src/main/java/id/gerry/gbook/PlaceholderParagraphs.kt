@@ -15,7 +15,7 @@ package id.gerry.gbook
  *     rendered them as a paragraph sitting directly above or below the chapter heading, which
  *     is exactly where the reader and TTS reported it.
  *
- * The HTML pass now drops `<title>` and `<desc>` everywhere (see `prepareHtml`), and image alt
+ * The Jsoup pass now drops `<title>` and `<desc>` everywhere (see [EpubText]), and image alt
  * text is sanitised on the way in (see [EpubImages]). This object is the second net: it decides
  * whether a paragraph carries no readable information at all, so extraction can skip it and a
  * library imported before the fix can be cleaned in place.
@@ -83,27 +83,6 @@ internal object PlaceholderParagraphs {
     }
 
     /**
-     * The result of [clean]: rewritten text plus a map from every old paragraph index onto the
-     * paragraph that took its place, so chapter boundaries, illustrations and the saved reading
-     * position keep pointing at the same words.
-     */
-    internal class CleanedText(
-        val text: String,
-        private val indexMap: IntArray,
-        /** How many paragraphs were dropped. Zero means the text was left untouched. */
-        val removed: Int
-    ) {
-        /** Paragraph count before the cleanup, which is the index space of [index]'s argument. */
-        val paragraphs: Int get() = indexMap.size
-
-        /** New index for an old paragraph index, clamped into the surviving range. */
-        fun index(old: Int): Int {
-            if (indexMap.isEmpty()) return 0
-            return indexMap.getOrElse(old) { indexMap.last() }.coerceIn(0, indexMap.last())
-        }
-    }
-
-    /**
      * Rebuilds [rawText] without its placeholder paragraphs.
      *
      * Paragraphs are rejoined with a blank line, which is how the importer already wrote them,
@@ -111,34 +90,25 @@ internal object PlaceholderParagraphs {
      * merge into one. When nothing is a placeholder the original string is returned unchanged
      * and every index maps onto itself, which makes a repeated migration a no-op.
      */
-    fun clean(rawText: String): CleanedText {
+    fun clean(rawText: String): RemappedText {
         val ranges = paragraphRanges(rawText)
-        if (ranges.isEmpty()) return CleanedText(rawText, IntArray(0), 0)
+        if (ranges.isEmpty()) return RemappedText.unchanged(rawText, 0)
         val paragraphs = ranges.map { rawText.substring(it) }
-        val keep = ArrayList<Int>(paragraphs.size)
-        paragraphs.forEachIndexed { index, paragraph ->
-            if (!isPlaceholder(paragraph)) keep += index
-        }
+        val keep = paragraphs.indices.filter { !isPlaceholder(paragraphs[it]) }
         val removed = paragraphs.size - keep.size
         // Dropping everything would leave a book with no text at all; leave it alone instead.
         if (removed == 0 || keep.isEmpty()) {
-            return CleanedText(rawText, IntArray(paragraphs.size) { it }, 0)
+            return RemappedText.unchanged(rawText, paragraphs.size)
         }
-        val indexMap = IntArray(paragraphs.size)
-        var next = 0
-        for (index in paragraphs.indices) {
-            if (next < keep.size && keep[next] == index) {
-                indexMap[index] = next
-                next++
-            } else {
-                // A dropped paragraph points at the paragraph that follows it, which is where
-                // the decoration sat.
-                indexMap[index] = next.coerceAtMost(keep.lastIndex)
-            }
-        }
-        val text = keep.joinToString("\n\n") { paragraphs[it] }
-        return CleanedText(text, indexMap, removed)
+        return RemappedText.keeping(
+            text = keep.joinToString(PARAGRAPH_BREAK) { paragraphs[it] },
+            oldParagraphs = paragraphs.size,
+            kept = keep,
+            removed = removed
+        )
     }
 
     private val WHITESPACE = Regex("\\s+")
+
+    private const val PARAGRAPH_BREAK = "\n\n"
 }

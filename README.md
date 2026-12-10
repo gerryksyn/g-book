@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.4.apk](docs/assets/apk/G-Book-v1.2.4.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.5.apk](docs/assets/apk/G-Book-v1.2.5.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -46,10 +46,13 @@ why it suits people who never touch an accessibility setting.
 - **Type you actually control.** 16 to 44sp, font weight and line spacing in quarter
   increments, serif or sans, centred or justified. Paragraph gaps scale with the type size
   so the page stays readable at 44sp.
-- **True black, real contrast.** AMOLED-black surface by default, with an ink-on-paper
-  high-contrast mode when you want the opposite.
+- **True black, warm ink.** AMOLED black (#000000) with soft off-white body text (#CFCBC4),
+  so the contrast stays high without the halo that pure white throws on black. An
+  ink-on-paper high-contrast mode is one tap away when you want the opposite.
 - **EPUB only.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF spine
-  decides reading order, chapter anchors are exact, and malformed files still open.
+  decides reading order, chapter anchors are exact, and malformed files still open. Chapter
+  content is read with [Jsoup](https://jsoup.org/), so a converter's placeholder images and
+  doubled titles never reach the page.
 - **Images worth opening.** Tap an illustration for a full screen viewer built on
   [Telephoto](https://github.com/saket/telephoto): pinch zoom from 1x to 5x, panning that keeps
   its momentum when you let go, zoom that stays anchored on the spot you touched, and a flick
@@ -76,12 +79,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.4 (versionCode 56) |
+| Version | 1.2.5 (versionCode 57) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.0 MB |
-| SHA-256 | `71f55bbe7443c02d7969095d2ea866cbce3c73ea4c25aaf4f89646b768e900a4` |
+| Size | 12.2 MB |
+| SHA-256 | `d036758afabbed58b12dc262c7bfb512a5fade4f66bff33c5e1e5b5e5bc8f791` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -144,6 +147,8 @@ bump, signing, checksums, the site update and the GitHub release.
 │       │   ├── MainActivity.kt          library host, navigation, volume keys
 │       │   ├── SplashActivity.kt        splash → main
 │       │   ├── GBookStore.kt            import, EPUB parsing, covers, persistence
+│       │   ├── EpubText.kt             Jsoup XHTML to readable text
+│       │   ├── TextCleanup.kt          one-time repair of imported text
 │       │   ├── Parsed.kt  Book.kt       models and text helpers
 │       │   ├── ChapterProgress.kt       progress model
 │       │   ├── EpubNavigationParser.kt  EPUB 3 nav + EPUB 2 NCX
@@ -173,13 +178,13 @@ versioned APK stays there until it has been tried on a real phone; only then is 
 `docs/assets/apk/` and published. Source files stay grouped by feature under `ui/` rather than
 being reshuffled per release, so package names and imports never break between versions.
 
-Unit tests cover the parts that are easy to get wrong: EPUB navigation parsing, chapter
-progress maths, ratings, pager haptics, and the ZIP backup format.
+Unit tests cover the parts that are easy to get wrong: EPUB text extraction, navigation
+parsing, chapter progress maths, ratings, pager haptics, and the ZIP backup format.
 
 ## Tech
 
 Kotlin · Jetpack Compose · Material 3 · Telephoto (zoom and pan) ·
-MediaSessionCompat (foreground TTS service) · Gson · JUnit.
+MediaSessionCompat (foreground TTS service) · Jsoup (EPUB XHTML) · Gson · JUnit.
 
 `minSdk 26` · `targetSdk 34` · `compileSdk 35` · JVM 17 · Kotlin 2.1.21 · Compose BOM 2025.06.01.
 
@@ -189,6 +194,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.5**: EPUB import runs on Jsoup now. Each chapter is parsed into a real document, the illustrations are anchored first, and then every element that is not reading text is removed at the source: `head`, `script`, `style`, `svg`, `img`, `nav`, `title` and `desc`. Two defects go with them. The object replacement character that converters leave where an image used to be can no longer reach the page at all, so no invisible box sits inside a sentence and TTS never stumbles on one, and a section title that front matter prints twice now survives once. The default reading page is warmer as well: body text is soft off-white `#CFCBC4` on true black `#000000` instead of pure white, which keeps the contrast high while removing the halation that made long sessions tiring, and the spoken sentence is marked with a low-glare violet wash instead of a lit lavender block. Books already in the library are repaired once on launch, with the reading position, chapter boundaries and illustration anchors moved onto the paragraphs that remain. All 272 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.4**: The reader top bar is one line per row now, and it stays that height. A long book title used to wrap to two lines and get cut off by the bar, so the end of the title was simply unreadable. Title and chapter name are both single line marquees with a 1.2 second pause before they start and a gentle glide, which means a short title sits completely still and only a title wider than the bar moves. The reading percentage stays pinned to the left of the chapter link and never scrolls or shrinks. The bar also stopped naming chapters its own way: the top bar and the Contents sheet read one shared list, so a book whose contents say "4: The Old House" no longer reads "Chapter 4: The Old House" in the bar and something else one tap away. Separately, the literal "Unknown" lines that appeared beside chapter headings are gone. They came from the converters that produce EPUBs, which write a fallback description onto decorative dividers, either as `alt="Unknown"` on the image or as `<title>Unknown</title>` on the SVG wrapper around it, and the wrapper title sat in the body where the metadata pass never looked. Both are now dropped at the source, a fallback description is never stored as an image description, and a one time migration rewrites books already in the library while moving the reading position, chapter boundaries and illustration anchors onto the paragraphs that remain. All 257 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

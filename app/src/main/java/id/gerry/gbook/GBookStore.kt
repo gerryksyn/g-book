@@ -40,9 +40,10 @@ class GBookStore(private val context: Context) : LibraryState {
     val libraryRevision = MutableStateFlow(0L)
 
     // Books imported before v0.9.1 stored paragraph indexes from a regex that split after
-    // abbreviations. The text file itself is unchanged, so remap those indexes once instead of
-    // forcing a re-import that would lose reading progress. The work touches every paragraph of
-    // every book, so it must never run on the thread that is drawing the launch screen.
+    // abbreviations. Later releases added two text cleanups on top of that remap. The text files
+    // themselves are unchanged by the first, so indexes are remapped once instead of forcing a
+    // re-import that would lose reading progress. The work touches every paragraph of every book,
+    // so it must never run on the thread that is drawing the launch screen.
     init { startLibraryMigrations() }
 
     // ---- presentation prefs -----------------------------------------------------------
@@ -113,7 +114,7 @@ class GBookStore(private val context: Context) : LibraryState {
     override fun books(): List<Book> = synchronized(BOOKS_LOCK) { epubLibraryBooks(readBooksLocked()) }
 
     /**
-     * Starts the one-time remap on a background thread.
+     * Starts the one-time migrations on a background thread.
      *
      * The constructor is called from the main activity and the playback service, so no parser
      * work can happen here. A process-wide guard prevents duplicate migration threads from both
@@ -123,25 +124,28 @@ class GBookStore(private val context: Context) : LibraryState {
     private fun startLibraryMigrations() {
         val paragraphPending = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0) < PARAGRAPH_PARSER_VERSION_CURRENT
         val placeholderPending = prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) < PLACEHOLDER_TEXT_VERSION_CURRENT
-        if (!paragraphPending && !placeholderPending) {
+        val cleanupPending = prefs.getInt(TEXT_CLEANUP_VERSION, 0) < TEXT_CLEANUP_VERSION_CURRENT
+        if (!paragraphPending && !placeholderPending && !cleanupPending) {
             Log.i(TAG, "Library migrations already current")
             return
         }
-        if (!PARAGRAPH_MIGRATION_STARTED.compareAndSet(false, true)) {
+        if (!LIBRARY_MIGRATION_STARTED.compareAndSet(false, true)) {
             Log.i(TAG, "Library migration already running")
             return
         }
         Log.i(TAG, "Starting library migrations in background")
         Thread {
             try {
-                // Order matters: the placeholder cleanup works in the current paragraph index
-                // space, so the splitter remap has to land first.
+                // Order matters: the text cleanups work in the current paragraph index space, so
+                // the splitter remap has to land first, and the placeholder pass before the
+                // character cleanup because both rewrite the same file.
                 if (paragraphPending) migrateParagraphParser()
                 if (placeholderPending) migratePlaceholderText()
+                if (cleanupPending) migrateTextCleanup()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
-                PARAGRAPH_MIGRATION_STARTED.set(false)
+                LIBRARY_MIGRATION_STARTED.set(false)
             }
         }.apply {
             name = "gbook-library-migration"
@@ -224,18 +228,66 @@ class GBookStore(private val context: Context) : LibraryState {
      * Runs after [migrateParagraphParser] because it works in the current paragraph index space.
      * The text file is rewritten and every stored index is pushed through the same map, so the
      * reading position, the chapter boundaries and the illustration anchors keep pointing at the
-     * words they pointed at before. A book with nothing to remove is left untouched, which also
-     * makes an interrupted run safe to repeat.
+     * words they pointed at before.
      */
-    private fun migratePlaceholderText() {
-        if (prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) >= PLACEHOLDER_TEXT_VERSION_CURRENT) return
+    private fun migratePlaceholderText() = migrateLibraryText(
+        versionKey = PLACEHOLDER_TEXT_VERSION,
+        versionCurrent = PLACEHOLDER_TEXT_VERSION_CURRENT,
+        label = "Placeholder cleanup"
+    ) { rawText, _ ->
+        val cleaned = PlaceholderParagraphs.clean(rawText)
+        if (cleaned.removed == 0) {
+            null
+        } else {
+            TextRewrite(cleaned.text, cleaned.paragraphs, cleaned::index)
+        }
+    }
+
+    /**
+     * Removes object replacement characters and doubled section headings from books imported
+     * before v1.2.5, which are the two shapes the Jsoup extractor no longer produces.
+     *
+     * A section starts where a chapter starts, plus the beginning of the book, so a repeated line
+     * of dialogue in the middle of a chapter is never touched.
+     */
+    private fun migrateTextCleanup() = migrateLibraryText(
+        versionKey = TEXT_CLEANUP_VERSION,
+        versionCurrent = TEXT_CLEANUP_VERSION_CURRENT,
+        label = "Text cleanup"
+    ) { rawText, book ->
+        val sectionStarts = book.chapters.mapTo(HashSet()) { it.startParagraph }.apply { add(0) }
+        val cleaned = TextCleanup.clean(rawText, sectionStarts)
+        if (!cleaned.changed) {
+            null
+        } else {
+            TextRewrite(cleaned.text, cleaned.paragraphs, cleaned::index)
+        }
+    }
+
+    /** One book's rewritten text plus the map back onto the paragraph indexes it used to have. */
+    private class TextRewrite(val text: String, val oldParagraphs: Int, val index: (Int) -> Int)
+
+    /**
+     * Rewrites every book's stored text with [transform], one book at a time.
+     *
+     * The version flag is written only after every book has been visited, and a book whose
+     * transform returns null is left exactly as it was, so an interrupted run simply repeats on
+     * the next launch. One book is committed at a time rather than holding the whole library in
+     * memory as rewritten copies.
+     */
+    private fun migrateLibraryText(
+        versionKey: String,
+        versionCurrent: Int,
+        label: String,
+        transform: (String, Book) -> TextRewrite?
+    ) {
+        if (prefs.getInt(versionKey, 0) >= versionCurrent) return
         val startedAt = System.currentTimeMillis()
         val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
-        var cleaned = 0
+        var rewritten = 0
         stored.forEach { book ->
-            val updated = runCatching { migrateBookPlaceholderText(book) }.getOrDefault(book)
+            val updated = runCatching { migrateBookText(book, transform) }.getOrDefault(book)
             if (updated == book) return@forEach
-            // One book at a time: the whole library is not held in memory as rewritten copies.
             val committed = synchronized(BOOKS_LOCK) {
                 writeBooksLocked(
                     readBooksLocked().map { if (it.id == book.id) updated else it },
@@ -243,49 +295,45 @@ class GBookStore(private val context: Context) : LibraryState {
                 )
             }
             if (committed) {
-                cleaned++
+                rewritten++
             } else {
-                Log.w(TAG, "Placeholder cleanup not saved for ${book.id}")
+                Log.w(TAG, "$label not saved for ${book.id}")
             }
         }
-        Log.i(
-            TAG,
-            "Placeholder cleanup rewrote $cleaned book(s) in ${System.currentTimeMillis() - startedAt}ms"
-        )
-        prefs.edit().putInt(PLACEHOLDER_TEXT_VERSION, PLACEHOLDER_TEXT_VERSION_CURRENT).apply()
-        if (cleaned > 0) libraryRevision.value++
+        Log.i(TAG, "$label rewrote $rewritten book(s) in ${System.currentTimeMillis() - startedAt}ms")
+        prefs.edit().putInt(versionKey, versionCurrent).apply()
+        if (rewritten > 0) libraryRevision.value++
     }
 
     /**
-     * Rewrites one book's stored text without its placeholder lines.
+     * Rewrites one book's stored text and moves its indexes onto the paragraphs that remain.
      *
      * The text file is written first and the new indexes are only reported when that write
      * landed, so a failure leaves the book exactly as it was rather than pointing at paragraphs
      * that no longer exist.
      */
-    private fun migrateBookPlaceholderText(book: Book): Book {
+    private fun migrateBookText(book: Book, transform: (String, Book) -> TextRewrite?): Book {
         val file = File(book.textPath)
         val rawText = runCatching { file.readText() }.getOrNull() ?: return book
-        val cleanedText = PlaceholderParagraphs.clean(rawText)
-        if (cleanedText.removed == 0) return book
-        if (runCatching { file.writeText(cleanedText.text) }.isFailure) return book
+        val rewrite = transform(rawText, book) ?: return book
+        if (runCatching { file.writeText(rewrite.text) }.isFailure) return book
 
-        val paragraphCount = paragraphRanges(cleanedText.text).size.coerceAtLeast(1)
+        val paragraphCount = paragraphRanges(rewrite.text).size.coerceAtLeast(1)
         val oldParagraph = book.currentParagraph.coerceAtLeast(0)
-        val newParagraph = cleanedText.index(oldParagraph)
+        val newParagraph = rewrite.index(oldParagraph)
         val positionMoved = newParagraph != oldParagraph
         val chapters = book.chapters.map { chapter ->
-            val start = cleanedText.index(chapter.startParagraph)
-            val end = cleanedText.index(chapter.endParagraph).coerceAtLeast(start)
+            val start = rewrite.index(chapter.startParagraph)
+            val end = rewrite.index(chapter.endParagraph).coerceAtLeast(start)
             chapter.copy(startParagraph = start, endParagraph = end)
         }
         // An illustration anchored past the last paragraph sat at the end of the book; keep it
         // there instead of letting the clamp pull it above the final paragraph.
         val images = book.images.map { image ->
-            if (image.paragraphIndex >= cleanedText.paragraphs) {
+            if (image.paragraphIndex >= rewrite.oldParagraphs) {
                 image.copy(paragraphIndex = paragraphCount - 1, placement = ImagePlacement.After)
             } else {
-                image.copy(paragraphIndex = cleanedText.index(image.paragraphIndex))
+                image.copy(paragraphIndex = rewrite.index(image.paragraphIndex))
             }
         }
         return book.copy(
@@ -677,7 +725,12 @@ class GBookStore(private val context: Context) : LibraryState {
             return null
         }
 
-        val text = normalizeText(parsed.rawText).ifBlank { "G-Book could not extract readable text from this file." }
+        // Final guard: no object replacement character may reach the stored text, whatever path
+        // produced it. The reader and TTS both read this file directly.
+        val text = normalizeText(parsed.rawText)
+            .let(EpubText::stripObjectReplacement)
+            .trim()
+            .ifBlank { "G-Book could not extract readable text from this file." }
         val paragraphCount = splitParagraphs(text).size.coerceAtLeast(1)
         val textFile = File(booksDir, "$id.txt").apply { writeText(text) }
 
@@ -724,11 +777,12 @@ class GBookStore(private val context: Context) : LibraryState {
 
             /**
              * Turns one XHTML document into paragraphs plus the images that sit between them.
-             * The markers only exist here: the stored text never contains them.
+             * Image anchors are recorded first, then Jsoup removes the elements that never hold
+             * prose. The markers only exist here: the stored text never contains them.
              */
             fun extract(sourceHtml: String): Pair<EpubDocumentText, List<EpubImageRef>> {
                 val marked = EpubImages.mark(sourceHtml)
-                val text = normalizeText(stripHtml(marked.html))
+                val text = normalizeText(EpubText.toText(marked.html))
                 return EpubImages.split(text) to marked.refs
             }
 
@@ -765,9 +819,9 @@ class GBookStore(private val context: Context) : LibraryState {
             entries.firstOrNull { it.name.endsWith(".opf", true) }?.let { opfEntry ->
                 val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
                 title = Regex("<dc:title[^>]*>([\\s\\S]*?)</dc:title>", RegexOption.IGNORE_CASE)
-                    .find(opf)?.groupValues?.get(1)?.let(::stripHtml)
+                    .find(opf)?.groupValues?.get(1)?.let(EpubText::plainText)
                 author = Regex("<dc:creator[^>]*>([\\s\\S]*?)</dc:creator>", RegexOption.IGNORE_CASE)
-                    .find(opf)?.groupValues?.get(1)?.let(::stripHtml)
+                    .find(opf)?.groupValues?.get(1)?.let(EpubText::plainText)
 
                 // Resolve the cover the way real EPUBs declare it: the OPF <metadata>
                 // carries <meta name="cover" content="<manifest-id>"/> which maps, through
@@ -1034,7 +1088,7 @@ class GBookStore(private val context: Context) : LibraryState {
         ).find(source) ?: return documentStart
         // Markers are not paragraphs in the stored text, so measure the prefix without them.
         val prefix = EpubImages.stripMarkers(source.substring(0, anchor.range.first))
-        val paragraphsBeforeAnchor = splitParagraphs(normalizeText(stripHtml(prefix))).size
+        val paragraphsBeforeAnchor = splitParagraphs(normalizeText(EpubText.toText(prefix))).size
         return documentStart + paragraphsBeforeAnchor
     }
 
@@ -1060,21 +1114,16 @@ class GBookStore(private val context: Context) : LibraryState {
     /**
      * Best-effort chapter name for a spine document that has no TOC entry.
      *
-     * Publishers put the chapter name in different places, so several are tried in order of how
+     * Publishers put the chapter name in different places, so Jsoup reads them in order of how
      * likely they are to be the real heading: an `<h1>`–`<h3>`, the document `<title>`, then the
      * first `<h4>`–`<h6>`. A `<title>` is often the book name rather than the chapter name, so
      * it is only used when there is no heading at all.
      */
     private fun extractChapterTitle(html: String, index: Int): String {
-        val candidates = mutableListOf<String>()
-        listOf("h[1-3]", "title", "h[4-6]").forEach { tag ->
-            Regex("<($tag)\\b[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
-                .findAll(html)
-                .forEach { match -> candidates += stripHtml(match.groupValues[2]).trim() }
-        }
         // "Chapter 001" is no better than "001". Skip ids and bare numbers; keep the first
         // heading that actually names something.
-        candidates.firstOrNull { it.isNotBlank() && !ChapterTitles.isPlaceholder(it) }
+        EpubText.headingCandidates(html)
+            .firstOrNull { !ChapterTitles.isPlaceholder(it) }
             ?.let { return ChapterTitles.normalize(it, index) }
         return "Chapter ${index + 1}"
     }
@@ -1238,8 +1287,11 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when a library imported before the placeholder filter needs its text cleaned. */
         const val PLACEHOLDER_TEXT_VERSION = "placeholder_text_version"
         const val PLACEHOLDER_TEXT_VERSION_CURRENT = 1
+        /** Bumped when a library imported before the Jsoup extractor needs its text repaired. */
+        const val TEXT_CLEANUP_VERSION = "text_cleanup_version"
+        const val TEXT_CLEANUP_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
-        val PARAGRAPH_MIGRATION_STARTED = AtomicBoolean(false)
+        val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
         /** Bound on inline illustrations per book, so a plate-heavy import cannot run away. */

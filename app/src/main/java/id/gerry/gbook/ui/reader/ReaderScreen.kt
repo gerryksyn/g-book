@@ -181,6 +181,8 @@ import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookDialogShape
 import id.gerry.gbook.ui.theme.GBookMotion
+import id.gerry.gbook.ui.theme.ReaderHighlights
+import id.gerry.gbook.ui.theme.readerHighlights
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -415,8 +417,10 @@ internal fun ReaderScreen(
     var service by remember { mutableStateOf<ReaderPlaybackService?>(null) }
     val playback by ReaderPlaybackService.state.collectAsState()
 
-    val accent = MaterialTheme.colorScheme.primary
-    val ink = if (settings.highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
+    val accent = GBookColors.ReaderAccent
+    // Warm off-white on true black: the default page for every reader, no toggle required.
+    val ink = if (settings.highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
+    val highlights = remember(settings.highContrast) { readerHighlights(settings.highContrast) }
     // Same AMOLED shell as every sheet and dialog in the app, from one token.
     val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else GBookColors.SheetSurface
 
@@ -1215,7 +1219,7 @@ internal fun ReaderScreen(
                             serif = settings.serif,
                             centered = settings.centered,
                             ink = ink,
-                            highlightColor = Color(0xFFCDB7FF),
+                            highlights = highlights,
                             activeSentenceIndex = if (activePara == i) playback.activeSentence else -1,
                             sentenceIndex = sentenceIndex,
                             paraLower = paragraphLower(i, sentenceIndex),
@@ -1513,9 +1517,9 @@ private fun LoadingPage(
     fill: Float,
     exiting: Boolean
 ) {
-    val fg = if (highContrast) Color(0xFF17171A) else Color(0xFFE8E0EC)
+    val fg = if (highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
     val sub = if (highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
-    val accent = if (highContrast) Color(0xFF17171A) else Color(0xFFCDB7FF)
+    val accent = if (highContrast) Color(0xFF17171A) else GBookColors.ReaderAccent
     val reduceMotion = rememberReduceMotion()
 
     // No entrance fade: the first frame after a tap must already show the title and the icon.
@@ -2043,7 +2047,7 @@ private fun ParagraphItem(
     serif: Boolean,
     centered: Boolean,
     ink: Color,
-    highlightColor: Color,
+    highlights: ReaderHighlights,
     activeSentenceIndex: Int,
     sentenceIndex: SentenceIndex,
     paraLower: Int,
@@ -2227,13 +2231,12 @@ private fun ParagraphItem(
         ) {
             // TTS highlight first, then the selection overlay on top of it. Both are addressed in
             // the display string, which is the text Compose actually lays out.
-            val displayText = remember(lines, activeRange, selectionDisplayRange, highlightColor, ink) {
+            val displayText = remember(lines, activeRange, selectionDisplayRange, highlights) {
                 buildParagraphText(
                     paragraph = lines.text,
                     activeRange = activeRange,
                     selection = selectionDisplayRange,
-                    ink = ink,
-                    highlightColor = highlightColor
+                    highlights = highlights
                 )
             }
             Text(
@@ -2458,27 +2461,26 @@ private suspend fun revealSentence(
  * Builds one paragraph's styled text.
  *
  * Two independent layers, applied in order so the later one wins:
- *  1. the TTS highlight for the sentence currently being spoken (unchanged from v0.7.0);
+ *  1. the TTS highlight for the sentence currently being spoken;
  *  2. the free-form selection highlight, which is an arbitrary character range and may start or
  *     end mid-word, mid-line, or in a different paragraph.
  *
- * The selection colours flip with the paper colour: on the black reading page a translucent
- * purple wash keeps light ink readable, while on the white high-contrast page it uses solid
- * light violet with dark ink so the highlighted words never lose contrast.
+ * Both layers come from [ReaderHighlights], which is resolved once for the paper in use: a violet
+ * wash under warm off-white on the black page, and a pale violet block under dark ink on the
+ * white high-contrast page. Neither layer ever paints a colour that fights the ink around it.
  */
 private fun buildParagraphText(
     paragraph: String,
     activeRange: IntRange?,
     selection: IntRange?,
-    ink: Color,
-    highlightColor: Color
+    highlights: ReaderHighlights
 ) = buildAnnotatedString {
     append(paragraph)
 
     if (activeRange != null && activeRange.first >= 0 && activeRange.last < paragraph.length) {
         // Always paint the whole active sentence so next/previous sentence movement is clean.
         addStyle(
-            SpanStyle(color = Color(0xFF1B1022), background = highlightColor),
+            SpanStyle(color = highlights.activeInk, background = highlights.active),
             activeRange.first,
             activeRange.last + 1
         )
@@ -2488,12 +2490,8 @@ private fun buildParagraphText(
         val from = selection.first.coerceIn(0, paragraph.length)
         val to = (selection.last + 1).coerceIn(0, paragraph.length)
         if (to > from) {
-            val darkPaper = ink.luminance() < 0.5f
             addStyle(
-                SpanStyle(
-                    background = if (darkPaper) highlightColor.copy(alpha = 0.45f) else Color(0xFFD9C9FF),
-                    color = if (darkPaper) Color(0xFFFFFDFF) else Color(0xFF1B1022)
-                ),
+                SpanStyle(background = highlights.selection, color = highlights.selectionInk),
                 from,
                 to
             )
@@ -2714,9 +2712,9 @@ private fun TopBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fg = if (settings.highContrast) Color(0xFF17171A) else Color(0xFFF3EDF7)
+    val fg = if (settings.highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
     val sub = if (settings.highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = GBookColors.ReaderAccent
 
     Surface(color = chromeBg, modifier = modifier.fillMaxWidth()) {
         Row(

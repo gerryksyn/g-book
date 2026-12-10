@@ -25,8 +25,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 56
-        versionName = "1.2.4"
+        versionCode = 57
+        versionName = "1.2.5"
         testInstrumentationRunner = "id.gerry.gbook.SentenceInstrumentation"
     }
 
@@ -77,6 +77,10 @@ dependencies {
     implementation("me.saket.telephoto:zoomable:0.19.0")
     implementation("me.saket.telephoto:flick:0.19.0")
     implementation("com.google.code.gson:gson:2.10.1")
+    // EPUB content documents are XHTML. Jsoup parses them into a real DOM so the extractor can
+    // remove non-reading elements structurally instead of with regular expressions. Java 8
+    // bytecode, no Android-incompatible API above minSdk 26.
+    implementation("org.jsoup:jsoup:1.24.1")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

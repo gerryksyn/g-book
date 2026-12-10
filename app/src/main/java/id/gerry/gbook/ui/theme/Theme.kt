@@ -21,9 +21,10 @@ import androidx.compose.ui.unit.sp
  *
  * Two rules drive the whole palette:
  *
- *  1. The *reading page* stays true AMOLED black (#000000). Nothing in this file is allowed to
- *     leak into the reader's paper colour — an OLED reader gets real black there, which saves
- *     battery and keeps contrast maximal for the text that matters.
+ *  1. The *reading page* stays true AMOLED black (#000000) with warm off-white ink (#CFCBC4).
+ *     Nothing in this file is allowed to leak into the reader's paper colour — an OLED reader
+ *     gets real black there, which saves battery and keeps contrast maximal for the text that
+ *     matters — and the ink is deliberately not pure white, which would halo against it.
  *  2. Everything *around* the reading page is a modern dark surface: a charcoal-to-deep-violet
  *     gradient backdrop with layered, slightly lighter surfaces on top. Pure black chrome with
  *     flat black cards reads as "unfinished"; layered surfaces give the UI depth without turning
@@ -75,6 +76,72 @@ object GBookColors {
 
     /** The one surface that must never change: the reading page. */
     val ReaderPaper = Color(0xFF000000)
+
+    /**
+     * Reading ink: a warm soft off-white, never pure white.
+     *
+     * `#FFFFFF` on true black is the highest contrast a screen can draw, and that is the problem.
+     * The eye reads the edge of a white glyph on black as a halo, and after a few pages the page
+     * itself looks like it is vibrating. `#CFCBC4` keeps a warm cast, drops the glare, and still
+     * measures about 13:1 against `#000000`, which is far above the 7:1 that large body text
+     * needs. It is the default for every reader, new or upgrading, with no toggle to find.
+     */
+    val ReaderInk = Color(0xFFCFCBC4)
+
+    /**
+     * The sentence being spoken: a violet wash rather than a lit block.
+     *
+     * The old highlight painted pale lavender behind dark text, which turned the one sentence the
+     * eye is following into the brightest thing on the screen. A deep tint keeps the page dark,
+     * marks the sentence clearly against the black around it, and holds about 10:1 against
+     * [ReaderHighlightInk].
+     */
+    val ReaderHighlight = Color(0xFF3E3557)
+    val ReaderHighlightInk = Color(0xFFF2EEE7)
+
+    /** A free-form selection sits one step lighter than the spoken-sentence wash. */
+    val ReaderSelection = Color(0xFF574A78)
+    val ReaderSelectionInk = Color(0xFFF4F0EA)
+
+    /**
+     * Reader chrome accent: the app's lavender, dimmed for a black page.
+     *
+     * Icons and controls sit on near-black surfaces in the reader, where the full-strength accent
+     * is a small bright light next to the text. This tone still clears 8:1 on the chrome surface,
+     * so it stays legible without pulling the eye off the page.
+     */
+    val ReaderAccent = Color(0xFFB7A8D6)
+}
+
+/** The two highlight layers the reader paints, resolved for the paper currently in use. */
+internal data class ReaderHighlights(
+    val active: Color,
+    val activeInk: Color,
+    val selection: Color,
+    val selectionInk: Color
+)
+
+/**
+ * Highlight colours for the current paper.
+ *
+ * The high-contrast page is white paper with near-black ink, so the dark wash used on the AMOLED
+ * page would read as a hole in the page. It gets a pale violet block with dark ink instead, which
+ * is the same relationship the two colours have on black.
+ */
+internal fun readerHighlights(highContrast: Boolean): ReaderHighlights = if (highContrast) {
+    ReaderHighlights(
+        active = Color(0xFFE4D9FF),
+        activeInk = Color(0xFF1B1022),
+        selection = Color(0xFFCDBBF5),
+        selectionInk = Color(0xFF1B1022)
+    )
+} else {
+    ReaderHighlights(
+        active = GBookColors.ReaderHighlight,
+        activeInk = GBookColors.ReaderHighlightInk,
+        selection = GBookColors.ReaderSelection,
+        selectionInk = GBookColors.ReaderSelectionInk
+    )
 }
 
 // Modern dark scheme: layered charcoal/violet surfaces with the original purple accent.

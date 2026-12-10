@@ -17,14 +17,11 @@ internal data class EpubDocumentText(val paragraphs: List<String>, val images: L
  *
  * ## The approach
  *
- * EPUB content is XHTML, and `Html.fromHtml` already does the hard part well: it decodes entities,
- * collapses markup and turns block tags into line breaks. Rewriting that parser to also track
- * images would risk regressing the text of every book already in the library.
- *
- * Instead each `<img>` is swapped for a private-use marker before the existing
- * `stripHtml` / [splitParagraphs] pipeline runs. The text comes out exactly as before, with a
- * marker where the illustration was. Splitting on the markers then yields paragraphs plus the
- * paragraph index each image should be drawn before, which is the only thing the reader needs.
+ * Illustration anchors are found before anything else touches the document, because the DOM pass
+ * in [EpubText] deliberately removes every `<img>` and `<svg>`. Each `<img>` / `<image>` is swapped
+ * for a private-use marker, so the paragraph it sat in keeps a placeholder at exactly that spot.
+ * Splitting on the markers afterwards yields the paragraphs plus the paragraph index each image
+ * should be drawn before, which is the only thing the reader needs.
  *
  * Markers are invisible in every text surface because they only exist during import. They are
  * removed from the stored text, so TTS never speaks them and the share cards never show them.
@@ -69,6 +66,10 @@ internal object EpubImages {
     /** Removes every marker, used when a prefix of a document has to be measured. */
     fun stripMarkers(text: String): String = MARKER.replace(text, " ")
 
+    /** The markers found in [text], in order, used to rescue anchors out of a stripped wrapper. */
+    fun markersIn(text: String): String =
+        if (text.indexOf(OPEN) < 0) "" else MARKER.findAll(text).joinToString("") { it.value }
+
     /**
      * Splits marked text into paragraphs and image anchors.
      *
@@ -106,10 +107,18 @@ internal object EpubImages {
         return EpubDocumentText(paragraphs, images)
     }
 
-    /** Keeps real prose and drops blank blocks and converter placeholder text. */
+    /**
+     * Keeps real prose and drops blank blocks, converter placeholder text and a title a converter
+     * printed twice at the top of the document.
+     *
+     * Dropping the duplicate here rather than after the split keeps the illustration anchors
+     * correct: a paragraph that never entered the list never shifted the ones below it.
+     */
     private fun addParagraph(out: MutableList<String>, block: String) {
         val trimmed = block.trim()
         if (trimmed.isEmpty() || PlaceholderParagraphs.isPlaceholder(trimmed)) return
+        val atSectionStart = out.size < EpubText.SECTION_HEADING_WINDOW
+        if (atSectionStart && EpubText.isDuplicateHeading(out.lastOrNull(), trimmed)) return
         out += trimmed
     }
 }

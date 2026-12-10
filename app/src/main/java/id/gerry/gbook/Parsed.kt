@@ -1,6 +1,5 @@
 package id.gerry.gbook
 
-import android.text.Html
 import id.gerry.gbook.ui.reader.TextSentences
 
 // ---- Parsed import results --------------------------------------------------
@@ -169,46 +168,6 @@ internal fun normalizeText(text: String): String = text
     .replace(Regex("[ \\t]+"), " ")
     .replace(Regex("\\n{3,}"), "\n\n")
     .trim()
-
-/**
- * Strips HTML tags, scripts, styles and document metadata down to readable plain text.
- *
- * `<head>` has to go as well as `<script>` and `<style>`. It holds `<title>`, and `Html.fromHtml`
- * renders that text, so every EPUB chapter used to begin with a duplicate of its own title as a
- * body paragraph.
- *
- * `<title>` and `<desc>` are removed on their own as well, not only inside `<head>`. A decorative
- * divider is often wrapped in inline SVG whose wrapper carries `<title>Unknown</title>`; that
- * element sits in the body, so the head pass never saw it and the converter's placeholder was
- * printed as a paragraph right beside the chapter heading. Neither element ever holds prose.
- */
-internal fun stripHtml(value: String): String = Html.fromHtml(
-    prepareHtml(value),
-    Html.FROM_HTML_MODE_LEGACY
-).toString().trim()
-
-/**
- * The markup pass that runs before the platform parser: drops non-readable elements and turns
- * block ends into blank lines. Split out from [stripHtml] so the rules can be tested on the JVM,
- * where Android's `Html` parser is not available.
- */
-internal fun prepareHtml(value: String): String = value
-    .replace(NON_READABLE_MARKUP, " ")
-    .replace(BLOCK_END, "$0\n\n")
-
-/**
- * Elements that never contain readable prose.
- *
- * `<title>` and `<desc>` are listed separately from `<head>` because SVG wrappers put them in the
- * body. A `<head>` block is matched as a whole first so its `<style>` text cannot survive.
- */
-private val NON_READABLE_MARKUP = Regex(
-    "<script[\\s\\S]*?</script>|<style[\\s\\S]*?</style>|<head[\\s\\S]*?</head>|" +
-        "<title[^>]*>[\\s\\S]*?</title>|<desc[^>]*>[\\s\\S]*?</desc>",
-    RegexOption.IGNORE_CASE
-)
-
-private val BLOCK_END = Regex("</(p|div|h[1-6]|li|blockquote|br)>", RegexOption.IGNORE_CASE)
 
 internal fun queryName(context: android.content.Context, uri: android.net.Uri): String {
     context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
