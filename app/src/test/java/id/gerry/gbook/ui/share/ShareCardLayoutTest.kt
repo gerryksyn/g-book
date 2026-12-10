@@ -1,7 +1,10 @@
 package id.gerry.gbook.ui.share
 
+import id.gerry.gbook.Book
+import id.gerry.gbook.ratingScore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -159,10 +162,42 @@ class ShareCardLayoutTest {
         assertTrue("rating left the safe zone", stars.insideSafeZone())
         assertTrue("rating was not under the badge", stars.top > requireNotNull(unrated.badge).bottom)
         assertTrue("rating touched the identity block", stars.bottom < rated.title.top)
-        assertEquals(unrated.title.top, rated.title.top, 0f)
+        // v1.2.0: the empty band collapses instead of leaving a dead gap under the pill.
+        assertTrue(rated.title.top > unrated.title.top)
+        assertEquals(requireNotNull(unrated.badge).bottom + 36f, unrated.title.top, 0f)
+        assertEquals(requireNotNull(rated.badge).bottom + 102f, rated.title.top, 0f)
         assertEquals(requireNotNull(unrated.body).bottom, requireNotNull(rated.body).bottom, 0f)
         assertTrue(unrated.contentInsideSafeZone())
         assertTrue(rated.contentInsideSafeZone())
+    }
+
+    @Test
+    fun aSelectedRatingReachesTheExportedCardLayout() {
+        fun book(rating: Float?) = Book(
+            id = "b", title = "A Book", author = "Writer", format = "EPUB",
+            textPath = "/text.txt", coverPath = null, rating = rating
+        )
+
+        // This is the exact handoff the Canvas exporter and the Compose preview both use. The
+        // v1.1.9 exporter called storyLayout() without it and exported an empty gap.
+        val rated = book(4.5f)
+        val ratedValue = finishedStoryRating(rated)
+        assertEquals(4.5f, ratedValue ?: -1f, 0f)
+        val ratedLayout = storyLayout(StoryCardKind.Finished, rated = ratedValue != null)
+        assertNotNull(ratedLayout.rating)
+        assertEquals("4.5", ratingScore(ratedValue))
+        assertTrue(ratedLayout.contentInsideSafeZone())
+
+        val unratedValue = finishedStoryRating(book(null))
+        assertEquals(null, unratedValue)
+        val unratedLayout = storyLayout(StoryCardKind.Finished, rated = unratedValue != null)
+        assertEquals(null, unratedLayout.rating)
+        assertTrue(unratedLayout.contentInsideSafeZone())
+
+        // A corrupt stored value still renders as a valid half-star card.
+        val clamped = finishedStoryRating(book(9.7f))
+        assertEquals(5f, clamped ?: -1f, 0f)
+        assertNotNull(storyLayout(StoryCardKind.Finished, rated = clamped != null).rating)
     }
 
     @Test

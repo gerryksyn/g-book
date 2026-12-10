@@ -43,10 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -75,7 +73,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import id.gerry.gbook.ui.library.LibraryScreen
 import id.gerry.gbook.ui.library.LibraryTopBar
-import id.gerry.gbook.ui.library.RatingBar
+import id.gerry.gbook.ui.library.ReviewSheet
 import id.gerry.gbook.CoverImageLoader
 import id.gerry.gbook.InlineImageLoader
 import id.gerry.gbook.ui.HapticStyle
@@ -361,7 +359,7 @@ private fun AppHost(
     // Review dialog (Feature 5): when sharing a Finished book, let the user write
     // a short review that gets baked into the share graphic.
     reviewShareTarget?.let { target ->
-        ReviewDialog(
+        ReviewSheet(
             book = target,
             onDismiss = { reviewShareTarget = null },
             onShare = { review, rating ->
@@ -903,88 +901,3 @@ private fun ImportCategoryDialog(
     )
 }
 
-/**
- * Dialog for rating and reviewing a finished book before sharing it.
- *
- * The star row sits directly above the review box so the two pieces of the review are entered in
- * one place. Both the rating and the review text are baked into the share graphic and saved on the
- * book, so the next share starts from the same values.
- */
-@Composable
-private fun ReviewDialog(
-    book: Book,
-    onDismiss: () -> Unit,
-    onShare: (String?, Float?) -> Unit
-) {
-    var reviewText by remember { mutableStateOf(book.review.orEmpty()) }
-    var rating by remember { mutableStateOf(book.rating) }
-    GBookDialog(
-        onDismissRequest = onDismiss,
-        // Dialog type is deliberately NOT the page-heading scale. AlertDialog's title uses
-        // `titleLarge`, which v0.7.5 raised to 26sp for page headings. Inside a phone-width dialog
-        // that wrapped "Share your review" onto two lines and made the whole sheet look like a
-        // splash screen. These are the app's standard body sizes instead: a dialog is a form, not
-        // a heading, and it should read at the same weight as the rest of the UI.
-        title = {
-            Text(
-                "Rate and review",
-                style = MaterialTheme.typography.titleMedium
-            )
-        },
-        text = {
-            Column {
-                Text(
-                    "How was \"${book.title}\"? Tap or drag across the stars for half-star steps.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
-                RatingBar(rating = rating, onChange = { rating = it })
-                Spacer(Modifier.height(12.dp))
-                TextField(
-                    value = reviewText,
-                    onValueChange = { reviewText = it },
-                    placeholder = {
-                        Text(
-                            "Write your review",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
-                    maxLines = 6
-                )
-            }
-        },
-        // Three actions do not fit on one line at the enlarged v0.7.5 type scale: AlertDialog's
-        // button row would clip "Skip review" to "Skip Revie" because the two dismiss buttons
-        // were laid out end-to-end beside Share. Stacking them in a full-width column gives each
-        // label the whole dialog width, so nothing can truncate regardless of font scale.
-        confirmButton = {
-            Column(Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = rememberHapticAction(HapticStyle.Medium) {
-                        onShare(reviewText.takeIf { it.isNotBlank() }, rating)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Share", maxLines = 1)
-                }
-                TextButton(
-                    onClick = rememberLightHapticAction { onShare(null, rating) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Skip review", maxLines = 1)
-                }
-                TextButton(
-                    onClick = rememberLightHapticAction(onDismiss),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Cancel", maxLines = 1)
-                }
-            }
-        },
-        dismissButton = null
-    )
-}

@@ -1,5 +1,8 @@
 package id.gerry.gbook.ui.share
 
+import id.gerry.gbook.Book
+import id.gerry.gbook.snapRating
+
 /**
  * Geometry for the three Instagram Story cards, in canvas pixels on a 1080x1920 canvas.
  *
@@ -156,6 +159,16 @@ internal object StoryCopy {
     const val QuoteCaption = "YOUR HIGHLIGHT"
     const val ReviewLabel = "MY REVIEW"
 }
+
+/**
+ * The one rating value the finished card renders.
+ *
+ * Both the Canvas exporter and the Compose preview call this before they ask for [storyLayout], so
+ * a selected rating can never be dropped by a default `rated = false` argument. It also snaps the
+ * stored value one last time, which keeps an old or hand-edited book from producing a star that is
+ * neither full nor half.
+ */
+internal fun finishedStoryRating(book: Book): Float? = snapRating(book.rating)
 
 /** Status line for the progress and quote cards. */
 internal fun storyStatusLabel(finished: Boolean): String =
@@ -322,13 +335,12 @@ internal fun storyLayout(kind: StoryCardKind, rated: Boolean = false): StoryLayo
                 bottom = badgeTop + 56f
             )
             // The rating occupies the band directly under the badge. When the book is unrated
-            // the band collapses to empty space: no placeholder, no "Finished reading" line.
+            // the band collapses entirely: the title moves up into it instead of leaving a dead
+            // gap under the pill.
             val rating = if (rated) {
                 StoryBox(ContentLeft, badge.bottom + 18f, ContentRight, badge.bottom + 66f)
             } else null
-            // Identity stays at the same height either way, so the card does not jump when a
-            // rating is added to a book that was shared before.
-            val titleTop = badge.bottom + 102f
+            val titleTop = if (rated) badge.bottom + 102f else badge.bottom + 36f
             val title = StoryBox(ContentLeft, titleTop, ContentRight, titleTop + 120f)
             val author = StoryBox(ContentLeft, title.bottom + 8f, ContentRight, title.bottom + 46f)
             val labelTop = author.bottom + 38f

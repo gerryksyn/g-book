@@ -433,9 +433,9 @@
           with inline images you can zoom, free, offline, and it never asks for an account.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="assets/apk/G-Book-v1.1.9.apk" download>
+          <a class="btn btn-primary" href="assets/apk/G-Book-v1.2.0.apk" download>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-            Download APK &middot; v1.1.9
+            Download APK &middot; v1.2.0
           </a>
           <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.1-1.47-1.1-1.47-.9-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.88 1.52 2.34 1.08 2.9.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.9-1.29 2.74-1.02 2.74-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
@@ -443,7 +443,7 @@
           </a>
         </div>
         <div class="meta">
-          <span class="chip"><b>v1.1.9</b> &middot; code 51</span>
+          <span class="chip"><b>v1.2.0</b> &middot; code 52</span>
           <span class="chip">Android <b>8.0+</b></span>
           <span class="chip"><b>12.0 MB</b> &middot; offline</span>
           <span class="chip">EPUB only</span>
@@ -659,13 +659,13 @@
           <h2>Install it in a minute</h2>
           <div class="ver">
             <span class="badge">Latest</span>
-            <b>v1.1.9</b>
-            <span style="color:var(--muted);font-size:.9em">versionCode 51</span>
+            <b>v1.2.0</b>
+            <span style="color:var(--muted);font-size:.9em">versionCode 52</span>
           </div>
           <div class="cta" style="margin-top:0">
-            <a class="btn btn-primary" href="assets/apk/G-Book-v1.1.9.apk" download>
+            <a class="btn btn-primary" href="assets/apk/G-Book-v1.2.0.apk" download>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-              Download G-Book-v1.1.9.apk
+              Download G-Book-v1.2.0.apk
             </a>
             <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book/releases/latest" rel="noopener">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 3.4H13L3.6 12.8a2 2 0 0 0 0 2.8l5.8 5.8a2 2 0 0 0 2.8 0l9.4-9.4V4.4a1 1 0 0 0-1-1Z"/><circle cx="16.4" cy="7.6" r="1.3"/></svg>
@@ -680,7 +680,7 @@
           </ul>
           <div class="sha">
             SHA-256
-            <code>38fcdab05512a7bace15d788dcaa0f3c522477d37a950e4114fd70f0ca0e9558</code>
+            <code>9f641f81547201f6e303e7b15bf16becee883caa3c846fc2fde7d633033466b5</code>
           </div>
         </div>
         <div>
@@ -717,7 +717,11 @@
       </div>
       <div class="log">
         <div class="log-item reveal">
-          <h3>v1.1.9<small>latest</small></h3>
+          <h3>v1.2.0<small>latest</small></h3>
+          <p>The finished share card now draws the selected rating. The Canvas exporter was asking the layout planner for a card without stars, so the exported PNG showed a gap even though the preview showed the score. Both renderers now read the same snapshotted rating and the same layout decision, with warm gold stars, a charcoal empty track and the numeric score inline. The Rate and review popup is now a full-width AMOLED bottom sheet with a compact header, a fixed-height star row and readout row, a spacious elevated review field, and Share, Skip and Cancel in one balanced action row. One stable pointer block handles tap and drag, ticks only when the snapped half-star value changes, and never resizes the sheet mid gesture. Library category swiping now pre-composes the neighbouring pages, interpolates the tab indicator from the pager offset fraction, and ticks the moment the target page changes rather than after the animation settles. All 221 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.</p>
+        </div>
+        <div class="log-item reveal">
+          <h3>v1.1.9</h3>
           <p>Restoring a ZIP now brings the library back on screen immediately. File entries are read whatever order manifest.json arrives in, every book file path is rebuilt against the current app's books directory, and the library is committed durably before settings are applied. The restore no longer clears the library it just wrote, and it reports the exact book and file counts or a specific reason for failure. Finished books can now be rated from half a star to five stars in the share dialog, by tapping either half of a star or dragging across the row. The score is saved on the book, travels in the backup, appears in Book Details and is drawn as crisp half-filled stars on the finished story card. The card no longer repeats "Finished reading" under the FINISHED pill. All 218 JVM tests pass, including a cross-directory restore with a visible library state and rating layout checks with and without a score. The signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.</p>
         </div>
         <div class="log-item reveal">

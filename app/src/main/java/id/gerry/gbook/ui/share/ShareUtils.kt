@@ -25,6 +25,8 @@ import id.gerry.gbook.readingProgress
 import id.gerry.gbook.bookIsComplete
 import id.gerry.gbook.ratingScore
 import id.gerry.gbook.snapRating
+import id.gerry.gbook.ui.theme.RatingStarEmptyArgb
+import id.gerry.gbook.ui.theme.RatingStarGoldArgb
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -361,7 +363,11 @@ private fun drawFinishedPanel(
     book: Book,
     review: String?
 ) {
-    val layout = storyLayout(StoryCardKind.Finished)
+    // The rating must be decided before the layout is built. Passing the default `rated = false`
+    // here is exactly what made v1.1.9 export a gap with no stars even though the preview showed
+    // them. finishedStoryRating() is shared with the preview so the two cannot drift apart.
+    val rating = finishedStoryRating(book)
+    val layout = storyLayout(StoryCardKind.Finished, rated = rating != null)
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
 
@@ -388,7 +394,7 @@ private fun drawFinishedPanel(
     // "Finished reading" used to sit here directly under the FINISHED pill. It was pure
     // repetition: the badge already says it. The space now belongs to the rating when there is
     // one, and collapses to clean empty space when there is not.
-    layout.rating?.let { box -> drawStoryRating(canvas, box, book.rating) }
+    layout.rating?.let { box -> drawStoryRating(canvas, box, rating) }
     drawStoryIdentity(canvas, book, layout)
 
     // The review block is drawn whenever the reader wrote one, independently of the finished
@@ -442,7 +448,7 @@ private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
     val gap = 12f
     val score = ratingScore(rating).orEmpty()
     val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ACCENT
+        color = RatingStarGoldArgb
         textSize = 42f
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
@@ -467,21 +473,21 @@ private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
 /** One outlined star with its left [fill] fraction painted in the accent colour. */
 private fun drawStoryStar(canvas: Canvas, centerX: Float, centerY: Float, radius: Float, fill: Float) {
     val star = storyStarPath(centerX, centerY, radius)
-    canvas.drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF554A60.toInt() })
+    canvas.drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = RatingStarEmptyArgb })
     if (fill > 0f) {
         canvas.save()
         canvas.clipPath(star)
         canvas.drawRect(
             centerX - radius, centerY - radius,
             centerX - radius + radius * 2f * fill, centerY + radius,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = RatingStarGoldArgb }
         )
         canvas.restore()
     }
     canvas.drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = 0x99CDB7FF.toInt()
+        color = RatingStarGoldArgb
     })
 }
 

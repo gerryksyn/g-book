@@ -1,10 +1,13 @@
 package id.gerry.gbook.ui.library
 
+import androidx.compose.ui.graphics.Color
 import id.gerry.gbook.MaxRating
 import id.gerry.gbook.MinRating
 import id.gerry.gbook.ratingReadout
 import id.gerry.gbook.ratingScore
 import id.gerry.gbook.snapRating
+import id.gerry.gbook.ui.theme.RatingStarEmpty
+import id.gerry.gbook.ui.theme.RatingStarGold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -61,6 +64,37 @@ class RatingTest {
         assertEquals(5.0f, ratingFromOffset(1000f, width))
         assertEquals(0.5f, ratingFromOffset(-20f, width))
         assertNull(ratingFromOffset(10f, 0f))
+    }
+
+    @Test
+    fun aHapticFiresOnlyWhenTheSnappedValueActuallyChanges() {
+        // A drag can deliver many pointer events inside one half-star cell. Only the first one
+        // may buzz; the rest must be filtered before they reach the haptic API.
+        assertEquals(null, ratingChange(4.5f, 4.5f))
+        assertEquals(null, ratingChange(null, null))
+        assertEquals(4.5f, ratingChange(null, 4.5f))
+        assertEquals(4.5f, ratingChange(4f, 4.5f))
+        assertEquals(5f, ratingChange(4.5f, 5f))
+
+        val width = 250f
+        var last: Float? = null
+        var haptics = 0
+        (0..width.toInt()).forEach { x ->
+            val candidate = ratingFromOffset(x.toFloat(), width)
+            ratingChange(last, candidate)?.let { changed ->
+                last = changed
+                haptics++
+            }
+        }
+        // Ten half-star values across the row, never more than one pulse per cell.
+        assertEquals(10, haptics)
+        assertEquals(5f, last)
+    }
+
+    @Test
+    fun theStarColoursMatchTheAmoledSpec() {
+        assertEquals(Color(0xFFF5C451), RatingStarGold)
+        assertEquals(Color(0xFF3E3A47), RatingStarEmpty)
     }
 
     @Test

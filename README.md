@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.1.9.apk](docs/assets/apk/G-Book-v1.1.9.apk) · 12.0 MB · Android 8.0+
+**Download:** [G-Book-v1.2.0.apk](docs/assets/apk/G-Book-v1.2.0.apk) · 12.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -76,12 +76,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.1.9 (versionCode 51) |
+| Version | 1.2.0 (versionCode 52) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.0 MB |
-| SHA-256 | `38fcdab05512a7bace15d788dcaa0f3c522477d37a950e4114fd70f0ca0e9558` |
+| SHA-256 | `9f641f81547201f6e303e7b15bf16becee883caa3c846fc2fde7d633033466b5` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -189,6 +189,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.0**: The finished share card now draws the selected rating. The Canvas exporter was asking the layout planner for a card without stars, so the exported PNG showed a gap even though the preview showed the score. Both renderers now read the same snapshotted rating and the same layout decision, with warm gold stars, a charcoal empty track and the numeric score inline. The Rate & review popup is now a full-width AMOLED bottom sheet with a compact header, a fixed-height star row and readout row, a spacious elevated review field, and Share, Skip and Cancel in one balanced action row. One stable pointer block handles tap and drag, ticks only when the snapped half-star value changes, and never resizes the sheet mid gesture. Library category swiping now pre-composes the neighbouring pages, interpolates the tab indicator from the pager offset fraction, and ticks the moment the target page changes rather than after the animation settles. All 221 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.1.9**: Restoring a ZIP now brings the library back on screen immediately. File entries are read whatever order `manifest.json` arrives in, every book file path is rebuilt against the current app's books directory, and the library is committed durably before settings are applied. The restore no longer clears the library it just wrote, and it reports the exact book and file counts or a specific reason for failure. Finished books can now be rated from half a star to five stars in the share dialog, by tapping either half of a star or dragging across the row. The score is saved on the book, travels in the backup, appears in Book Details and is drawn as crisp half-filled stars on the finished story card. The card no longer repeats "Finished reading" under the FINISHED pill. All 218 JVM tests pass, including a cross-directory restore with a visible library state and rating layout checks with and without a score. The signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

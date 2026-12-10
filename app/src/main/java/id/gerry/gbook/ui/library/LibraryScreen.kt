@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabPosition
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,7 +101,9 @@ import id.gerry.gbook.ui.theme.GBookBottomSheet
 import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookMotion
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Library content surface with swipeable category tabs.
@@ -133,21 +139,20 @@ internal fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val hapticView = LocalView.current
 
-    // Exactly one pulse per page change, and none when the screen first appears.
-    //
-    // v0.7.5 fix: this used to key on `currentPage`, which (a) fired once on first composition —
-    // so returning to Library from Stats buzzed a second time on top of the tab's own pulse —
-    // and (b) fired again on top of the Tab's click pulse. Watching `settledPage` and comparing
-    // against the previous value gives one pulse for a swipe and one for a tap, never two, and
-    // keeps the pulse on the click for consistency across all three tabs.
-    var lastSettledPage by remember { mutableStateOf(pagerState.settledPage) }
+    // The pulse belongs to the moment the finger commits to a new category, not to the end of
+    // the settle animation. targetPage flips as soon as the swipe passes the halfway point, so
+    // snapshotFlow on it feels instant at 120Hz. lastHapticPage also suppresses the second pulse
+    // a tab tap would otherwise produce when targetPage changes.
+    var lastHapticPage by remember { mutableStateOf(pagerState.targetPage) }
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            if (page != lastSettledPage) {
-                lastSettledPage = page
-                hapticView.performHaptic(HapticStyle.Toggle)
+        snapshotFlow { pagerState.targetPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (page != lastHapticPage) {
+                    lastHapticPage = page
+                    hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
             }
-        }
     }
 
     // Book details bottom sheet.
@@ -205,36 +210,25 @@ internal fun LibraryScreen(
                 val stats = libraryStats(books)
                 categories.map { category -> libraryTabLabel(category, stats) }
             }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val tabFontSize = rememberTabLabelSize(tabLabels, maxWidth, categories.size)
-                TabRow(
-                    selectedTabIndex = pagerState.currentPage,
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.primary
-                ) {
-                    categories.forEachIndexed { index, _ ->
-                        Tab(
-                            selected = pagerState.currentPage == index,
-                            // No haptic here: the settled-page effect above owns the pulse, so a
-                            // tap produces exactly one buzz instead of two.
-                            onClick = {
-                                scope.launch { pagerState.animateScrollToPage(index) }
-                            },
-                            text = {
-                                TabLabel(
-                                    text = tabLabels[index],
-                                    selected = pagerState.currentPage == index,
-                                    fontSize = tabFontSize
-                                )
-                            }
-                        )
-                    }
+            CategoryTabRow(
+                pagerState = pagerState,
+                categories = categories,
+                tabLabels = tabLabels,
+                onSelect = { index ->
+                    // Tap feedback is immediate. Marking the page first stops the targetPage
+                    // flow from buzzing a second time when the animation starts.
+                    lastHapticPage = index
+                    hapticView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    scope.launch { pagerState.animateScrollToPage(index) }
                 }
-            }
+            )
 
             // Swipeable pages.
             HorizontalPager(
                 state = pagerState,
+                // Keep both neighbours composed, so a fast swipe never has to build a book grid
+                // on the animation frame it becomes visible.
+                beyondViewportPageCount = 1,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val category = categories[page]
@@ -258,6 +252,77 @@ internal fun LibraryScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 118.dp)
+        )
+    }
+}
+
+// ---- Pager tab row -----------------------------------------------------------
+
+/**
+ * Tab row whose indicator follows the pager fraction, not just the settled page.
+ *
+ * This is its own composable so the per-frame reads of [PagerState.currentPageOffsetFraction]
+ * recompose only the tab row. Putting them in LibraryScreen would rebuild the pager and its book
+ * grids on every animation frame, which is exactly what made fast swipes feel sticky.
+ */
+@Composable
+private fun CategoryTabRow(
+    pagerState: PagerState,
+    categories: List<BookCategory>,
+    tabLabels: List<String>,
+    onSelect: (Int) -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val tabFontSize = rememberTabLabelSize(tabLabels, maxWidth, categories.size)
+        TabRow(
+            selectedTabIndex = pagerState.currentPage,
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.primary,
+            indicator = { tabPositions -> PagerTabIndicator(pagerState, tabPositions) }
+        ) {
+            categories.forEachIndexed { index, _ ->
+                Tab(
+                    selected = pagerState.currentPage == index,
+                    onClick = { onSelect(index) },
+                    text = {
+                        TabLabel(
+                            text = tabLabels[index],
+                            selected = pagerState.currentPage == index,
+                            fontSize = tabFontSize
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+/** A single underline interpolated between tab positions, so it tracks the finger 1:1. */
+@Composable
+private fun PagerTabIndicator(state: PagerState, tabPositions: List<TabPosition>) {
+    if (tabPositions.isNotEmpty()) {
+        val current = state.currentPage.coerceIn(tabPositions.indices)
+        val fraction = state.currentPageOffsetFraction
+        val neighbour = when {
+            fraction > 0f -> current + 1
+            fraction < 0f -> current - 1
+            else -> current
+        }.coerceIn(tabPositions.indices)
+        val progress = abs(fraction)
+        // TabPosition edges are Dp; Compose's lerp has no Dp overload in this version.
+        val start = tabPositions[current].left +
+            (tabPositions[neighbour].left - tabPositions[current].left) * progress
+        val end = tabPositions[current].right +
+            (tabPositions[neighbour].right - tabPositions[current].right) * progress
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .wrapContentSize(Alignment.BottomStart)
+                .offset(x = start)
+                .width(end - start)
+                .height(3.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.primary)
         )
     }
 }

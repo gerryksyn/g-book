@@ -11,6 +11,18 @@ import androidx.compose.ui.unit.Dp
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** Warm muted gold used for filled and half-filled stars in the sheet and on the story card. */
+internal val RatingStarGold = Color(0xFFF5C451)
+
+/** Muted charcoal used for the stars that are not part of the rating. */
+internal val RatingStarEmpty = Color(0xFF3E3A47)
+
+/** Canvas-side spelling of [RatingStarGold], for the exported PNG. */
+internal const val RatingStarGoldArgb = 0xFFF5C451.toInt()
+
+/** Canvas-side spelling of [RatingStarEmpty], for the exported PNG. */
+internal const val RatingStarEmptyArgb = 0xFF3E3A47.toInt()
+
 /**
  * Star geometry shared by the rating control and the story-card preview.
  *

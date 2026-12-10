@@ -43,8 +43,9 @@ import id.gerry.gbook.R
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.bookIsComplete
 import id.gerry.gbook.ratingScore
-import id.gerry.gbook.snapRating
 import id.gerry.gbook.ui.theme.GBookColors
+import id.gerry.gbook.ui.theme.RatingStarEmpty
+import id.gerry.gbook.ui.theme.RatingStarGold
 import id.gerry.gbook.ui.theme.drawStar
 
 /**
@@ -76,10 +77,12 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     val finished = bookIsComplete(book, progress)
     // Built once per card kind: the geometry never changes, so recomposing for a new percentage
     // must not rebuild it.
-    val layout = remember(finished, book.rating) {
+    // Same helper as the Canvas exporter, so the preview cannot show stars the PNG omits.
+    val rating = finishedStoryRating(book)
+    val layout = remember(finished, rating) {
         storyLayout(
             kind = if (finished) StoryCardKind.Finished else StoryCardKind.Progress,
-            rated = book.rating != null
+            rated = rating != null
         )
     }
 
@@ -178,7 +181,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 }
                 // No "Finished reading" line: the badge already says it. Only a real rating
                 // draws here; otherwise the band is empty.
-                layout.rating?.let { box -> StoryStars(box, book.rating, accent) }
+                layout.rating?.let { box -> StoryStars(box, rating) }
                 StoryIdentity(book, layout)
                 val reviewBody = (review?.takeIf { it.isNotBlank() } ?: book.review.orEmpty()).trim()
                 if (reviewBody.isNotEmpty()) {
@@ -227,8 +230,8 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
  * fills and the numeric score land in the same place in the preview and in the exported image.
  */
 @Composable
-private fun StoryStars(box: StoryBox, rating: Float?, accent: Color) {
-    val value = snapRating(rating) ?: return
+private fun StoryStars(box: StoryBox, rating: Float?) {
+    val value = rating ?: return
     Row(
         modifier = Modifier
             .offset(x = p(box.left), y = p(box.top))
@@ -245,8 +248,8 @@ private fun StoryStars(box: StoryBox, rating: Float?, accent: Color) {
                     centerY = size.height / 2f,
                     radius = radius,
                     fill = (value - index).coerceIn(0f, 1f),
-                    filled = accent,
-                    empty = Color(0xFF554A60),
+                    filled = RatingStarGold,
+                    empty = RatingStarEmpty,
                     outlineWidth = p(2f).toPx()
                 )
             }
@@ -254,7 +257,7 @@ private fun StoryStars(box: StoryBox, rating: Float?, accent: Color) {
         Spacer(Modifier.width(p(20f)))
         Text(
             text = ratingScore(value).orEmpty(),
-            color = accent,
+            color = RatingStarGold,
             fontSize = (42f * PREVIEW_SCALE).sp,
             fontFamily = FontFamily.Serif,
             fontWeight = FontWeight.Bold
