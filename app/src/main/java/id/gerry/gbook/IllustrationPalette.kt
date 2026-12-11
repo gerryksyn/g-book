@@ -19,8 +19,8 @@ internal object IllustrationPalette {
     /** Muted ink on the white high-contrast page. */
     const val CAPTION_INK_CONTRAST_ARGB = 0xFF45454DL
 
-    /** Caption type is a shade quieter than body type, but never small enough to strain. */
-    const val CAPTION_SIZE_SCALE = 0.86f
+    /** Caption type is about 85% of body size, quieter without becoming hard to read. */
+    const val CAPTION_SIZE_SCALE = 0.85f
 
     /** Caption hugs the image above it: tighter top gap, ordinary gap below. */
     const val CAPTION_TOP_SPACE_SCALE = 0.08f

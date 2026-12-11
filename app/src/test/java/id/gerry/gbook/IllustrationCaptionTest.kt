@@ -126,6 +126,7 @@ class IllustrationCaptionTest {
                 IllustrationPalette.CAPTION_INK_CONTRAST_ARGB, 0xFFFFFFFFL
             ) >= 4.5
         )
+        assertEquals(0.85f, IllustrationPalette.CAPTION_SIZE_SCALE, 0f)
         assertNull(IllustrationPalette.backdropArgb(false))
         assertEquals(
             IllustrationPalette.ALPHA_BACKDROP_ARGB,

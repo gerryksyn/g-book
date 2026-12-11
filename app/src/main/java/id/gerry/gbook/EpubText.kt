@@ -62,18 +62,40 @@ internal object EpubText {
 
     /** Standard figcaption semantics and the class names publishers use instead of the tag. */
     private val CAPTION_CLASSES = setOf(
-        "caption", "cap", "figcap", "fig-caption", "figure-caption", "image-caption",
-        "img-caption", "credit"
+        "caption", "cap", "figcap", "fcap", "figc", "fig-caption", "fig-cap",
+        "figure-caption", "image-caption", "img-caption", "img-cap", "plate-caption",
+        "illus", "credit"
     )
 
-    /** Classes that hold only the figure number, for example `9.` or `Fig. 9`. */
+    /** Classes that hold only a figure number or label, for example `9.` or `Fig. 9`. */
     private val FIGURE_NUMBER_CLASSES = setOf(
-        "fignum", "fig-num", "fig-number", "figure-number", "number", "label"
+        "fign", "fignum", "fig-num", "fig-number", "figure-number", "number", "label"
     )
 
-    /** A short block that is nothing but a figure number. */
-    private val FIGURE_NUMBER = Regex(
-        "^(?:fig(?:ure)?\\.?\\s*)?\\d+[.):]?$",
+    /** Wrappers that reliably mean a plate rather than an ordinary section of prose. */
+    private val FIGURE_WRAPPER_CLASSES = setOf(
+        "figure", "fig", "plate", "image", "img", "illustration", "illus"
+    )
+
+    /** Longest block still considered a caption rather than body prose. */
+    private const val MAX_CAPTION_CHARS = 400
+
+    /** Internal attribute set on blocks the caption normaliser has classified. */
+    private const val CAPTION_ATTR = "data-gbook-caption"
+
+    /** A standalone figure number or label, with or without a trailing mark. */
+    private val FIGURE_LABEL = Regex(
+        "^(?:\\d+[.):]?|" +
+            "(?:fig(?:ure)?|plate|map|photo|illustration|illus|diagram|chart|image|table)" +
+            "\\.?\\s+(?:\\d+(?:\\.\\d+)*|[ivxlcdm]+)[.):]?)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** A figure label at the start of a sentence, followed by the description. */
+    private val LEADING_FIGURE_LABEL = Regex(
+        "^(?:\\d+[.):]?|" +
+            "(?:fig(?:ure)?|plate|map|photo|illustration|illus|diagram|chart|image|table)" +
+            "\\.?\\s+(?:\\d+(?:\\.\\d+)*|[ivxlcdm]+)[.):]?)(?=\\s)",
         RegexOption.IGNORE_CASE
     )
 
@@ -124,7 +146,7 @@ internal object EpubText {
     fun annotated(html: String): AnnotatedText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
-        mergeFigureNumbers(document)
+        normalizeCaptions(document)
         document.select(NON_READING_SELECTOR).remove()
         removeFootnoteApparatus(document)
         val out = StringBuilder(html.length / 2)
@@ -233,60 +255,190 @@ internal object EpubText {
     }
 
     /**
-     * Moves a figure number into its caption before any text is collected.
+     * Applies the three caption layers while the DOM is still mutable.
      *
-     * Publishers either put the number in a child span of the caption or in its own sibling block
-     * immediately above it. The latter used to become an orphan paragraph with the illustration
-     * stranded below the number instead of tucked under the caption. Both shapes are normalised
-     * here, before ranges exist, so emphasis and TTS offsets are computed from the merged text.
+     * Every rewrite happens before [walk] records a single offset, so merging a number block into
+     * its description cannot shift chapter bounds, illustration anchors or inline emphasis. Empty
+     * spacers are ignored throughout: publishers put `<p>&nbsp;</p>` between paired blocks.
      */
-    private fun mergeFigureNumbers(document: Document) {
-        document.select("figcaption, p, div").forEach { caption ->
-            if (!isCaptionElement(caption)) return@forEach
-            // A number inside the caption needs a space before the first word of the caption.
+    private fun normalizeCaptions(document: Document) {
+        mergeExplicitFigureNumbers(document)
+        normalizeFigureContainers(document)
+        normalizePostImageCaptions(document)
+    }
+
+    /** Layer 1. Caption semantics in the markup, with a leading number merged into the caption. */
+    private fun mergeExplicitFigureNumbers(document: Document) {
+        document.body()?.select("*")?.forEach { caption ->
+            if (!hasCaptionSemantics(caption)) return@forEach
             caption.children().toList().forEach { child ->
                 if (isFigureNumberElement(child)) {
-                    val number = child.text().trim()
                     val following = child.nextSibling()
-                    val spaced = following !is TextNode || following.wholeText.firstOrNull()?.isWhitespace() != true
-                    child.replaceWith(TextNode(if (spaced) "$number " else number))
+                    if (following !is TextNode || following.wholeText.firstOrNull()?.isWhitespace() != true) {
+                        child.after(TextNode(" "))
+                    }
                 }
             }
-            // A number in the block above the caption is lifted into its first position. Pretty
-            // printed XHTML puts whitespace text nodes between the two elements, so skip those.
             var previous = previousMeaningfulSibling(caption)
             while (previous is Element && isFigureNumberElement(previous)) {
-                val number = previous.text().trim()
-                previous.remove()
-                caption.insertChildren(0, TextNode("$number "))
+                mergeNumberIntoCaption(previous, caption)
                 previous = previousMeaningfulSibling(caption)
             }
         }
     }
 
-    /** Previous sibling that is an element or real text, ignoring pretty-print whitespace. */
+    /**
+     * Layer 2. A figure wrapper with one or two short text blocks is a caption container, even
+     * when the blocks are unclassed or carry generic converter classes. Large containers with
+     * more blocks are left alone because they hold body prose.
+     */
+    private fun normalizeFigureContainers(document: Document) {
+        document.body()?.select("*")?.filter(::isFigureWrapper)?.forEach { wrapper ->
+            val children = meaningfulBlockChildren(wrapper)
+            val blocks = children.filter { !containsMarker(it) }
+            // The plate is one child; at most two short text children belong to it. Anything
+            // longer or more numerous means this is a section wrapper holding body prose.
+            if (blocks.isEmpty() || blocks.size > 2 || blocks.any { !isPlainShortTextBlock(it) }) return@forEach
+            if (blocks.size == 2 && isFigureNumberElement(blocks[0])) {
+                mergeNumberIntoCaption(blocks[0], blocks[1])
+            } else {
+                blocks.forEach(::markCaption)
+            }
+        }
+    }
+
+    /**
+     * Layer 3. Unclassed HTML: an illustration followed by a standalone label and a short
+     * description, or by one short paragraph that already begins with a figure label. Ordinary
+     * prose after a captionless plate is never reclassified.
+     */
+    private fun normalizePostImageCaptions(document: Document) {
+        val body = document.body() ?: return
+        illustrationBlocks(body).forEach { illustration ->
+            if (illustration is Element && isFigureWrapper(illustration)) return@forEach
+            val siblings = meaningfulFollowingNodes(illustration, 2)
+            val first = siblings.firstOrNull() as? Element ?: return@forEach
+            if (containsMarker(first) || !isPlainShortTextBlock(first)) return@forEach
+            val text = first.text().trim()
+            if (leadingFigureLabel(text) != null) {
+                markCaption(first)
+                return@forEach
+            }
+            if (!isFigureNumberText(text)) return@forEach
+            val second = siblings.getOrNull(1) as? Element ?: return@forEach
+            if (!containsMarker(second) && isPlainShortTextBlock(second)) {
+                mergeNumberIntoCaption(first, second)
+            }
+        }
+    }
+
+    /** Moves a number's child nodes, not its flattened text, so emphasis on `9.` survives. */
+    private fun mergeNumberIntoCaption(number: Node, caption: Element) {
+        val nodes = if (number is Element) number.childNodes().toList() else listOf(number)
+        number.remove()
+        caption.insertChildren(0, *(nodes + TextNode(" ")).toTypedArray())
+        markCaption(caption)
+    }
+
+    private fun markCaption(element: Element) {
+        element.attr(CAPTION_ATTR, "1")
+    }
+
+    /** Nodes whose non-marker text is blank, so each plate is one block in the sequence. */
+    private fun illustrationBlocks(root: Element): List<Node> {
+        val result = ArrayList<Node>(4)
+        fun visit(node: Node) {
+            if (node is Element) {
+                if (EpubImages.markersIn(node.wholeText()).isNotEmpty() &&
+                    EpubImages.stripMarkers(node.text()).isBlank()
+                ) {
+                    result.add(node)
+                    return
+                }
+                node.childNodes().forEach { visit(it) }
+            } else if (node is TextNode && EpubImages.markersIn(node.wholeText).isNotEmpty()) {
+                result.add(node)
+            }
+        }
+        visit(root)
+        return result
+    }
+
+    /** Up to [count] following meaningful nodes, skipping empty spacers but stopping at a plate. */
+    private fun meaningfulFollowingNodes(node: Node, count: Int): List<Node> {
+        val result = ArrayList<Node>(count)
+        var cursor = node.nextSibling()
+        while (cursor != null && result.size < count) {
+            when (cursor) {
+                is TextNode -> {
+                    if (EpubImages.markersIn(cursor.wholeText).isNotEmpty()) break
+                    if (!cursor.wholeText.isBlank()) result.add(cursor)
+                }
+                is Element -> {
+                    if (containsMarker(cursor)) break
+                    if (cursor.text().trim().isNotEmpty()) result.add(cursor)
+                }
+            }
+            cursor = cursor.nextSibling()
+        }
+        return result
+    }
+
+    /** Direct children that carry a plate or visible text. Empty spacers never break adjacency. */
+    private fun meaningfulBlockChildren(wrapper: Element): List<Element> =
+        wrapper.children().filter { containsMarker(it) || it.text().trim().isNotEmpty() }
+
+    /** Previous sibling that is an element or real text, ignoring pretty-print and nbsp spacers. */
     private fun previousMeaningfulSibling(element: Element): Node? {
         var node = element.previousSibling()
         while (node is TextNode && node.wholeText.isBlank()) node = node.previousSibling()
         return node
     }
 
+    /** Layer 1 semantics, plus the internal class set by layers 2 and 3. */
+    private fun hasCaptionSemantics(element: Element): Boolean =
+        element.hasAttr(CAPTION_ATTR) || element.normalName() == "figcaption" ||
+            element.hasAttributeValue("type", "role") { value ->
+                value.equals("caption", ignoreCase = true) ||
+                    value.equals("doc-caption", ignoreCase = true)
+            } || hasClass(element, CAPTION_CLASSES)
+
     /** True for `<figcaption>` and for the usual publisher caption classes. */
-    private fun isCaptionElement(element: Element): Boolean =
-        element.normalName() == "figcaption" || hasClass(element, CAPTION_CLASSES)
+    private fun isCaptionElement(element: Element): Boolean = hasCaptionSemantics(element)
 
     /** A figure-number block, never an image or a numbered list item. */
     private fun isFigureNumberElement(element: Element): Boolean {
-        if (!FIGURE_NUMBER.matches(element.text().trim())) return false
-        if (EpubImages.markersIn(element.wholeText()).isNotEmpty()) return false
-        if (element.normalName() == "li") return false
-        return hasClass(element, FIGURE_NUMBER_CLASSES) || element.parent()?.normalName() == "figure"
+        if (element.closest("li") != null) return false
+        if (containsMarker(element)) return false
+        return isFigureNumberText(element.text().trim()) || hasClass(element, FIGURE_NUMBER_CLASSES)
     }
 
-    /** Class token match, so `fig-caption` and `caption-title` both count as captions. */
+    private fun isFigureNumberText(text: String): Boolean = FIGURE_LABEL.matches(text)
+
+    private fun leadingFigureLabel(text: String): String? = LEADING_FIGURE_LABEL.find(text)?.value
+
+    private fun containsMarker(element: Element): Boolean =
+        EpubImages.markersIn(element.wholeText()).isNotEmpty()
+
+    private fun isFigureWrapper(element: Element): Boolean =
+        element.normalName() == "figure" || hasClass(element, FIGURE_WRAPPER_CLASSES)
+
+    /** Short plain text only. Headings, lists and quotations are never caption material. */
+    private fun isPlainShortTextBlock(element: Element): Boolean {
+        val tag = element.normalName()
+        if (tag in HEADING_TAGS || tag == "li" || tag == "ul" || tag == "ol" ||
+            tag == "blockquote" || tag == "hr"
+        ) return false
+        if (isQuoteClass(element) || isSceneBreakWrapper(element)) return false
+        if (element.selectFirst("h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote") != null) return false
+        val text = element.text().trim()
+        return text.isNotEmpty() && text.length <= MAX_CAPTION_CHARS
+    }
+
+    /** Class token match, including publisher compounds such as `plate-caption` and `calibre5`. */
     private fun hasClass(element: Element, names: Set<String>): Boolean =
         element.className().split(WHITESPACE).any { token ->
-            names.any { name -> token.equals(name, ignoreCase = true) || token.startsWith(name, ignoreCase = true) }
+            names.any { name -> token.contains(name, ignoreCase = true) }
         }
 
     /** Standard publisher class names that mean a quotation, whatever tag wraps them. */

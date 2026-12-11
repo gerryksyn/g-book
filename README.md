@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.9.apk](docs/assets/apk/G-Book-v1.2.9.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.3.0.apk](docs/assets/apk/G-Book-v1.3.0.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.9 (versionCode 61) |
+| Version | 1.3.0 (versionCode 62) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.2 MB |
-| SHA-256 | `7d814f45d3371e9048670c80d73af7a88373bcf80157f282eced3f661aa78839` |
+| SHA-256 | `7e99e44119e54548ff3af98d7943de5085c6a975c3265f3682e6cf0c89433f35` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -200,6 +200,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.3.0**: Numbered captions now merge across the messy markup real EPUBs use. Extraction recognises `figcaption`, `epub:type="caption"`, `role="doc-caption"` and the common publisher caption classes, then scopes short text inside `figure`, `.figure`, `.image` and `.plate` wrappers. For plain unclassed HTML it merges an illustration followed by a standalone figure number and a short description, and it styles single short paragraphs that begin with a recognised label. Empty `&nbsp;` spacers no longer break the pair. Labels include plain numbers plus `Fig.`, `Figure`, `Plate`, `Map`, `Photo`, `Illustration`, `Illus.`, `Diagram`, `Chart`, `Image` and `Table`, with Arabic, chapter-dotted and Roman numbering. The merge happens in the DOM before offsets exist, so emphasis on both halves, TTS offsets, the illustration above the caption and every later image anchor stay exact. Headings, list items, blockquotes, scene breaks, long prose and unprefixed prose are never reclassified. Captions render at 85% of body size in muted ink that clears WCAG AA on both palettes, with a tight top gap and a clean bottom gap, and they stay in the normal TTS flow. No new migration was added, so books with the old split caption shape need a fresh EPUB import. Full ZIP backup and restore were audited end to end. New backups use portable paths and include every cover, EPUB and plate regardless of filename; older backups with absolute paths and missing semantic fields still restore. Restore streams into a staging directory, validates entries, sizes and book references, then swaps files into place and commits the library, so a corrupt or truncated archive leaves the existing library untouched. Zip-slip paths, unexpected entries and missing directories are handled defensively. All 342 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
 **1.2.9**: Numbered figure captions in books such as the Oxford Very Short Introductions now have their illustrations above them. The audit found four ways a valid plate could disappear, and all four are fixed. Hrefs are resolved against the chapter's own directory with URI dot-segment rules, with queries and fragments stripped, percent escapes decoded, case-insensitive ZIP lookup and an OPF manifest fallback. The marker pass now reads Jsoup attributes by local name, so it catches `img src`, SVG `image href` and `image xlink:href`, and `object type="image/..." data`, including image-only figure blocks. An inline use of the cover file is no longer thrown away just because the same image is the book cover. Captions use `figcaption` and the common publisher caption classes, and a figure number in its own child block is merged into the caption text so it cannot strand `9.` on a paragraph above the words. CAPTION paragraphs render in smaller, muted ink with a tight gap under the image, and they stay in the normal TTS flow with emphasis, sentence highlight, comfort-zone scrolling and selection intact. Opaque photographs sit directly on true black with rounded corners; only images with an alpha channel get a warm muted backdrop. Sizing is bounded from one shared helper, decoding stays off the main thread with a bounded cache, and the audit found no debug logs, dead helpers or per-frame allocations on the reading path. Existing libraries get a one time pass under `illustration_caption_version`, which re-reads the stored EPUB, saves recovered plates under separate filenames, and moves reading position, chapter bounds and image anchors through the shared remapper. CAPTION roles and illustration assets round-trip through SharedPreferences and full ZIP backups. All 331 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 

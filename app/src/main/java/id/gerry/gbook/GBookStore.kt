@@ -796,7 +796,7 @@ class GBookStore(private val context: Context) : LibraryState {
     fun exportFullBackup(output: java.io.OutputStream, onProgress: (Int, Int) -> Unit = { _, _ -> }) {
         val snapshot = books()
         val manifest = BackupManifest(
-            books = snapshot,
+            books = portableBooksForBackup(snapshot),
             settings = preferenceSnapshot(),
             files = archivedFilesFor(snapshot, ::epubPath),
             sessions = sessionCount()
