@@ -10,7 +10,9 @@ package id.gerry.gbook
  */
 
 /** Visual role of one stored paragraph. BODY is the default for every unannotated paragraph. */
-internal enum class ParagraphStyle { BODY, HEADING, BLOCKQUOTE, SCENE_BREAK, LIST_ITEM }
+internal enum class ParagraphStyle {
+    BODY, HEADING, BLOCKQUOTE, SCENE_BREAK, LIST_ITEM, CAPTION
+}
 
 /** Safe inline emphasis, kept as a character range in the original paragraph text. */
 internal enum class InlineEmphasis { ITALIC, BOLD }
@@ -80,6 +82,19 @@ internal data class AnnotatedText(
         )
     }
 
+    /** Caption paragraphs, so the image splitter never mistakes a one-word caption for a fallback. */
+    fun captionTexts(): Set<String> {
+        val ranges = paragraphRanges(text)
+        val styles = semanticsFor(ranges)
+        val captions = HashSet<String>(4)
+        ranges.forEachIndexed { index, range ->
+            if (styles.styleAt(index) == ParagraphStyle.CAPTION) {
+                captions += text.substring(range).trim()
+            }
+        }
+        return captions
+    }
+
     /** Extracted paragraphs with their own style and spans, in reading order. */
     fun semanticParagraphs(): List<SemanticParagraph> {
         val ranges = paragraphRanges(text)
@@ -131,6 +146,7 @@ internal data class AnnotatedText(
             val overlapping = blocks.filter { it.overlaps(range) }
             val style = when {
                 overlapping.any { it.value == ParagraphStyle.SCENE_BREAK } -> ParagraphStyle.SCENE_BREAK
+                overlapping.any { it.value == ParagraphStyle.CAPTION } -> ParagraphStyle.CAPTION
                 overlapping.any { it.value == ParagraphStyle.LIST_ITEM } -> ParagraphStyle.LIST_ITEM
                 overlapping.any { it.value == ParagraphStyle.BLOCKQUOTE } -> ParagraphStyle.BLOCKQUOTE
                 overlapping.any { it.value == ParagraphStyle.HEADING } -> ParagraphStyle.HEADING
@@ -193,6 +209,7 @@ internal data class BookSemantics(
                     ParagraphStyle.BLOCKQUOTE -> 'Q'
                     ParagraphStyle.SCENE_BREAK -> 'S'
                     ParagraphStyle.LIST_ITEM -> 'L'
+                    ParagraphStyle.CAPTION -> 'C'
                 }
             )
             append(run)
@@ -275,6 +292,7 @@ internal data class BookSemantics(
                     'Q' -> ParagraphStyle.BLOCKQUOTE
                     'S' -> ParagraphStyle.SCENE_BREAK
                     'L' -> ParagraphStyle.LIST_ITEM
+                    'C' -> ParagraphStyle.CAPTION
                     else -> {
                         index++
                         continue

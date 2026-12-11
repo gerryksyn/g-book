@@ -18,7 +18,7 @@ internal data class EpubDocumentSemantics(
 internal fun extractEpubDocument(sourceHtml: String): EpubDocumentSemantics {
     val marked = EpubImages.mark(sourceHtml)
     val annotated = EpubText.annotated(marked.html).normalized()
-    val document = EpubImages.split(annotated.text)
+    val document = EpubImages.split(annotated.text, annotated.captionTexts())
     val kept = rangesOfParagraphs(annotated.text, document.paragraphs)
     return EpubDocumentSemantics(document, marked.refs, annotated.keeping(kept))
 }
@@ -62,14 +62,28 @@ internal object EpubLayoutMigration {
 
         val targets = IntArray(old.size) { -1 }
         var cursor = 0
+        var lastMatch = -1
         old.forEachIndexed { index, paragraph ->
+            // The caption pass merges a figure number into its caption, so two old paragraphs can
+            // now be one. If the old words survive inside the paragraph just matched, both saved
+            // positions belong to that same new paragraph instead of drifting to the next one.
+            if (lastMatch >= 0 && newParagraphs[lastMatch].contains(paragraph)) {
+                targets[index] = lastMatch
+                return@forEachIndexed
+            }
             var at = cursor
             while (at < newParagraphs.size && newParagraphs[at] != paragraph) at++
+            if (at == newParagraphs.size) {
+                at = (cursor until newParagraphs.size).firstOrNull {
+                    newParagraphs[it].contains(paragraph)
+                } ?: newParagraphs.size
+            }
             // An unmatched old paragraph must not consume its successor: the removed footnote
             // still has to leave the next prose paragraph available for the following match.
             if (at < newParagraphs.size) {
                 targets[index] = at
                 cursor = at + 1
+                lastMatch = at
             }
         }
         if (targets.all { it < 0 }) return RemappedText.unchanged(oldText, old.size)

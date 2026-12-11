@@ -74,12 +74,7 @@ internal class SampledBitmapLoader(
         BitmapFactory.decodeFile(path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sampleSize = 1
-        if (targetWidth > 0) {
-            while (bounds.outWidth / (sampleSize * 2) >= targetWidth) {
-                sampleSize *= 2
-            }
-        }
+        val sampleSize = ImageSampling.sampleSizeFor(bounds.outWidth, targetWidth)
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize

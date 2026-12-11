@@ -85,7 +85,17 @@ data class BookImage(
 ) {
     /** Width divided by height, or a neutral 3:2 when the size was never recorded. */
     val aspectRatio: Float
-        get() = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 1.5f
+        get() = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else ImageSampling.FALLBACK_RATIO
+
+    /**
+     * True when the stored file carries an alpha channel.
+     *
+     * [ImageFiles.write] saves every opaque plate as JPEG and every plate with transparency as
+     * PNG, so the extension is the persisted alpha flag. Deriving it here keeps old backups and
+     * SharedPreferences records compatible: no new field is needed for a wash to be correct.
+     */
+    val hasTransparency: Boolean
+        get() = path.endsWith(".png", ignoreCase = true)
 }
 
 /** Where an image sits relative to its anchor paragraph. */
@@ -192,7 +202,7 @@ data class Book(
     val savedQuote: String? = null,
     /** Optional whole- or half-star rating, 0.5 to 5.0. Null means the book is unrated. */
     val rating: Float? = null,
-    /** Compact run-length paragraph roles (B body, H heading, Q blockquote, S scene break, L list). */
+    /** Compact run-length paragraph roles (B body, H heading, Q quote, S scene break, L list, C caption). */
     val paragraphStyles: String = "",
     /** Compact per-paragraph character ranges for italics and bold. */
     val inlineSpans: String = "",

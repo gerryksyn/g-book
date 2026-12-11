@@ -1,7 +1,15 @@
 package id.gerry.gbook
 
-/** One `<img>` / `<image>` found in an EPUB document. */
-internal data class EpubImageRef(val src: String, val alt: String)
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
+
+/** One EPUB illustration found in a document. [figure] marks a real plate rather than a decoration. */
+internal data class EpubImageRef(
+    val src: String,
+    val alt: String,
+    val figure: Boolean = false
+)
 
 /** A document whose image tags have been replaced by markers, plus the images they refer to. */
 internal data class EpubMarkedDocument(val html: String, val refs: List<EpubImageRef>)
@@ -15,16 +23,13 @@ internal data class EpubDocumentText(val paragraphs: List<String>, val images: L
 /**
  * Extracts inline illustrations from an EPUB document without disturbing the text pipeline.
  *
- * ## The approach
+ * Illustration anchors are found with Jsoup before anything else touches the document, because
+ * the cleanup pass in [EpubText] deliberately removes `<img>`, `<svg>` and `<object>`. Each image
+ * is swapped for a private-use marker, so the block it sat in keeps a placeholder at exactly that
+ * spot. Splitting on the markers afterwards yields the paragraphs plus the paragraph index each
+ * image should be drawn before.
  *
- * Illustration anchors are found before anything else touches the document, because the DOM pass
- * in [EpubText] deliberately removes every `<img>` and `<svg>`. Each `<img>` / `<image>` is swapped
- * for a private-use marker, so the paragraph it sat in keeps a placeholder at exactly that spot.
- * Splitting on the markers afterwards yields the paragraphs plus the paragraph index each image
- * should be drawn before, which is the only thing the reader needs.
- *
- * Markers are invisible in every text surface because they only exist during import. They are
- * removed from the stored text, so TTS never speaks them and the share cards never show them.
+ * Markers never reach storage: they are removed from the stored text, so TTS never speaks them.
  */
 internal object EpubImages {
 
@@ -33,34 +38,47 @@ internal object EpubImages {
     private const val CLOSE = '\uE001'
 
     private val MARKER = Regex("$OPEN(\\d+)$CLOSE")
+    private val WHITESPACE = Regex("\\s+")
 
-    private val IMAGE_TAG = Regex("<(?:img|image)\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val SRC_ATTRIBUTE = Regex(
-        "\\b(?:xlink:href|src)\\s*=\\s*[\"']([^\"']+)[\"']",
-        RegexOption.IGNORE_CASE
+    /** Classes that wrap a real plate, as opposed to a divider or a tracking pixel. */
+    private val FIGURE_CLASSES = setOf(
+        "figure", "fig", "plate", "illustration", "image", "img", "caption", "figcaption"
     )
-    private val ALT_ATTRIBUTE = Regex("\\balt\\s*=\\s*[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE)
 
-    /** Replaces image tags with markers and records what they pointed at. */
+    /**
+     * Replaces every standard EPUB image tag with a marker and records what it pointed at.
+     *
+     * Three shapes are handled because publishers use all three: `<img src>`; SVG `<image>` with
+     * a raw `href` or a namespaced `xlink:href`; and `<object type="image/..." data>`. Attribute
+     * keys are read from Jsoup's attribute list by local name, so a parser that keeps the prefix
+     * and one that strips it behave the same way.
+     */
     fun mark(html: String): EpubMarkedDocument {
+        val document = Jsoup.parse(html)
         val refs = ArrayList<EpubImageRef>(8)
-        val output = IMAGE_TAG.replace(html) { match ->
-            val tag = match.value
-            val src = SRC_ATTRIBUTE.find(tag)?.groupValues?.get(1)
-            // Inline data URIs and empty sources carry no usable file.
-            if (src.isNullOrBlank() || src.startsWith("data:", ignoreCase = true)) {
-                return@replace " "
+        document.select("img, image, object").forEach { element ->
+            if (element.hasAncestor("head")) {
+                element.remove()
+                return@forEach
             }
-            // A converter's fallback description ("Unknown") is not a description. Storing it
-            // verbatim made the image announce itself as "Unknown" to TalkBack and gave any
-            // text pass that reads `alt` a word to print. Blank here means "no description",
-            // which the reader already renders as "Illustration".
-            val alt = PlaceholderParagraphs.sanitizeAlt(ALT_ATTRIBUTE.find(tag)?.groupValues?.get(1))
+            val src = when (element.normalName()) {
+                "img" -> attributeValue(element, "src")
+                "image" -> attributeValue(element, "href", "xlink:href")
+                else -> objectData(element)
+            }
+            if (src.isNullOrBlank() || src.startsWith("data:", ignoreCase = true)) {
+                element.remove()
+                return@forEach
+            }
+            val fallback = element.selectFirst("title, desc")?.text().orEmpty()
+            val alt = PlaceholderParagraphs.sanitizeAlt(
+                element.attr("alt").ifBlank { fallback }
+            )
             val index = refs.size
-            refs += EpubImageRef(src, alt)
-            "$OPEN$index$CLOSE"
+            refs += EpubImageRef(src, alt, isFigureImage(element))
+            element.replaceWith(TextNode("$OPEN$index$CLOSE"))
         }
-        return EpubMarkedDocument(output, refs)
+        return EpubMarkedDocument(document.body()?.html() ?: document.html(), refs)
     }
 
     /** Removes every marker, used when a prefix of a document has to be measured. */
@@ -73,28 +91,23 @@ internal object EpubImages {
     /**
      * Splits marked text into paragraphs and image anchors.
      *
-     * An image's anchor is the index of the paragraph that follows it, which is exactly where it
-     * sat in the source. An image at the very end of a document anchors at `paragraphs.size`,
-     * which resolves to the next document's first paragraph, or to the end of the book.
-     *
-     * A paragraph that is nothing but an image fallback ("Unknown") is dropped before it is
-     * added. Because an anchor is recorded as the current paragraph count, dropping the
-     * paragraph a divider introduced makes the decoration point at the real text below it,
-     * with no separate renumbering pass.
+     * An image's anchor is the index of the paragraph that follows it. [protected] holds caption
+     * paragraphs: a real caption that happens to be a single short word must survive the
+     * placeholder filter that removes converter fallbacks such as "Unknown".
      */
-    fun split(text: String): EpubDocumentText {
+    fun split(text: String, protected: Set<String> = emptySet()): EpubDocumentText {
         val paragraphs = ArrayList<String>(64)
         val images = ArrayList<EpubAnchoredImage>(8)
         for (block in splitParagraphs(text)) {
             val markers = MARKER.findAll(block).toList()
             if (markers.isEmpty()) {
-                addParagraph(paragraphs, block)
+                addParagraph(paragraphs, block, protected)
                 continue
             }
             var cursor = 0
             for (marker in markers) {
                 val before = block.substring(cursor, marker.range.first)
-                addParagraph(paragraphs, before)
+                addParagraph(paragraphs, before, protected)
                 val refIndex = marker.groupValues[1].toIntOrNull()
                 if (refIndex != null) {
                     // The image is drawn before whatever paragraph comes next.
@@ -102,23 +115,63 @@ internal object EpubImages {
                 }
                 cursor = marker.range.last + 1
             }
-            addParagraph(paragraphs, block.substring(cursor))
+            addParagraph(paragraphs, block.substring(cursor), protected)
         }
         return EpubDocumentText(paragraphs, images)
     }
 
-    /**
-     * Keeps real prose and drops blank blocks, converter placeholder text and a title a converter
-     * printed twice at the top of the document.
-     *
-     * Dropping the duplicate here rather than after the split keeps the illustration anchors
-     * correct: a paragraph that never entered the list never shifted the ones below it.
-     */
-    private fun addParagraph(out: MutableList<String>, block: String) {
+    /** Keeps prose and captions; drops blank blocks, converter placeholders and doubled titles. */
+    private fun addParagraph(
+        out: MutableList<String>,
+        block: String,
+        protected: Set<String>
+    ) {
         val trimmed = block.trim()
-        if (trimmed.isEmpty() || PlaceholderParagraphs.isPlaceholder(trimmed)) return
+        if (trimmed.isEmpty()) return
+        if (trimmed !in protected && PlaceholderParagraphs.isPlaceholder(trimmed)) return
         val atSectionStart = out.size < EpubText.SECTION_HEADING_WINDOW
         if (atSectionStart && EpubText.isDuplicateHeading(out.lastOrNull(), trimmed)) return
         out += trimmed
+    }
+
+    /**
+     * Attribute lookup by local name. Jsoup stores a namespaced attribute either as `href` or as
+     * `xlink:href` depending on how the source was parsed; both spellings end in `href`.
+     */
+    private fun attributeValue(element: Element, vararg localNames: String): String? {
+        element.attributes().forEach { attribute ->
+            val key = attribute.key.lowercase()
+            if (localNames.any { name -> key == name || key.endsWith(":$name") }) {
+                return attribute.value
+            }
+        }
+        return null
+    }
+
+    /** `<object>` is an illustration only when its declared type or filename says so. */
+    private fun objectData(element: Element): String? {
+        val type = attributeValue(element, "type").orEmpty()
+        if (!type.startsWith("image/", ignoreCase = true)) return null
+        return attributeValue(element, "data")
+    }
+
+    /** True when the image sits in a figure-like wrapper and is a real plate. */
+    private fun isFigureImage(element: Element): Boolean {
+        var parent = element.parent()
+        while (parent != null && parent.normalName() != "body") {
+            if (parent.normalName() == "figure") return true
+            if (parent.className().split(WHITESPACE).any { it.lowercase() in FIGURE_CLASSES }) return true
+            parent = parent.parent()
+        }
+        return false
+    }
+
+    private fun Element.hasAncestor(tag: String): Boolean {
+        var parent = parent()
+        while (parent != null) {
+            if (parent.normalName() == tag) return true
+            parent = parent.parent()
+        }
+        return false
     }
 }

@@ -127,7 +127,11 @@ class GBookStore(private val context: Context) : LibraryState {
         val cleanupPending = prefs.getInt(TEXT_CLEANUP_VERSION, 0) < TEXT_CLEANUP_VERSION_CURRENT
         val semanticsPending = prefs.getInt(SEMANTIC_STYLE_VERSION, 0) < SEMANTIC_STYLE_VERSION_CURRENT
         val layoutPending = prefs.getInt(EPUB_LAYOUT_VERSION, 0) < EPUB_LAYOUT_VERSION_CURRENT
-        if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending && !layoutPending) {
+        val illustrationPending =
+            prefs.getInt(ILLUSTRATION_CAPTION_VERSION, 0) < ILLUSTRATION_CAPTION_VERSION_CURRENT
+        if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending &&
+            !layoutPending && !illustrationPending
+        ) {
             Log.i(TAG, "Library migrations already current")
             return
         }
@@ -146,6 +150,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 if (cleanupPending) migrateTextCleanup()
                 if (semanticsPending) migrateSemanticStyles()
                 if (layoutPending) migrateEpubLayout()
+                if (illustrationPending) migrateIllustrationCaptions()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -369,6 +374,69 @@ class GBookStore(private val context: Context) : LibraryState {
     }
 
     /**
+     * One-time illustration and caption pass for books already on disk.
+     *
+     * Earlier imports recorded captions but could miss their plates: a relative href with a query
+     * or different letter case, an SVG `<image href>`, or an inline use of the cover file all left
+     * the caption alone on the page. This pass re-reads the stored EPUB with the hardened resolver,
+     * writes any newly found plate under a separate filename so existing files are never
+     * overwritten, and aligns the new CAPTION roles through [EpubLayoutMigration]. The version
+     * flag is committed with the books in one edit, so an interrupted run simply repeats.
+     */
+    private fun migrateIllustrationCaptions() {
+        if (prefs.getInt(ILLUSTRATION_CAPTION_VERSION, 0) >= ILLUSTRATION_CAPTION_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        var rescued = 0
+        val migrated = stored.map { book ->
+            runCatching {
+                val updated = migrateBookIllustrationCaptions(book)
+                if (updated != book) rescued++
+                updated
+            }.getOrDefault(book)
+        }
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            if (latest != stored) {
+                Log.i(TAG, "Illustration migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(migrated, synchronous = true, markIllustrationVersion = true)
+            }
+        }
+        if (committed) {
+            libraryRevision.value++
+            Log.i(
+                TAG,
+                "Illustration migration complete for $rescued book(s) in " +
+                    "${System.currentTimeMillis() - startedAt}ms"
+            )
+        } else {
+            Log.i(TAG, "Illustration migration deferred to the next launch")
+        }
+    }
+
+    private fun migrateBookIllustrationCaptions(book: Book): Book {
+        if (!isEpubLibraryBook(book)) return book
+        val source = File(epubPath(book))
+        if (!source.isFile) return book
+        val oldText = runCatching { File(book.textPath).readText() }.getOrNull() ?: return book
+        val fresh = runCatching {
+            parseEpub(source, book.id, imageTag = "capimg", extractCoverArt = false)
+        }.getOrNull() ?: return book
+        if (fresh.annotation.text.isBlank()) return book
+
+        val rewrite = EpubLayoutMigration.rewrite(oldText, fresh.annotation)
+        val semantics = fresh.annotation.semanticsMatching(rewrite.text)
+        // The fresh extraction already addresses the repaired text, so old image anchors must not
+        // be carried through the remap; position and chapter bounds still must be.
+        val base = if (rewrite.changed) remapBookIndexes(book.copy(images = emptyList()), rewrite) else book
+        return base
+            .copy(images = clampImageAnchors(fresh.images, rewrite.text))
+            .withSemantics(semantics)
+    }
+
+    /**
      * Rewrites every book's stored text with [transform], one book at a time.
      *
      * The version flag is written only after every book has been visited, and a book whose
@@ -586,7 +654,8 @@ class GBookStore(private val context: Context) : LibraryState {
         synchronous: Boolean,
         markParserVersion: Boolean = false,
         markSemanticVersion: Boolean = false,
-        markLayoutVersion: Boolean = false
+        markLayoutVersion: Boolean = false,
+        markIllustrationVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -644,6 +713,9 @@ class GBookStore(private val context: Context) : LibraryState {
         }
         if (markLayoutVersion) {
             editor.putInt(EPUB_LAYOUT_VERSION, EPUB_LAYOUT_VERSION_CURRENT)
+        }
+        if (markIllustrationVersion) {
+            editor.putInt(ILLUSTRATION_CAPTION_VERSION, ILLUSTRATION_CAPTION_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -889,7 +961,12 @@ class GBookStore(private val context: Context) : LibraryState {
 
     // ---- EPUB -------------------------------------------------------------------------
 
-    private fun parseEpub(file: File, id: String): ParsedEbook {
+    private fun parseEpub(
+        file: File,
+        id: String,
+        imageTag: String = "img",
+        extractCoverArt: Boolean = true
+    ): ParsedEbook {
         var title: String? = null
         var author: String? = null
         var cover: String? = null
@@ -903,7 +980,10 @@ class GBookStore(private val context: Context) : LibraryState {
         ZipFile(file).use { zip ->
             val entries = zip.entries().toList()
             val entriesByName = entries.associateBy { it.name }
+            val entryNames = entries.map { it.name }
             var coverEntryName: String? = null
+            var opfEntryName: String? = null
+            var manifestImageHrefs: List<String> = emptyList()
 
             /**
              * Turns one XHTML document into paragraphs plus the images that sit between them.
@@ -923,21 +1003,35 @@ class GBookStore(private val context: Context) : LibraryState {
                 paragraphStart: Int
             ) {
                 if (document.images.isEmpty()) return
-                val folder = documentPath.substringBeforeLast('/', missingDelimiterValue = "")
-                    .let { if (it.isEmpty()) "" else "$it/" }
                 document.images.forEach { anchored ->
                     if (images.size >= MAX_INLINE_IMAGES) return@forEach
                     val ref = refs.getOrNull(anchored.refIndex) ?: return@forEach
-                    val path = resolveZipPath(folder, decodeEpubHref(ref.src).substringBefore('#'))
-                    // The cover is already shown as the book's artwork.
-                    if (path == coverEntryName) return@forEach
-                    val entry = entriesByName[path] ?: entriesByName[path.removePrefix("./")]
-                        ?: return@forEach
-                    val saved = saveEpubImage(zip, entry, id, imageCounter, savedByEntry) ?: return@forEach
+                    val entryName = EpubPaths.findEntry(
+                        entryNames = entryNames,
+                        baseEntry = documentPath,
+                        href = ref.src,
+                        manifestHrefs = manifestImageHrefs,
+                        opfEntry = opfEntryName
+                    ) ?: return@forEach
+                    // The cover artwork is shown on the shelf. Only its own front page is skipped;
+                    // an inline use of the same plate in a chapter is a real illustration.
+                    val coverDocument = coverEntryName != null &&
+                        (documentPath.contains("cover", true) || documentPath.contains("titlepage", true))
+                    if (coverDocument && entryName.equals(coverEntryName, ignoreCase = true)) return@forEach
+
+                    val minEdge = if (ref.figure) 24 else ImageFiles.MIN_EDGE
+                    val saved = saveEpubImage(
+                        zip, entriesByName.getValue(entryName), id, imageCounter, savedByEntry,
+                        imageTag, minEdge
+                    ) ?: return@forEach
+                    // An illustration at the end of a document belongs after its last paragraph,
+                    // never above the first paragraph of the following chapter.
+                    val atDocumentEnd = anchored.anchor >= document.paragraphs.size
+                    val anchor = paragraphStart + anchored.anchor - if (atDocumentEnd) 1 else 0
                     images += BookImage(
                         path = saved.path,
-                        paragraphIndex = paragraphStart + anchored.anchor,
-                        placement = ImagePlacement.Before,
+                        paragraphIndex = anchor.coerceAtLeast(0),
+                        placement = if (atDocumentEnd) ImagePlacement.After else ImagePlacement.Before,
                         width = saved.width,
                         height = saved.height,
                         alt = ref.alt
@@ -947,6 +1041,8 @@ class GBookStore(private val context: Context) : LibraryState {
 
             entries.firstOrNull { it.name.endsWith(".opf", true) }?.let { opfEntry ->
                 val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
+                opfEntryName = opfEntry.name
+                manifestImageHrefs = EpubPaths.manifestImageHrefs(opf)
                 title = Regex("<dc:title[^>]*>([\\s\\S]*?)</dc:title>", RegexOption.IGNORE_CASE)
                     .find(opf)?.groupValues?.get(1)?.let(EpubText::plainText)
                 author = Regex("<dc:creator[^>]*>([\\s\\S]*?)</dc:creator>", RegexOption.IGNORE_CASE)
@@ -958,7 +1054,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 // The item href is relative to the folder the OPF lives in inside the zip.
                 val coverImageEntry = resolveOpfCover(entries, opfEntry, opf)
                 coverEntryName = coverImageEntry?.name
-                if (coverImageEntry != null) {
+                if (coverImageEntry != null && extractCoverArt) {
                     cover = extractCover(zip, coverImageEntry, id)
                 }
 
@@ -1032,7 +1128,7 @@ class GBookStore(private val context: Context) : LibraryState {
             // Fallback: no OPF or the OPF didn't name a cover — scan for an image whose
             // ZIP path looks like a cover (filename contains "cover"), then any image item
             // whose path mentions cover/front/title.
-            if (cover == null) {
+            if (cover == null && extractCoverArt) {
                 val ofDir = opfDir(entries)
                 val imageEntry = entries.firstOrNull {
                     !it.isDirectory && COVER_IMAGE_EXTS.any { e -> it.name.endsWith(e, true) } &&
@@ -1089,13 +1185,18 @@ class GBookStore(private val context: Context) : LibraryState {
         entry: ZipEntry,
         id: String,
         counter: IntArray,
-        cache: MutableMap<String, SavedImageFile>
+        cache: MutableMap<String, SavedImageFile>,
+        imageTag: String = "img",
+        minEdge: Int = ImageFiles.MIN_EDGE
     ): SavedImageFile? {
         cache[entry.name]?.let { return it }
         val bytes = runCatching { zip.getInputStream(entry).use { it.readBytes() } }.getOrNull()
             ?: return null
-        val saved = ImageFiles.decodeAndSave(bytes, File(booksDir, "$id-img-${counter[0]}"))
-            ?: return null
+        val saved = ImageFiles.decodeAndSave(
+            bytes,
+            File(booksDir, "$id-$imageTag-${counter[0]}"),
+            minEdge = minEdge
+        ) ?: return null
         counter[0]++
         cache[entry.name] = saved
         return saved
@@ -1128,18 +1229,18 @@ class GBookStore(private val context: Context) : LibraryState {
         val manifest = mutableMapOf<String, Pair<String, String>>()
         Regex("<item\\b([^>]*)/?>", RegexOption.IGNORE_CASE).findAll(opf).forEach { match ->
             val attrs = match.groupValues[1]
-            val itemId = attribute(attrs, "id") ?: return@forEach
-            val href = attribute(attrs, "href") ?: return@forEach
-            val properties = attribute(attrs, "properties").orEmpty()
+            val itemId = EpubPaths.attribute(attrs, "id") ?: return@forEach
+            val href = EpubPaths.attribute(attrs, "href") ?: return@forEach
+            val properties = EpubPaths.attribute(attrs, "properties").orEmpty()
             manifest[itemId] = href to properties
         }
         return Regex("<itemref\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
             .findAll(opf)
             .mapNotNull { match ->
-                val itemId = attribute(match.groupValues[1], "idref") ?: return@mapNotNull null
+                val itemId = EpubPaths.attribute(match.groupValues[1], "idref") ?: return@mapNotNull null
                 val item = manifest[itemId] ?: return@mapNotNull null
                 if (item.second.split(Regex("\\s+")).any { it.equals("nav", true) }) return@mapNotNull null
-                val path = resolveZipPath(opfFolder, item.first.substringBefore('#'))
+                val path = EpubPaths.resolve(opfFolder, item.first.substringBefore('#'))
                 (entriesByName[path] ?: entriesByName[path.removePrefix("./")])
                     ?.takeIf(::isReadableEpubDocument)
             }
@@ -1161,16 +1262,16 @@ class GBookStore(private val context: Context) : LibraryState {
         val manifest = mutableMapOf<String, Triple<String, String, String>>()
         Regex("<item\\b([^>]*)/?>", RegexOption.IGNORE_CASE).findAll(opf).forEach { match ->
             val attrs = match.groupValues[1]
-            val itemId = attribute(attrs, "id") ?: return@forEach
+            val itemId = EpubPaths.attribute(attrs, "id") ?: return@forEach
             manifest[itemId] = Triple(
-                attribute(attrs, "href").orEmpty(),
-                attribute(attrs, "media-type").orEmpty(),
-                attribute(attrs, "properties").orEmpty()
+                EpubPaths.attribute(attrs, "href").orEmpty(),
+                EpubPaths.attribute(attrs, "media-type").orEmpty(),
+                EpubPaths.attribute(attrs, "properties").orEmpty()
             )
         }
 
         fun entryFor(href: String): ZipEntry? {
-            val path = resolveZipPath(opfFolder, decodeEpubHref(href).substringBefore('#'))
+            val path = EpubPaths.resolve(opfFolder, decodeEpubHref(href).substringBefore('#'))
             return entriesByName[path] ?: entriesByName[path.removePrefix("./")]
         }
 
@@ -1184,14 +1285,14 @@ class GBookStore(private val context: Context) : LibraryState {
                 EpubNavigationParser.parseNavDocument(it.readText())
             }
             if (points.isNotEmpty()) return points.map { point ->
-                point.copy(href = resolveZipPath(navEntry.name.substringBeforeLast('/', "").let {
+                point.copy(href = EpubPaths.resolve(navEntry.name.substringBeforeLast('/', "").let {
                     if (it.isEmpty()) "" else "$it/"
                 }, decodeEpubHref(point.href)))
             }
         }
 
         val ncxId = Regex("<spine\\b([^>]*)>", RegexOption.IGNORE_CASE)
-            .find(opf)?.groupValues?.get(1)?.let { attribute(it, "toc") }
+            .find(opf)?.groupValues?.get(1)?.let { EpubPaths.attribute(it, "toc") }
         val ncxEntry = ncxId?.let { manifest[it]?.first }?.let(::entryFor)
             ?: manifest.values.firstOrNull { it.second.equals("application/x-dtbncx+xml", true) }
                 ?.first?.let(::entryFor)
@@ -1200,7 +1301,7 @@ class GBookStore(private val context: Context) : LibraryState {
             return zip.getInputStream(ncxEntry).bufferedReader().use {
                 EpubNavigationParser.parseNcx(it.readText())
             }.map { point ->
-                point.copy(href = resolveZipPath(ncxEntry.name.substringBeforeLast('/', "").let {
+                point.copy(href = EpubPaths.resolve(ncxEntry.name.substringBeforeLast('/', "").let {
                     if (it.isEmpty()) "" else "$it/"
                 }, decodeEpubHref(point.href)))
             }
@@ -1238,13 +1339,7 @@ class GBookStore(private val context: Context) : LibraryState {
             ?: documentPaths.firstOrNull { it.equals(path, ignoreCase = true) }
     }
 
-    private fun decodeEpubHref(href: String): String = runCatching {
-        java.net.URLDecoder.decode(href.replace("+", "%2B"), Charsets.UTF_8.name())
-    }.getOrDefault(href).replace("&amp;", "&")
-
-    private fun attribute(attrs: String, name: String): String? =
-        Regex("\\b${Regex.escape(name)}\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            .find(attrs)?.groupValues?.get(1)
+    private fun decodeEpubHref(href: String): String = EpubPaths.decode(href)
 
     private fun isReadableEpubDocument(entry: ZipEntry): Boolean =
         !entry.isDirectory && (entry.name.endsWith(".xhtml", true) ||
@@ -1298,7 +1393,7 @@ class GBookStore(private val context: Context) : LibraryState {
             if (iid == null || href == null) return@forEach
             if (!(media?.startsWith("image/") == true) &&
                 COVER_IMAGE_EXTS.none { href.lowercase().endsWith(it) }) return@forEach
-            val resolvedPath = resolveZipPath(opfFolder, href)
+            val resolvedPath = EpubPaths.resolve(opfFolder, href)
             val entry = byName[resolvedPath] ?: byName[resolvedPath.removePrefix("./")]
             if (entry == null) return@forEach
             if (manifestId != null && iid.equals(manifestId, ignoreCase = true)) {
@@ -1326,20 +1421,6 @@ class GBookStore(private val context: Context) : LibraryState {
         COVER_IMAGE_EXTS.any { name.lowercase().endsWith(it) } &&
             (name.contains("cover", true) || name.contains("front", true) ||
                 name.contains("jacket", true) || name.contains("title", true))
-
-    /** Joins an OPF-relative href to the OPF's folder, normalizing ../ and ./. */
-    private fun resolveZipPath(folder: String, href: String): String {
-        val combined = folder + href.replace('\\', '/')
-        val parts = ArrayDeque<String>()
-        combined.split('/').forEach { seg ->
-            when (seg) {
-                "", "." -> {}
-                ".." -> if (parts.isNotEmpty()) parts.removeLast()
-                else -> parts.addLast(seg)
-            }
-        }
-        return parts.joinToString("/")
-    }
 
     /** Pulls an image entry out of the zip, jpeg-converts it, and returns the saved cover path. */
     private fun extractCover(zip: ZipFile, entry: java.util.zip.ZipEntry, id: String): String? {
@@ -1435,6 +1516,9 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when stored EPUBs need the scene-break, list and footnote text pass. */
         const val EPUB_LAYOUT_VERSION = "epub_layout_version"
         const val EPUB_LAYOUT_VERSION_CURRENT = 1
+        /** Bumped when stored EPUBs need illustrations and CAPTION roles repaired in place. */
+        const val ILLUSTRATION_CAPTION_VERSION = "illustration_caption_version"
+        const val ILLUSTRATION_CAPTION_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */

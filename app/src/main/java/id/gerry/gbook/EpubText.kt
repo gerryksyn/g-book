@@ -60,13 +60,30 @@ internal object EpubText {
         "separator", "divider", "ornament", "rule", "break"
     )
 
+    /** Standard figcaption semantics and the class names publishers use instead of the tag. */
+    private val CAPTION_CLASSES = setOf(
+        "caption", "cap", "figcap", "fig-caption", "figure-caption", "image-caption",
+        "img-caption", "credit"
+    )
+
+    /** Classes that hold only the figure number, for example `9.` or `Fig. 9`. */
+    private val FIGURE_NUMBER_CLASSES = setOf(
+        "fignum", "fig-num", "fig-number", "figure-number", "number", "label"
+    )
+
+    /** A short block that is nothing but a figure number. */
+    private val FIGURE_NUMBER = Regex(
+        "^(?:fig(?:ure)?\\.?\\s*)?\\d+[.):]?$",
+        RegexOption.IGNORE_CASE
+    )
+
     /**
      * Elements that never hold reading text.
      *
      * `title` and `desc` are listed on their own, not only inside `head`, because an SVG wrapper
      * keeps them in the body. `nav` is the document's own table of contents, never prose.
      */
-    private const val NON_READING_SELECTOR = "head, script, style, img, nav, title, desc"
+    private const val NON_READING_SELECTOR = "head, script, style, img, image, object, nav, title, desc"
 
     /** Elements that start and end a paragraph of their own. */
     private val BLOCK_TAGS = setOf(
@@ -107,6 +124,7 @@ internal object EpubText {
     fun annotated(html: String): AnnotatedText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
+        mergeFigureNumbers(document)
         document.select(NON_READING_SELECTOR).remove()
         removeFootnoteApparatus(document)
         val out = StringBuilder(html.length / 2)
@@ -214,6 +232,63 @@ internal object EpubText {
         }
     }
 
+    /**
+     * Moves a figure number into its caption before any text is collected.
+     *
+     * Publishers either put the number in a child span of the caption or in its own sibling block
+     * immediately above it. The latter used to become an orphan paragraph with the illustration
+     * stranded below the number instead of tucked under the caption. Both shapes are normalised
+     * here, before ranges exist, so emphasis and TTS offsets are computed from the merged text.
+     */
+    private fun mergeFigureNumbers(document: Document) {
+        document.select("figcaption, p, div").forEach { caption ->
+            if (!isCaptionElement(caption)) return@forEach
+            // A number inside the caption needs a space before the first word of the caption.
+            caption.children().toList().forEach { child ->
+                if (isFigureNumberElement(child)) {
+                    val number = child.text().trim()
+                    val following = child.nextSibling()
+                    val spaced = following !is TextNode || following.wholeText.firstOrNull()?.isWhitespace() != true
+                    child.replaceWith(TextNode(if (spaced) "$number " else number))
+                }
+            }
+            // A number in the block above the caption is lifted into its first position. Pretty
+            // printed XHTML puts whitespace text nodes between the two elements, so skip those.
+            var previous = previousMeaningfulSibling(caption)
+            while (previous is Element && isFigureNumberElement(previous)) {
+                val number = previous.text().trim()
+                previous.remove()
+                caption.insertChildren(0, TextNode("$number "))
+                previous = previousMeaningfulSibling(caption)
+            }
+        }
+    }
+
+    /** Previous sibling that is an element or real text, ignoring pretty-print whitespace. */
+    private fun previousMeaningfulSibling(element: Element): Node? {
+        var node = element.previousSibling()
+        while (node is TextNode && node.wholeText.isBlank()) node = node.previousSibling()
+        return node
+    }
+
+    /** True for `<figcaption>` and for the usual publisher caption classes. */
+    private fun isCaptionElement(element: Element): Boolean =
+        element.normalName() == "figcaption" || hasClass(element, CAPTION_CLASSES)
+
+    /** A figure-number block, never an image or a numbered list item. */
+    private fun isFigureNumberElement(element: Element): Boolean {
+        if (!FIGURE_NUMBER.matches(element.text().trim())) return false
+        if (EpubImages.markersIn(element.wholeText()).isNotEmpty()) return false
+        if (element.normalName() == "li") return false
+        return hasClass(element, FIGURE_NUMBER_CLASSES) || element.parent()?.normalName() == "figure"
+    }
+
+    /** Class token match, so `fig-caption` and `caption-title` both count as captions. */
+    private fun hasClass(element: Element, names: Set<String>): Boolean =
+        element.className().split(WHITESPACE).any { token ->
+            names.any { name -> token.equals(name, ignoreCase = true) || token.startsWith(name, ignoreCase = true) }
+        }
+
     /** Standard publisher class names that mean a quotation, whatever tag wraps them. */
     private val QUOTE_CLASSES = setOf("blockquote", "extract", "quote", "epigraph")
 
@@ -252,6 +327,7 @@ internal object EpubText {
                 val marker = if (tag == "li") numbering.markerFor(node) else ""
                 val style = when {
                     tag == "li" -> ParagraphStyle.LIST_ITEM
+                    tag == "figcaption" || isCaptionElement(node) -> ParagraphStyle.CAPTION
                     tag == "blockquote" || isQuoteClass(node) -> ParagraphStyle.BLOCKQUOTE
                     tag in HEADING_TAGS -> ParagraphStyle.HEADING
                     else -> null

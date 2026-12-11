@@ -23,19 +23,14 @@ internal data class SavedImageFile(val path: String, val width: Int, val height:
 internal object ImageFiles {
 
     /** Longest edge kept for a stored illustration. */
-    const val MAX_EDGE = 1600
+    const val MAX_EDGE = ImageSampling.MAX_STORED_EDGE
 
     /** Below this the "illustration" is a rule, a bullet glyph or a tracking pixel. */
-    const val MIN_EDGE = 64
+    const val MIN_EDGE = ImageSampling.MIN_STORED_EDGE
 
     /** Power-of-two sample size that lands the decode at or just above [maxEdge]. */
-    fun sampleSizeFor(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Int {
-        val longest = maxOf(width, height)
-        if (longest <= maxEdge || maxEdge <= 0) return 1
-        var sample = 1
-        while (longest / (sample * 2) >= maxEdge) sample *= 2
-        return sample
-    }
+    fun sampleSizeFor(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Int =
+        ImageSampling.sampleSizeForEdges(width, height, maxEdge)
 
     /** Scales [source] down to [maxEdge]; returns [source] itself when it already fits. */
     fun downscale(source: Bitmap, maxEdge: Int = MAX_EDGE): Bitmap {
@@ -86,7 +81,9 @@ internal object ImageFiles {
         minEdge: Int = MIN_EDGE,
         maxEdge: Int = MAX_EDGE
     ): SavedImageFile? {
-        if (bytes.size < 512) return null
+        // A real plate in a figure may be a compact diagram; keep the old 512-byte floor for
+        // ordinary images but let the relaxed figure edge bring the floor down with it.
+        if (bytes.size < minEdge * 8) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth < minEdge || bounds.outHeight < minEdge) return null

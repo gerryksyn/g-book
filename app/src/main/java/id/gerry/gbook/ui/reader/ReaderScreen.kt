@@ -129,7 +129,6 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -170,6 +169,8 @@ import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
 import id.gerry.gbook.EpubText
 import id.gerry.gbook.ImagePlacement
+import id.gerry.gbook.ImageSampling
+import id.gerry.gbook.IllustrationPalette
 import id.gerry.gbook.InlineEmphasis
 import id.gerry.gbook.InlineImageLoader
 import id.gerry.gbook.InlineSpan
@@ -439,6 +440,9 @@ internal fun ReaderScreen(
     val accent = GBookColors.ReaderAccent
     // Warm off-white on true black: the default page for every reader, no toggle required.
     val ink = if (settings.highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
+    val captionInk = remember(settings.highContrast) {
+        Color(IllustrationPalette.captionInkArgb(settings.highContrast).toInt())
+    }
     val highlights = remember(settings.highContrast) { readerHighlights(settings.highContrast) }
     // Same AMOLED shell as every sheet and dialog in the app, from one token.
     val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else GBookColors.SheetSurface
@@ -1225,7 +1229,7 @@ internal fun ReaderScreen(
                 contentType = { row -> if (row is ReaderRow.Text) "text" else "image" }
             ) { row ->
                 when (row) {
-                    is ReaderRow.Image -> InlineBookImage(row.image, ink) { viewerImage = it }
+                    is ReaderRow.Image -> InlineBookImage(row.image) { viewerImage = it }
                     is ReaderRow.Text -> {
                         val i = row.paragraph
                         val paraText = bookParagraphs.getOrNull(i).orEmpty()
@@ -1240,6 +1244,7 @@ internal fun ReaderScreen(
                             serif = settings.serif,
                             centered = settings.centered,
                             ink = ink,
+                            captionInk = captionInk,
                             highlights = highlights,
                             activeSentenceIndex = if (activePara == i) playback.activeSentence else -1,
                             sentenceIndex = sentenceIndex,
@@ -2079,6 +2084,7 @@ private fun ParagraphItem(
     serif: Boolean,
     centered: Boolean,
     ink: Color,
+    captionInk: Color,
     highlights: ReaderHighlights,
     activeSentenceIndex: Int,
     sentenceIndex: SentenceIndex,
@@ -2121,8 +2127,11 @@ private fun ParagraphItem(
         return
     }
     val fontFamily = if (serif) FontFamily.Serif else FontFamily.Default
-    val lineHeight = (fontSizeSansScale * lineSpacing).sp
-    val size = fontSizeSansScale.sp
+    val isCaption = style == ParagraphStyle.CAPTION
+    val typeScale = if (isCaption) IllustrationPalette.CAPTION_SIZE_SCALE else 1f
+    val paragraphInk = if (isCaption) captionInk else ink
+    val lineHeight = (fontSizeSansScale * typeScale * lineSpacing).sp
+    val size = (fontSizeSansScale * typeScale).sp
     val headGlobal = remember(sentenceIndex, index) { sentenceIndex.firstSentenceOf(index) }
     val speakFrom = if (headGlobal >= 0) headGlobal else paraLower
     val paragraphSentences = remember(sentenceIndex, index) {
@@ -2287,8 +2296,18 @@ private fun ParagraphItem(
                 // Paragraph gap scales with the type size. With one sentence per line a paragraph
                 // is a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and
                 // read as a hole at 16sp. 0.26 of the type size is the same 6dp the page has
-                // always used at the default size.
-                .padding(vertical = (fontSizeSansScale * 0.26f).dp)
+                // always used at the default size. A caption hugs the illustration above it with
+                // a much smaller top gap, but keeps the ordinary gap below.
+                .padding(
+                    top = (
+                        fontSizeSansScale * if (isCaption) {
+                            IllustrationPalette.CAPTION_TOP_SPACE_SCALE
+                        } else {
+                            IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE
+                        }
+                        ).dp,
+                    bottom = (fontSizeSansScale * IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE).dp
+                )
                 .pointerInput(speakFrom) {
                     // Stable pointer input avoids restarting every visible paragraph's gesture
                     // detector when unrelated reader state changes during a fling.
@@ -2338,7 +2357,7 @@ private fun ParagraphItem(
             }
             Text(
                 displayText,
-                color = ink,
+                color = paragraphInk,
                 fontSize = size,
                 lineHeight = lineHeight,
                 fontFamily = fontFamily,
@@ -2377,7 +2396,7 @@ private val InlineImageMaxHeight = 460.dp
  * toggles the reader chrome.
  */
 @Composable
-private fun InlineBookImage(image: BookImage, ink: Color, onOpen: (BookImage) -> Unit) {
+private fun InlineBookImage(image: BookImage, onOpen: (BookImage) -> Unit) {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val targetWidthPx = remember(configuration.screenWidthDp, density) {
@@ -2392,40 +2411,42 @@ private fun InlineBookImage(image: BookImage, ink: Color, onOpen: (BookImage) ->
             value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetWidthPx) }
         }
     }
-    val ratio = image.aspectRatio.let { if (it.isFinite() && it > 0.05f) it else 1.5f }
-    // A faint wash keeps white artwork visible on the black page without a hard border.
-    val wash = if (ink.luminance() > 0.5f) Color(0x12000000) else Color(0x16FFFFFF)
+    // Opaque photographs sit directly on the true-black page. Only artwork with an alpha channel
+    // gets the warm wash, because dark line art would otherwise disappear into the black.
+    val backdrop = IllustrationPalette.backdropArgb(image.hasTransparency)?.let { Color(it.toInt()) }
+    val backdropModifier = if (backdrop != null) Modifier.background(backdrop) else Modifier
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        val height = (maxWidth / ratio).coerceAtMost(InlineImageMaxHeight)
-        val width = if (height >= InlineImageMaxHeight) height * ratio else maxWidth
+        // One bounded calculation, shared with the JVM tests, so a lazy row never collapses to
+        // zero height while the bitmap is still decoding.
+        val (widthDp, heightDp) = ImageSampling.fitWithin(
+            ratio = image.aspectRatio,
+            maxWidth = maxWidth.value,
+            maxHeight = InlineImageMaxHeight.value
+        )
+        val width = widthDp.dp
+        val height = heightDp.dp
         val current = bitmap
+        val illustrationStyle = Modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(10.dp))
+            .then(backdropModifier)
         if (current != null) {
             Image(
                 bitmap = current.asImageBitmap(),
                 contentDescription = image.alt.ifBlank { "Illustration" },
                 contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .width(width)
-                    .height(height)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(wash)
-                    .pointerInput(image.path) {
-                        detectTapGestures(onTap = { onOpen(image) })
-                    }
+                modifier = illustrationStyle.pointerInput(image.path) {
+                    detectTapGestures(onTap = { onOpen(image) })
+                }
             )
         } else {
-            Box(
-                Modifier
-                    .width(width)
-                    .height(height)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(wash)
-            )
+            Box(illustrationStyle)
         }
     }
 }
