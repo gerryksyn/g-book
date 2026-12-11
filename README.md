@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.5.apk](docs/assets/apk/G-Book-v1.2.5.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.2.6.apk](docs/assets/apk/G-Book-v1.2.6.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -63,6 +63,10 @@ why it suits people who never touch an accessibility setting.
   chapter and percentage, and reading days this month. Full backup and restore in one ZIP.
 - **Ratings that survive a move.** Rate a finished book in half stars from the share dialog.
   The score shows in Book Details and on the finished story card, and travels in the backup.
+- **Books that look like books.** Block quotes get an indent and a thin accent bar, and
+  italics and bold are kept as real type. Both travel in the backup with the text.
+- **A calm listening highlight.** TTS lets the highlight walk down the page and only glides
+  when the sentence passes the comfort zone, always landing near the top.
 
 ## Accessibility
 
@@ -79,12 +83,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.5 (versionCode 57) |
+| Version | 1.2.6 (versionCode 58) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.2 MB |
-| SHA-256 | `d036758afabbed58b12dc262c7bfb512a5fade4f66bff33c5e1e5b5e5bc8f791` |
+| SHA-256 | `80c8a675796a33a344dac497bed8b6b544b95863e6a0ddf94c82c7f38a2354db` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -194,6 +198,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.6**: The page now keeps the book's structure. The extractor flags `<blockquote>` elements and the paragraphs publishers tag with `blockquote`, `extract`, `quote` or `epigraph`, and the reader draws them with a 16dp indent and a thin 2dp accent bar in the margin, muted violet `#574A78` on the dark page and warm grey `#4A4742` in high contrast. Italics and bold are stored as character ranges rather than markup, so `<em>`, `<i>`, `<strong>` and `<b>` render as real type while the stored text stays byte for byte what TTS, sentence boundaries, selection and share quotes already address. Emphasis paints first and the spoken highlight layers on top, so an italic word that is being read still lights up. Books already in the library get this on first launch through a pass with its own version flag, which re-reads each stored EPUB, matches the fresh structure onto the paragraphs on disk and leaves reading position, chapter bounds and illustration anchors untouched. TTS auto-scroll is rebuilt around a comfort zone. The spoken sentence is measured from its real line bounds, so the page follows the sentence and not a paragraph guess. Inside the zone between the top anchor and 70 percent of the reading area the page does not move at all, and the highlight simply walks down. Past that line, or above the anchor after skipping back, it makes one smooth glide that lands the first line about 7 percent below the top bar. A sentence taller than the zone anchors by its first line and never oscillates, and any drag or fling from your finger suppresses the follower for a short window, even a forced focus. The policy is pure Kotlin with no Android dependency, so every branch is tested on the JVM. All 288 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.5**: EPUB import runs on Jsoup now. Each chapter is parsed into a real document, the illustrations are anchored first, and then every element that is not reading text is removed at the source: `head`, `script`, `style`, `svg`, `img`, `nav`, `title` and `desc`. Two defects go with them. The object replacement character that converters leave where an image used to be can no longer reach the page at all, so no invisible box sits inside a sentence and TTS never stumbles on one, and a section title that front matter prints twice now survives once. The default reading page is warmer as well: body text is soft off-white `#CFCBC4` on true black `#000000` instead of pure white, which keeps the contrast high while removing the halation that made long sessions tiring, and the spoken sentence is marked with a low-glare violet wash instead of a lit lavender block. Books already in the library are repaired once on launch, with the reading position, chapter boundaries and illustration anchors moved onto the paragraphs that remain. All 272 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

@@ -125,7 +125,8 @@ class GBookStore(private val context: Context) : LibraryState {
         val paragraphPending = prefs.getInt(PARAGRAPH_PARSER_VERSION, 0) < PARAGRAPH_PARSER_VERSION_CURRENT
         val placeholderPending = prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) < PLACEHOLDER_TEXT_VERSION_CURRENT
         val cleanupPending = prefs.getInt(TEXT_CLEANUP_VERSION, 0) < TEXT_CLEANUP_VERSION_CURRENT
-        if (!paragraphPending && !placeholderPending && !cleanupPending) {
+        val semanticsPending = prefs.getInt(SEMANTIC_STYLE_VERSION, 0) < SEMANTIC_STYLE_VERSION_CURRENT
+        if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending) {
             Log.i(TAG, "Library migrations already current")
             return
         }
@@ -142,6 +143,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 if (paragraphPending) migrateParagraphParser()
                 if (placeholderPending) migratePlaceholderText()
                 if (cleanupPending) migrateTextCleanup()
+                if (semanticsPending) migrateSemanticStyles()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -261,6 +263,68 @@ class GBookStore(private val context: Context) : LibraryState {
             null
         } else {
             TextRewrite(cleaned.text, cleaned.paragraphs, cleaned::index)
+        }
+    }
+
+    /**
+     * Adds block quotes and inline emphasis to books already in the library.
+     *
+     * This pass never edits the stored text: it reads the saved .epub, extracts semantics in the
+     * same order as import, and matches them onto the paragraphs on disk. Reading position,
+     * chapter bounds, illustration anchors and sentence indexes therefore cannot move. A dedicated
+     * version flag commits with the books in one preference write.
+     */
+    private fun migrateSemanticStyles() {
+        if (prefs.getInt(SEMANTIC_STYLE_VERSION, 0) >= SEMANTIC_STYLE_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        val migrated = stored.map { book ->
+            runCatching { migrateBookSemantics(book) }.getOrDefault(book)
+        }
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            if (latest != stored) {
+                Log.i(TAG, "Semantic style migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(migrated, synchronous = true, markSemanticVersion = true)
+            }
+        }
+        if (committed) {
+            libraryRevision.value++
+            Log.i(TAG, "Semantic style migration complete in ${System.currentTimeMillis() - startedAt}ms")
+        } else {
+            Log.i(TAG, "Semantic style migration deferred to the next launch")
+        }
+    }
+
+    private fun migrateBookSemantics(book: Book): Book {
+        if (book.paragraphStyles.isNotBlank() || !isEpubLibraryBook(book)) return book
+        val source = File(epubPath(book))
+        if (!source.isFile) return book
+        val text = runCatching { File(book.textPath).readText() }.getOrNull() ?: return book
+        val fresh = runCatching { parseEpubSemantics(source) }.getOrNull() ?: return book
+        return book.withSemantics(fresh.semanticsMatching(text))
+    }
+
+    /** Re-extracts semantics from an EPUB without rewriting images, covers or chapter data. */
+    private fun parseEpubSemantics(file: File): AnnotatedText {
+        ZipFile(file).use { zip ->
+            val entries = zip.entries().toList()
+            val opfEntry = entries.firstOrNull { it.name.endsWith(".opf", true) }
+            val documents = if (opfEntry != null) {
+                val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
+                resolveSpineDocuments(entries, opfEntry, opf)
+            } else {
+                entries.filter(::isReadableEpubDocument)
+            }
+            val annotations = documents.mapNotNull { entry ->
+                val html = runCatching {
+                    zip.getInputStream(entry).bufferedReader().readText()
+                }.getOrNull() ?: return@mapNotNull null
+                extractEpubDocument(html).annotation.takeIf { it.text.isNotEmpty() }
+            }
+            return AnnotatedText.EMPTY.joined(annotations)
         }
     }
 
@@ -384,7 +448,9 @@ class GBookStore(private val context: Context) : LibraryState {
                 images = parseImages(o.optJSONArray("images")),
                 review = o.optString("review").takeIf { it.isNotBlank() },
                 savedQuote = o.optString("savedQuote").takeIf { it.isNotBlank() },
-                rating = snapRating(o.optString("rating").toFloatOrNull())
+                rating = snapRating(o.optString("rating").toFloatOrNull()),
+                paragraphStyles = o.optString("paragraphStyles"),
+                inlineSpans = o.optString("inlineSpans")
             )
         }
     }.getOrDefault(emptyList())
@@ -472,7 +538,8 @@ class GBookStore(private val context: Context) : LibraryState {
     private fun writeBooksLocked(
         books: List<Book>,
         synchronous: Boolean,
-        markParserVersion: Boolean = false
+        markParserVersion: Boolean = false,
+        markSemanticVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -488,6 +555,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 put("category", b.category.name)
                 put("review", b.review.orEmpty())
                 put("savedQuote", b.savedQuote.orEmpty())
+                put("paragraphStyles", b.paragraphStyles.orEmpty())
+                put("inlineSpans", b.inlineSpans.orEmpty())
                 // An unrated book omits the key entirely, so clearing a rating cannot leave a
                 // stale value behind in an older JSON file.
                 snapRating(b.rating)?.let { put("rating", it) }
@@ -521,6 +590,9 @@ class GBookStore(private val context: Context) : LibraryState {
         val editor = prefs.edit().putString("books", array.toString())
         if (markParserVersion) {
             editor.putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT)
+        }
+        if (markSemanticVersion) {
+            editor.putInt(SEMANTIC_STYLE_VERSION, SEMANTIC_STYLE_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -732,6 +804,10 @@ class GBookStore(private val context: Context) : LibraryState {
             .trim()
             .ifBlank { "G-Book could not extract readable text from this file." }
         val paragraphCount = splitParagraphs(text).size.coerceAtLeast(1)
+        // Addresses the exact characters written to the text file. No TTS range or image anchor
+        // is recalculated here; the semantics are a parallel layer only.
+        val semantics = (parsed as? ParsedEbook)?.annotation?.semanticsMatching(text)
+            ?: BookSemantics.EMPTY
         val textFile = File(booksDir, "$id.txt").apply { writeText(text) }
 
         val book = Book(
@@ -744,7 +820,9 @@ class GBookStore(private val context: Context) : LibraryState {
             paragraphCount = paragraphCount,
             chapters = parsed.chapters,
             category = category,
-            images = parsed.images
+            images = parsed.images,
+            paragraphStyles = semantics.encodedStyles(),
+            inlineSpans = semantics.encodedSpans()
         )
 
         if (book.coverPath == null) {
@@ -767,6 +845,7 @@ class GBookStore(private val context: Context) : LibraryState {
         val html = mutableListOf<String>()
         val chapters = mutableListOf<Chapter>()
         val images = mutableListOf<BookImage>()
+        val annotations = mutableListOf<AnnotatedText>()
         val imageCounter = IntArray(1)
         val savedByEntry = HashMap<String, SavedImageFile>()
 
@@ -780,10 +859,9 @@ class GBookStore(private val context: Context) : LibraryState {
              * Image anchors are recorded first, then Jsoup removes the elements that never hold
              * prose. The markers only exist here: the stored text never contains them.
              */
-            fun extract(sourceHtml: String): Pair<EpubDocumentText, List<EpubImageRef>> {
-                val marked = EpubImages.mark(sourceHtml)
-                val text = normalizeText(EpubText.toText(marked.html))
-                return EpubImages.split(text) to marked.refs
+            fun extract(sourceHtml: String): Triple<EpubDocumentText, List<EpubImageRef>, AnnotatedText> {
+                val result = extractEpubDocument(sourceHtml)
+                return Triple(result.document, result.refs, result.annotation)
             }
 
             /** Saves every image of one document, anchored to the paragraph that follows it. */
@@ -842,7 +920,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 var paragraphStart = 0
                 orderedDocuments.forEach { entry ->
                     val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
-                    val (document, refs) = extract(sourceHtml)
+                    val (document, refs, annotation) = extract(sourceHtml)
+                    annotations += annotation
                     if (document.paragraphs.isNotEmpty()) {
                         documentStarts[entry.name] = paragraphStart
                         documentSources[entry.name] = sourceHtml
@@ -919,7 +998,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 var paragraphStart = 0
                 entries.filter(::isReadableEpubDocument).forEachIndexed { index, entry ->
                     val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
-                    val (document, refs) = extract(sourceHtml)
+                    val (document, refs, annotation) = extract(sourceHtml)
+                    annotations += annotation
                     if (document.paragraphs.isNotEmpty()) {
                         html += document.paragraphs.joinToString("\n\n")
                         chapters += Chapter(
@@ -936,7 +1016,15 @@ class GBookStore(private val context: Context) : LibraryState {
         }
 
         val text = html.joinToString("\n\n")
-        return ParsedEbook(text, title, author, cover, chapters, clampImageAnchors(images, text))
+        return ParsedEbook(
+            rawText = text,
+            title = title,
+            author = author,
+            coverPath = cover,
+            chapters = chapters,
+            images = clampImageAnchors(images, text),
+            annotation = AnnotatedText.EMPTY.joined(annotations.filter { it.text.isNotEmpty() })
+        )
     }
 
     /**
@@ -1290,6 +1378,9 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when a library imported before the Jsoup extractor needs its text repaired. */
         const val TEXT_CLEANUP_VERSION = "text_cleanup_version"
         const val TEXT_CLEANUP_VERSION_CURRENT = 1
+        /** Bumped when stored EPUBs need a one-time pass for block quotes and inline emphasis. */
+        const val SEMANTIC_STYLE_VERSION = "semantic_style_version"
+        const val SEMANTIC_STYLE_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */

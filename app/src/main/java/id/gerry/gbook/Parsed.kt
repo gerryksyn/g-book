@@ -22,7 +22,9 @@ internal data class ParsedEbook(
     override val author: String?,
     override val coverPath: String? = null,
     override val chapters: List<Chapter> = emptyList(),
-    override val images: List<BookImage> = emptyList()
+    override val images: List<BookImage> = emptyList(),
+    /** Plain text plus block and emphasis ranges, aligned with [rawText]. */
+    val annotation: AnnotatedText = AnnotatedText.EMPTY
 ) : ParsedBook()
 
 // ---- shared text utilities ---------------------------------------------------
@@ -163,11 +165,11 @@ private fun addParagraphRange(out: MutableList<IntRange>, text: String, from: In
 
 private fun isParagraphWhitespace(char: Char): Boolean = TextSentences.isSoftWhitespace(char)
 
-internal fun normalizeText(text: String): String = text
-    .replace("\u00A0", " ")
-    .replace(Regex("[ \\t]+"), " ")
-    .replace(Regex("\\n{3,}"), "\n\n")
-    .trim()
+/**
+ * Shared book-text normalisation. The character-wise implementation lives in [normalizeMapped]
+ * so the semantic extractor can carry character ranges through the exact same rewrite.
+ */
+internal fun normalizeText(text: String): String = normalizeMapped(text).text
 
 internal fun queryName(context: android.content.Context, uri: android.net.Uri): String {
     context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)

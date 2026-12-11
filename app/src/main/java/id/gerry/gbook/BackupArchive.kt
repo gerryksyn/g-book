@@ -165,7 +165,11 @@ internal fun restoredBooks(books: List<Book>, destination: File): List<Book> {
             textPath = remap(book.textPath) ?: book.textPath,
             coverPath = remap(book.coverPath),
             images = book.images.map { image -> image.copy(path = remap(image.path) ?: image.path) },
-            rating = snapRating(book.rating)
+            rating = snapRating(book.rating),
+            // Gson leaves fields from older archives null. Normalising here keeps the new
+            // semantic metadata safe to read without changing the on-disk backup format.
+            paragraphStyles = book.paragraphStyles.orEmpty(),
+            inlineSpans = book.inlineSpans.orEmpty()
         )
     }
 }

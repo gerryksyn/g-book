@@ -63,7 +63,9 @@ class BackupArchiveTest {
             category = BookCategory.Finished,
             images = listOf(BookImage(image.absolutePath, paragraphIndex = 3, width = 40, height = 60)),
             review = "A quiet, generous book.",
-            savedQuote = "The light kept arriving."
+            savedQuote = "The light kept arriving.",
+            paragraphStyles = "B1Q2B1",
+            inlineSpans = ";0-6-i;7-12-b"
         )
         val settings = mapOf(
             "reader_text_size" to ArchivedSetting(ArchivedSetting.FLOAT, "26.5"),
@@ -145,6 +147,17 @@ class BackupArchiveTest {
         assertEquals(File(targetDir, "book1.txt").absolutePath, restored.textPath)
         assertEquals(File(targetDir, "book1-cover.jpg").absolutePath, restored.coverPath)
         assertEquals(File(targetDir, "book1-img-0.jpg").absolutePath, restored.images.single().path)
+
+        // Block quote styles and inline emphasis survive the archive exactly as stored, and decode
+        // back into the same paragraph roles and character ranges.
+        assertEquals("B1Q2B1", restored.paragraphStyles)
+        assertEquals(";0-6-i;7-12-b", restored.inlineSpans)
+        val semantics = restored.semantics()
+        assertEquals(ParagraphStyle.BODY, semantics.styleAt(0))
+        assertEquals(ParagraphStyle.BLOCKQUOTE, semantics.styleAt(1))
+        assertEquals(ParagraphStyle.BLOCKQUOTE, semantics.styleAt(2))
+        assertEquals(InlineEmphasis.ITALIC, semantics.spansAt(1).single().emphasis)
+        assertEquals(InlineSpan(7, 12, InlineEmphasis.BOLD), semantics.spansAt(2).single())
     }
 
     @Test

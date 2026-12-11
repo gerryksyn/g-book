@@ -35,9 +35,9 @@ class SentenceViewportTest {
     }
 
     @Test
-    fun aSentenceTallerThanTheViewportAlignsToTheSafeTop() {
+    fun aSentenceTallerThanTheViewportAlignsItsFirstLineToTheTrueTopAnchor() {
         val box = SentenceBox(100f, 1400f)
-        assertEquals(-80f, sentenceScrollDelta(box, viewport, focusTop), 0f)
+        assertEquals(box.top - focusTop, sentenceScrollDelta(box, viewport, focusTop), 0f)
     }
 
     @Test
@@ -141,7 +141,7 @@ class SentenceViewportTest {
                     // animateScrollBy moves the content opposite to the scroll delta.
                     val after = SentenceBox(box.top - delta, box.bottom - delta)
                     if (sentenceHeight >= viewportHeight) {
-                        assertEquals(area.viewport.top, after.top, 0f)
+                        assertEquals(area.focusTop, after.top, 0f)
                     } else {
                         assertTrue("top ${after.top} in ${area.viewport}", after.top >= area.viewport.top)
                         assertTrue("bottom ${after.bottom} in ${area.viewport}", after.bottom <= area.viewport.bottom)

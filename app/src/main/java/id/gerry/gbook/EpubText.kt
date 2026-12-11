@@ -40,9 +40,6 @@ internal object EpubText {
     /** Spaces left behind where an object character was cut out, plus any doubled spacing. */
     private val MULTI_SPACE = Regex("[ \\t]{2,}")
 
-    /** More than one blank line between paragraphs, which nested blocks can produce. */
-    private val BLANK_LINE_RUN = Regex("\\n{3,}")
-
     /**
      * Elements that never hold reading text.
      *
@@ -80,17 +77,30 @@ internal object EpubText {
     const val SECTION_HEADING_WINDOW = 3
 
     /** Whole document to plain text: blocks separated by blank lines, inline markup collapsed. */
-    fun toText(html: String): String {
+    fun toText(html: String): String = annotated(html).text
+
+    /**
+     * Same walk as [toText], with block roles and inline emphasis recorded against the returned
+     * text. Both come from one pass, so a span can never point at a character the plain-text
+     * pipeline removed. TTS ranges and sentence boundaries stay untouched.
+     */
+    fun annotated(html: String): AnnotatedText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
         document.select(NON_READING_SELECTOR).remove()
         val out = StringBuilder(html.length / 2)
-        walk(document.body() ?: document, out)
+        val blocks = ArrayList<TaggedRange<ParagraphStyle>>(8)
+        val inline = ArrayList<TaggedRange<InlineEmphasis>>(16)
+        walk(document.body() ?: document, out, blocks, inline)
         // Nested blocks each close themselves, so the joins can stack up; one blank line is the
-        // only separator this pipeline means to produce.
-        return stripObjectReplacement(out.toString())
-            .replace(BLANK_LINE_RUN, BLOCK_BREAK)
-            .trim()
+        // only separator this pipeline means to produce. Normalisation travels with the ranges.
+        return normalizeMapped(out.toString(), objectReplacement = true).let { mapped ->
+            AnnotatedText(
+                text = mapped.text,
+                blocks = remapRanges(blocks, mapped),
+                inline = remapRanges(inline, mapped)
+            )
+        }
     }
 
     /** One line of plain text, used for titles, authors and chapter names. */
@@ -181,8 +191,18 @@ internal object EpubText {
         }
     }
 
+    /** Standard publisher class names that mean a quotation, whatever tag wraps them. */
+    private val QUOTE_CLASSES = setOf("blockquote", "extract", "quote", "epigraph")
+
+    private val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+
     /** Depth-first walk that keeps block boundaries and collapses inline whitespace. */
-    private fun walk(node: Node, out: StringBuilder) {
+    private fun walk(
+        node: Node,
+        out: StringBuilder,
+        blocks: MutableList<TaggedRange<ParagraphStyle>>,
+        inline: MutableList<TaggedRange<InlineEmphasis>>
+    ) {
         when (node) {
             is TextNode -> appendCollapsed(out, node.wholeText)
             is Element -> {
@@ -193,12 +213,36 @@ internal object EpubText {
                 }
                 val block = tag in BLOCK_TAGS
                 if (block) out.append(BLOCK_BREAK)
-                node.childNodes().forEach { walk(it, out) }
+                val blockStart = out.length
+                val style = when {
+                    tag == "blockquote" || isQuoteClass(node) -> ParagraphStyle.BLOCKQUOTE
+                    tag in HEADING_TAGS -> ParagraphStyle.HEADING
+                    else -> null
+                }
+                val emphasis = when (tag) {
+                    "em", "i" -> InlineEmphasis.ITALIC
+                    "strong", "b" -> InlineEmphasis.BOLD
+                    else -> null
+                }
+                val inlineStart = out.length
+                node.childNodes().forEach { walk(it, out, blocks, inline) }
+                if (emphasis != null && out.length > inlineStart) {
+                    inline += TaggedRange(inlineStart, out.length, emphasis)
+                }
+                if (style != null && out.length > blockStart) {
+                    blocks += TaggedRange(blockStart, out.length, style)
+                }
                 if (block) out.append(BLOCK_BREAK)
             }
-            else -> node.childNodes().forEach { walk(it, out) }
+            else -> node.childNodes().forEach { walk(it, out, blocks, inline) }
         }
     }
+
+    /** Class token match, so `extract`, `blockquote` and `epigraph` survive extra classes. */
+    private fun isQuoteClass(element: Element): Boolean =
+        element.className().split(WHITESPACE).any { token ->
+            QUOTE_CLASSES.any { token.equals(it, ignoreCase = true) || token.startsWith(it, ignoreCase = true) }
+        }
 
     /**
      * Appends text with every run of whitespace collapsed to one space.

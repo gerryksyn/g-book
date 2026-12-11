@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -150,6 +151,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -165,7 +167,11 @@ import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
 import id.gerry.gbook.ImagePlacement
+import id.gerry.gbook.InlineEmphasis
 import id.gerry.gbook.InlineImageLoader
+import id.gerry.gbook.InlineSpan
+import id.gerry.gbook.ParagraphStyle
+import id.gerry.gbook.semantics
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.GBookStore
 import id.gerry.gbook.splitParagraphs
@@ -387,6 +393,10 @@ internal fun ReaderScreen(
         return
     }
     val bookParagraphs = paragraphs!!
+    // Semantic metadata is decoded once per book. It is a parallel layer over the stored plain
+    // text, so TTS offsets, chapter bounds and image anchors are unaffected by reading it.
+    val semantics = remember(book.id, book.paragraphStyles, book.inlineSpans) { book.semantics() }
+    val quoteAccent = if (settings.highContrast) Color(0xFF4A4742) else Color(0xFF574A78)
     val chapterSpan = remember(book.id, bookParagraphs.size) { ChapterSpan.from(book, bookParagraphs.size) }
 
     // One explicit row per illustration and one per paragraph. Every scroll operation below goes
@@ -457,7 +467,12 @@ internal fun ReaderScreen(
                 topFallbackPx = (chromeInsets.top + 80.dp).toPx(),
                 bottomFallbackPx = 96.dp.toPx(),
                 chromeGapPx = 16.dp.toPx(),
-                focusInsetPx = 12.dp.toPx(),
+                // The true top anchor: about 7% of the usable viewport, capped at 20dp. The list's
+                // top padding uses the same number, so the first sentence can reach it at scroll 0.
+                focusInsetPx = minOf(
+                    20.dp.toPx(),
+                    (readerViewport.second - readerViewport.first).coerceAtLeast(0f) * ComfortZoneTopFraction
+                ).coerceAtLeast(12.dp.toPx()),
                 contentGapPx = 12.dp.toPx()
             )
         }
@@ -638,20 +653,11 @@ internal fun ReaderScreen(
         if (bounds == null && !onScreen) bounds = activeSentenceGeometry.await(sentence)
         bounds = bounds ?: return
 
-        val target = sentenceFollowTarget(bounds, area, forceFocus) ?: return
+        // One decision, one glide. A hold that arrived while the row was being composed wins here
+        // too, so the page never fights a finger that moved during the measurement.
+        val userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil
+        val target = sentenceFollowTarget(bounds, area, forceFocus, manualHold = userHeld) ?: return
         runCatching { listState.animateScrollToItem(item, target) }
-
-        // One settle pass, never a loop. An image can finish decoding as the animation ends and
-        // leave a few pixels of error; a second measurement fixes that. Repeating the pass on a
-        // page that is already still is what made the screen shake, so it happens once and only
-        // when the layout actually produced a new, measurable error.
-        withFrameNanos { }
-        withFrameNanos { }
-        if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
-        if (listState.isScrollInProgress) return
-        val settled = activeSentenceGeometry.measure(sentence) ?: return
-        val correction = sentenceFollowTarget(settled, area, forceFocus) ?: return
-        runCatching { listState.animateScrollToItem(item, correction) }
     }
 
     fun startSentence(global: Int) {
@@ -950,13 +956,14 @@ internal fun ReaderScreen(
         val settled = activeSentenceGeometry.measure(sentence) ?: return@LaunchedEffect
         // A late layout pass only repairs geometry that actually moved. It never re-asserts the
         // image-crossing focus, which used to drag the page back under the reader's finger.
-        val target = sentenceFollowTarget(settled, area, force = false)
+        val userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil
+        val target = sentenceFollowTarget(settled, area, force = false, manualHold = userHeld)
         val key = lateCorrectionKey(sentence, activeRowSize, area.focusTop)
         if (!shouldRunLateCorrection(
                 speaking = playback.speaking,
                 followActive = scrollJob?.isActive == true,
                 scrollInProgress = listState.isScrollInProgress,
-                userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil,
+                userHeld = userHeld,
                 target = target,
                 key = key,
                 lastKey = lastLateCorrection
@@ -971,7 +978,8 @@ internal fun ReaderScreen(
                 val offset = sentenceFollowTarget(
                     activeSentenceGeometry.measure(sentence) ?: settled,
                     area,
-                    force = false
+                    force = false,
+                    manualHold = SystemClock.elapsedRealtime() < userScrollHoldUntil
                 ) ?: return@launch
                 listState.animateScrollToItem(activeTextItem, offset)
             }
@@ -1224,6 +1232,9 @@ internal fun ReaderScreen(
                             sentenceIndex = sentenceIndex,
                             paraLower = paragraphLower(i, sentenceIndex),
                             selectionRange = paragraphSelection,
+                            style = semantics.styleAt(i),
+                            inlineSpans = semantics.spansAt(i),
+                            quoteAccent = quoteAccent,
                             geometry = paragraphGeometry,
                             activeSentenceGeometry = activeSentenceGeometry,
                             onActiveSentenceLayout = { top, bottom ->
@@ -1807,15 +1818,17 @@ internal fun sentenceScrollOffset(
 internal fun sentenceFollowTarget(
     box: SpokenBounds,
     area: ReaderSafeArea,
-    force: Boolean
+    force: Boolean,
+    manualHold: Boolean = false
 ): Int? {
-    val delta = sentenceScrollDelta(
+    val decision = comfortZoneDecision(
         box = SentenceBox(box.top, box.bottom),
-        viewport = area.viewport,
-        focusTop = area.focusTop,
-        force = force
+        area = comfortZoneArea(area.viewport, area.focusTop),
+        force = force,
+        manualHold = manualHold
     )
-    if (kotlin.math.abs(delta) < 2f) return null
+    if (!decision.shouldScroll) return null
+    val delta = decision.delta
     return sentenceScrollOffset(
         sentenceTop = box.top,
         itemTop = box.itemTop,
@@ -1991,50 +2004,25 @@ internal fun readerSafeArea(
     )
 }
 
-/** Once the highlight reaches this share of the readable area, the next sentence resets to top. */
-internal const val SentenceResetBottomFraction = 0.76f
-
 /**
- * How far to scroll so a highlighted sentence is placed correctly in the readable viewport.
+ * Scroll delta for a highlighted sentence, in root pixels.
  *
- * The page reads like a page, not like a teleprompter. A new sentence starts just below the header
- * and the highlight walks down from there. When it passes [SentenceResetBottomFraction] of the
- * readable area, the page steps and the following sentence is brought back to the top focus. The
- * old rule aligned that sentence to the bottom edge instead, which made every reset start in the
- * middle or lower half of the screen.
- *
- *  - a sentence still above the reset line is left alone, so the walk down stays smooth;
- *  - one that passes the line, or crosses the top, is aligned to the top focus;
- *  - one taller than the readable area is aligned to its top, the best possible result;
- *  - [force] is used when playback starts, so the reader is placed on the sentence immediately.
- *
- * The result is passed to [LazyListState.animateScrollBy]: positive scrolls the page forward, so
- * the sentence moves up; negative scrolls it back, so the sentence moves down.
+ * The policy itself lives in [comfortZoneDecision] so every branch can be tested on the JVM. A
+ * positive result moves the page forward and a negative one moves it back. Zero means the page
+ * stays exactly where the reader put it.
  */
 internal fun sentenceScrollDelta(
     box: SentenceBox,
     viewport: SentenceViewport,
     focusTop: Float,
-    force: Boolean = false
-): Float {
-    val viewportHeight = viewport.bottom - viewport.top
-    val sentenceHeight = box.bottom - box.top
-    if (viewportHeight <= 0f || sentenceHeight <= 0f) return 0f
-
-    val resetLine = viewport.top + viewportHeight * SentenceResetBottomFraction
-    val shouldReset = force ||
-        sentenceHeight >= viewportHeight ||
-        box.top < viewport.top ||
-        box.bottom > resetLine
-    if (!shouldReset) return 0f
-
-    val desiredTop = if (sentenceHeight >= viewportHeight) {
-        viewport.top
-    } else {
-        focusTop.coerceIn(viewport.top, viewport.bottom - sentenceHeight)
-    }
-    return box.top - desiredTop
-}
+    force: Boolean = false,
+    manualHold: Boolean = false
+): Float = comfortZoneDecision(
+    box = box,
+    area = comfortZoneArea(viewport, focusTop),
+    force = force,
+    manualHold = manualHold
+).delta
 
 // ---- A single paragraph = one scrollable row with double-tap-to-speak -------------
 @Composable
@@ -2052,6 +2040,9 @@ private fun ParagraphItem(
     sentenceIndex: SentenceIndex,
     paraLower: Int,
     selectionRange: IntRange?,
+    style: ParagraphStyle,
+    inlineSpans: List<InlineSpan>,
+    quoteAccent: Color,
     geometry: ParagraphGeometry,
     activeSentenceGeometry: ActiveSentenceGeometry,
     onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
@@ -2127,6 +2118,14 @@ private fun ParagraphItem(
     val selectionDisplayRange = remember(lines, selectionRange) {
         selectionRange?.let { lines.displayRange(it.first, it.last + 1) }
     }
+    // Emphasis is translated from original paragraph offsets into the one-sentence-per-line view.
+    // The characters themselves are never changed, so a highlight or quote still lands on the
+    // same character the TTS sentence index addresses.
+    val displayInline = remember(lines, inlineSpans) {
+        inlineSpans.mapNotNull { span ->
+            lines.displayRange(span.start, span.endExclusive)?.let { it to span.emphasis }
+        }
+    }
 
     // Publish this paragraph into the shared geometry index. Selection handle drags read that
     // index to turn a finger position into a character offset; it is a plain (non-observable)
@@ -2177,14 +2176,26 @@ private fun ParagraphItem(
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coordinates ->
-                itemCoordinates = coordinates
-                publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)
-            }
-    ) {
+    // Block quotes keep their own row and their own geometry. The accent sits outside the text
+    // box, so selection, TTS line bounds and image anchors continue to address the same text.
+    Box(Modifier.fillMaxWidth()) {
+        if (style == ParagraphStyle.BLOCKQUOTE) {
+            Box(
+                Modifier
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(quoteAccent)
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (style == ParagraphStyle.BLOCKQUOTE) Modifier.padding(start = 16.dp) else Modifier)
+                .onGloballyPositioned { coordinates ->
+                    itemCoordinates = coordinates
+                    publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)
+                }
+        ) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -2231,9 +2242,10 @@ private fun ParagraphItem(
         ) {
             // TTS highlight first, then the selection overlay on top of it. Both are addressed in
             // the display string, which is the text Compose actually lays out.
-            val displayText = remember(lines, activeRange, selectionDisplayRange, highlights) {
+            val displayText = remember(lines, displayInline, activeRange, selectionDisplayRange, highlights) {
                 buildParagraphText(
                     paragraph = lines.text,
+                    inline = displayInline,
                     activeRange = activeRange,
                     selection = selectionDisplayRange,
                     highlights = highlights
@@ -2262,6 +2274,7 @@ private fun ParagraphItem(
                         publishActiveSentenceLayout(textLayout, coordinates, itemCoordinates)
                     }
             )
+        }
         }
     }
 }
@@ -2460,22 +2473,37 @@ private suspend fun revealSentence(
 /**
  * Builds one paragraph's styled text.
  *
- * Two independent layers, applied in order so the later one wins:
- *  1. the TTS highlight for the sentence currently being spoken;
- *  2. the free-form selection highlight, which is an arbitrary character range and may start or
+ * Three independent layers, applied in order so the later one wins:
+ *  1. inline emphasis from the source EPUB, as display-space character ranges;
+ *  2. the TTS highlight for the sentence currently being spoken;
+ *  3. the free-form selection highlight, which is an arbitrary character range and may start or
  *     end mid-word, mid-line, or in a different paragraph.
  *
- * Both layers come from [ReaderHighlights], which is resolved once for the paper in use: a violet
- * wash under warm off-white on the black page, and a pale violet block under dark ink on the
- * white high-contrast page. Neither layer ever paints a colour that fights the ink around it.
+ * The two highlight layers come from [ReaderHighlights], resolved once for the paper in use. Their
+ * spans merge over the emphasis spans without replacing font style or weight, so a spoken italic
+ * word stays italic.
  */
 private fun buildParagraphText(
     paragraph: String,
+    inline: List<Pair<IntRange, InlineEmphasis>>,
     activeRange: IntRange?,
     selection: IntRange?,
     highlights: ReaderHighlights
 ) = buildAnnotatedString {
     append(paragraph)
+
+    inline.forEach { (range, emphasis) ->
+        if (range.first >= 0 && range.last < paragraph.length) {
+            addStyle(
+                when (emphasis) {
+                    InlineEmphasis.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                    InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                },
+                range.first,
+                range.last + 1
+            )
+        }
+    }
 
     if (activeRange != null && activeRange.first >= 0 && activeRange.last < paragraph.length) {
         // Always paint the whole active sentence so next/previous sentence movement is clean.

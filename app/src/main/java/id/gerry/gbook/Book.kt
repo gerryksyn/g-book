@@ -191,7 +191,11 @@ data class Book(
     /** Last highlighted passage the reader shared from this book. */
     val savedQuote: String? = null,
     /** Optional whole- or half-star rating, 0.5 to 5.0. Null means the book is unrated. */
-    val rating: Float? = null
+    val rating: Float? = null,
+    /** Compact run-length paragraph roles (B body, H heading, Q blockquote). */
+    val paragraphStyles: String = "",
+    /** Compact per-paragraph character ranges for italics and bold. */
+    val inlineSpans: String = ""
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float
