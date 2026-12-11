@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.0.apk](docs/assets/apk/G-Book-v1.3.0.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.3.1.apk](docs/assets/apk/G-Book-v1.3.1.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.0 (versionCode 62) |
+| Version | 1.3.1 (versionCode 63) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.2 MB |
-| SHA-256 | `7e99e44119e54548ff3af98d7943de5085c6a975c3265f3682e6cf0c89433f35` |
+| SHA-256 | `e7411cbef0e33e100f2a8e8939ed24cb9a76b5466269afbc7c525ee7d64f16dc` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -200,6 +200,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.3.1**: Figure numbers now merge into their captions across every EPUB markup shape. Two adjacent caption blocks, nested `div` wrappers, table layout cells and an explicit figure number followed by a short plain paragraph all collapse into one CAPTION before offsets are calculated, so italic and bold spans on both halves, TTS offsets, the illustration above and every later plate anchor stay exact. A caption that starts with a number and a line break, such as `<i>9.</i><br/>Poster dramatizing...`, has only that leading break collapsed into a space, while a later break before a credit line is preserved. Captions stay speakable in TTS with sentence highlighting, comfort-zone scrolling and selection, and the strict guards still protect headings, list items, blockquotes and scene breaks. No new migration was added, so books with the old split caption shape need a fresh EPUB import. All 347 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
 **1.3.0**: Numbered captions now merge across the messy markup real EPUBs use. Extraction recognises `figcaption`, `epub:type="caption"`, `role="doc-caption"` and the common publisher caption classes, then scopes short text inside `figure`, `.figure`, `.image` and `.plate` wrappers. For plain unclassed HTML it merges an illustration followed by a standalone figure number and a short description, and it styles single short paragraphs that begin with a recognised label. Empty `&nbsp;` spacers no longer break the pair. Labels include plain numbers plus `Fig.`, `Figure`, `Plate`, `Map`, `Photo`, `Illustration`, `Illus.`, `Diagram`, `Chart`, `Image` and `Table`, with Arabic, chapter-dotted and Roman numbering. The merge happens in the DOM before offsets exist, so emphasis on both halves, TTS offsets, the illustration above the caption and every later image anchor stay exact. Headings, list items, blockquotes, scene breaks, long prose and unprefixed prose are never reclassified. Captions render at 85% of body size in muted ink that clears WCAG AA on both palettes, with a tight top gap and a clean bottom gap, and they stay in the normal TTS flow. No new migration was added, so books with the old split caption shape need a fresh EPUB import. Full ZIP backup and restore were audited end to end. New backups use portable paths and include every cover, EPUB and plate regardless of filename; older backups with absolute paths and missing semantic fields still restore. Restore streams into a staging directory, validates entries, sizes and book references, then swaps files into place and commits the library, so a corrupt or truncated archive leaves the existing library untouched. Zip-slip paths, unexpected entries and missing directories are handled defensively. All 342 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
