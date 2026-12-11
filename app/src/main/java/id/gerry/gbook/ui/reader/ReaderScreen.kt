@@ -149,12 +149,14 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntOffset
@@ -166,6 +168,7 @@ import androidx.compose.ui.window.DialogProperties
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
+import id.gerry.gbook.EpubText
 import id.gerry.gbook.ImagePlacement
 import id.gerry.gbook.InlineEmphasis
 import id.gerry.gbook.InlineImageLoader
@@ -395,7 +398,9 @@ internal fun ReaderScreen(
     val bookParagraphs = paragraphs!!
     // Semantic metadata is decoded once per book. It is a parallel layer over the stored plain
     // text, so TTS offsets, chapter bounds and image anchors are unaffected by reading it.
-    val semantics = remember(book.id, book.paragraphStyles, book.inlineSpans) { book.semantics() }
+    val semantics = remember(book.id, book.paragraphStyles, book.inlineSpans, book.listMarkers) {
+        book.semantics()
+    }
     val quoteAccent = if (settings.highContrast) {
         GBookColors.ReaderQuoteAccentContrast
     } else {
@@ -440,7 +445,11 @@ internal fun ReaderScreen(
 
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val sentenceIndex = remember(book.id, bookParagraphs) { buildSentenceIndex(bookParagraphs) }
+    val sentenceIndex = remember(
+        book.id, bookParagraphs, book.paragraphStyles, book.inlineSpans, book.listMarkers
+    ) {
+        buildSentenceIndex(bookParagraphs, semantics.styles)
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var scrollJob by remember { mutableStateOf<Job?>(null) }
@@ -1238,6 +1247,7 @@ internal fun ReaderScreen(
                             selectionRange = paragraphSelection,
                             style = semantics.styleAt(i),
                             inlineSpans = semantics.spansAt(i),
+                            marker = semantics.markerAt(i),
                             quoteAccent = quoteAccent,
                             geometry = paragraphGeometry,
                             activeSentenceGeometry = activeSentenceGeometry,
@@ -2028,6 +2038,36 @@ internal fun sentenceScrollDelta(
     manualHold = manualHold
 ).delta
 
+/**
+ * Quiet scene divider. The stored paragraph still exists for progress and illustration anchors;
+ * this row only draws it. Muted purple on AMOLED black matches the quote accent without turning
+ * the break into a bright rule.
+ */
+@Composable
+private fun SceneBreakItem(
+    fontSizeSansScale: Float,
+    accent: Color,
+    onSingleTap: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = (fontSizeSansScale * 1.15f).dp)
+            .pointerInput(onSingleTap) {
+                detectTapGestures(onTap = { onSingleTap() })
+            },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = EpubText.SCENE_BREAK_TEXT,
+            color = accent.copy(alpha = 0.78f),
+            fontSize = (fontSizeSansScale * 0.82f).sp,
+            letterSpacing = (fontSizeSansScale * 0.22f).sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
 // ---- A single paragraph = one scrollable row with double-tap-to-speak -------------
 @Composable
 private fun ParagraphItem(
@@ -2046,6 +2086,7 @@ private fun ParagraphItem(
     selectionRange: IntRange?,
     style: ParagraphStyle,
     inlineSpans: List<InlineSpan>,
+    marker: String,
     quoteAccent: Color,
     geometry: ParagraphGeometry,
     activeSentenceGeometry: ActiveSentenceGeometry,
@@ -2054,6 +2095,16 @@ private fun ParagraphItem(
     onDoubleTapSentence: (Int) -> Unit,
     onLongPressAt: (charOffset: Int, sentenceRanges: List<IntRange>) -> Unit
 ) {
+    // A scene break is a divider, not a sentence. It keeps its paragraph row so chapter and image
+    // anchors stay put, but it has no speech range and no selection geometry.
+    if (style == ParagraphStyle.SCENE_BREAK) {
+        SceneBreakItem(
+            fontSizeSansScale = fontSizeSansScale,
+            accent = quoteAccent,
+            onSingleTap = onSingleTap
+        )
+        return
+    }
     if (text.isBlank()) {
         // Blank/structural paragraph -> visual gap; single tap still toggles chrome. Illustrations
         // anchored here are their own rows, so this row is always plain text geometry.
@@ -2110,8 +2161,17 @@ private fun ParagraphItem(
     // One sentence per line. The paragraph keeps its original text everywhere else (TTS ranges,
     // selection, share quotes, progress), and this view holds the display string plus the offset
     // mapping between the two.
-    val lines = remember(text, paragraphSentences) {
-        SentenceLineLayout.of(text, paragraphSentences.map { it.second })
+    // A list marker is display-only: it shifts the page but never a TTS, selection or quote
+    // offset. The hanging indent lives on the Text itself, so wrapped lines align under the
+    // words rather than under the bullet.
+    val displayPrefix = if (style == ParagraphStyle.LIST_ITEM && marker.isNotBlank()) marker else ""
+    val lines = remember(text, paragraphSentences, displayPrefix) {
+        SentenceLineLayout.of(text, paragraphSentences.map { it.second }, displayPrefix)
+    }
+    val hangingIndent = if (displayPrefix.isEmpty()) {
+        0.sp
+    } else {
+        (fontSizeSansScale * (displayPrefix.length + 2) * 0.52f).sp
     }
     // Display-space range of the sentence being spoken, so the highlight always starts at the
     // left margin of its own line instead of wherever the sentence happened to begin inline.
@@ -2284,6 +2344,7 @@ private fun ParagraphItem(
                 fontFamily = fontFamily,
                 fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
                 textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                style = TextStyle(textIndent = TextIndent(firstLine = 0.sp, restLine = hangingIndent)),
                 onTextLayout = {
                     textLayout = it
                     publishGeometry()

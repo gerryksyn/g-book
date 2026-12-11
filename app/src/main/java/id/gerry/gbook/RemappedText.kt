@@ -58,5 +58,25 @@ internal class RemappedText private constructor(
             }
             return RemappedText(text, indexMap, true, removed)
         }
+
+        /**
+         * A repaired text where a paragraph can also have moved, not just been dropped.
+         *
+         * The v1.2.8 EPUB pass adds scene breaks and drops footnote asides, so old paragraphs can
+         * land several positions later. [newIndex] answers in the new paragraph space; every
+         * caller still receives the same index map and the same clamping rules as [keeping].
+         */
+        fun mapped(
+            text: String,
+            oldParagraphs: Int,
+            newParagraphs: Int,
+            newIndex: (Int) -> Int
+        ): RemappedText {
+            val last = newParagraphs.coerceAtLeast(1) - 1
+            val indexMap = IntArray(oldParagraphs) { index ->
+                newIndex(index).coerceIn(0, last)
+            }
+            return RemappedText(text, indexMap, true, 0)
+        }
     }
 }

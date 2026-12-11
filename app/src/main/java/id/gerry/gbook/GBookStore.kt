@@ -126,7 +126,8 @@ class GBookStore(private val context: Context) : LibraryState {
         val placeholderPending = prefs.getInt(PLACEHOLDER_TEXT_VERSION, 0) < PLACEHOLDER_TEXT_VERSION_CURRENT
         val cleanupPending = prefs.getInt(TEXT_CLEANUP_VERSION, 0) < TEXT_CLEANUP_VERSION_CURRENT
         val semanticsPending = prefs.getInt(SEMANTIC_STYLE_VERSION, 0) < SEMANTIC_STYLE_VERSION_CURRENT
-        if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending) {
+        val layoutPending = prefs.getInt(EPUB_LAYOUT_VERSION, 0) < EPUB_LAYOUT_VERSION_CURRENT
+        if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending && !layoutPending) {
             Log.i(TAG, "Library migrations already current")
             return
         }
@@ -144,6 +145,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 if (placeholderPending) migratePlaceholderText()
                 if (cleanupPending) migrateTextCleanup()
                 if (semanticsPending) migrateSemanticStyles()
+                if (layoutPending) migrateEpubLayout()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -237,12 +239,7 @@ class GBookStore(private val context: Context) : LibraryState {
         versionCurrent = PLACEHOLDER_TEXT_VERSION_CURRENT,
         label = "Placeholder cleanup"
     ) { rawText, _ ->
-        val cleaned = PlaceholderParagraphs.clean(rawText)
-        if (cleaned.removed == 0) {
-            null
-        } else {
-            TextRewrite(cleaned.text, cleaned.paragraphs, cleaned::index)
-        }
+        PlaceholderParagraphs.clean(rawText).takeIf { it.changed }
     }
 
     /**
@@ -258,12 +255,7 @@ class GBookStore(private val context: Context) : LibraryState {
         label = "Text cleanup"
     ) { rawText, book ->
         val sectionStarts = book.chapters.mapTo(HashSet()) { it.startParagraph }.apply { add(0) }
-        val cleaned = TextCleanup.clean(rawText, sectionStarts)
-        if (!cleaned.changed) {
-            null
-        } else {
-            TextRewrite(cleaned.text, cleaned.paragraphs, cleaned::index)
-        }
+        TextCleanup.clean(rawText, sectionStarts).takeIf { it.changed }
     }
 
     /**
@@ -328,8 +320,53 @@ class GBookStore(private val context: Context) : LibraryState {
         }
     }
 
-    /** One book's rewritten text plus the map back onto the paragraph indexes it used to have. */
-    private class TextRewrite(val text: String, val oldParagraphs: Int, val index: (Int) -> Int)
+    /**
+     * One-time EPUB layout pass for books already on disk.
+     *
+     * The current extractor emits scene breaks, list items and cleaned footnotes, and preserves
+     * intentional line breaks. Existing books still hold the old text, so this pass re-reads their
+     * saved .epub and moves every saved index through [EpubLayoutMigration] before the new text is
+     * committed. Its own version flag is written in the same preference edit as the books.
+     */
+    private fun migrateEpubLayout() {
+        if (prefs.getInt(EPUB_LAYOUT_VERSION, 0) >= EPUB_LAYOUT_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        val migrated = stored.map { book ->
+            runCatching { migrateBookEpubLayout(book) }.getOrDefault(book)
+        }
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            if (latest != stored) {
+                Log.i(TAG, "EPUB layout migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(migrated, synchronous = true, markLayoutVersion = true)
+            }
+        }
+        if (committed) {
+            libraryRevision.value++
+            Log.i(TAG, "EPUB layout migration complete in ${System.currentTimeMillis() - startedAt}ms")
+        } else {
+            Log.i(TAG, "EPUB layout migration deferred to the next launch")
+        }
+    }
+
+    private fun migrateBookEpubLayout(book: Book): Book {
+        if (!isEpubLibraryBook(book)) return book
+        val source = File(epubPath(book))
+        if (!source.isFile) return book
+        val textFile = File(book.textPath)
+        val oldText = runCatching { textFile.readText() }.getOrNull() ?: return book
+        val fresh = runCatching { parseEpubSemantics(source) }.getOrNull() ?: return book
+
+        val rewrite = EpubLayoutMigration.rewrite(oldText, fresh)
+        val semantics = fresh.semanticsMatching(rewrite.text)
+        val updated = book.withSemantics(semantics)
+        if (rewrite.text == oldText) return updated
+        if (runCatching { textFile.writeText(rewrite.text) }.isFailure) return book
+        return remapBookIndexes(updated, rewrite)
+    }
 
     /**
      * Rewrites every book's stored text with [transform], one book at a time.
@@ -343,7 +380,7 @@ class GBookStore(private val context: Context) : LibraryState {
         versionKey: String,
         versionCurrent: Int,
         label: String,
-        transform: (String, Book) -> TextRewrite?
+        transform: (String, Book) -> RemappedText?
     ) {
         if (prefs.getInt(versionKey, 0) >= versionCurrent) return
         val startedAt = System.currentTimeMillis()
@@ -376,16 +413,24 @@ class GBookStore(private val context: Context) : LibraryState {
      * landed, so a failure leaves the book exactly as it was rather than pointing at paragraphs
      * that no longer exist.
      */
-    private fun migrateBookText(book: Book, transform: (String, Book) -> TextRewrite?): Book {
+    private fun migrateBookText(book: Book, transform: (String, Book) -> RemappedText?): Book {
         val file = File(book.textPath)
         val rawText = runCatching { file.readText() }.getOrNull() ?: return book
         val rewrite = transform(rawText, book) ?: return book
         if (runCatching { file.writeText(rewrite.text) }.isFailure) return book
+        return remapBookIndexes(book, rewrite)
+    }
 
+    /**
+     * Moves every saved index onto the paragraphs that survived a text rewrite.
+     *
+     * One implementation serves all three rewrites, so a future change to how an illustration or
+     * a sentence position is carried forward cannot be made in one migration and missed in another.
+     */
+    private fun remapBookIndexes(book: Book, rewrite: RemappedText): Book {
         val paragraphCount = paragraphRanges(rewrite.text).size.coerceAtLeast(1)
-        val oldParagraph = book.currentParagraph.coerceAtLeast(0)
-        val newParagraph = rewrite.index(oldParagraph)
-        val positionMoved = newParagraph != oldParagraph
+        val newParagraph = rewrite.index(book.currentParagraph.coerceAtLeast(0))
+        val positionMoved = newParagraph != book.currentParagraph
         val chapters = book.chapters.map { chapter ->
             val start = rewrite.index(chapter.startParagraph)
             val end = rewrite.index(chapter.endParagraph).coerceAtLeast(start)
@@ -394,7 +439,7 @@ class GBookStore(private val context: Context) : LibraryState {
         // An illustration anchored past the last paragraph sat at the end of the book; keep it
         // there instead of letting the clamp pull it above the final paragraph.
         val images = book.images.map { image ->
-            if (image.paragraphIndex >= rewrite.oldParagraphs) {
+            if (image.paragraphIndex >= rewrite.paragraphs) {
                 image.copy(paragraphIndex = paragraphCount - 1, placement = ImagePlacement.After)
             } else {
                 image.copy(paragraphIndex = rewrite.index(image.paragraphIndex))
@@ -450,7 +495,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 savedQuote = o.optString("savedQuote").takeIf { it.isNotBlank() },
                 rating = snapRating(o.optString("rating").toFloatOrNull()),
                 paragraphStyles = o.optString("paragraphStyles"),
-                inlineSpans = o.optString("inlineSpans")
+                inlineSpans = o.optString("inlineSpans"),
+                listMarkers = o.optString("listMarkers")
             )
         }
     }.getOrDefault(emptyList())
@@ -528,8 +574,8 @@ class GBookStore(private val context: Context) : LibraryState {
     }
 
     /**
-     * Writes the library. When [markParserVersion] is set, the paragraph parser version is
-     * committed in the same editor, and therefore in the same preferences file write.
+     * Writes the library. A migration flag set here is committed in the same editor, and therefore
+     * in the same preferences file write.
      *
      * That matters for the one-time remap: if the books were written but the version flag was not,
      * the next launch would remap positions that had already been remapped, and a saved position
@@ -539,7 +585,8 @@ class GBookStore(private val context: Context) : LibraryState {
         books: List<Book>,
         synchronous: Boolean,
         markParserVersion: Boolean = false,
-        markSemanticVersion: Boolean = false
+        markSemanticVersion: Boolean = false,
+        markLayoutVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -557,6 +604,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 put("savedQuote", b.savedQuote.orEmpty())
                 put("paragraphStyles", b.paragraphStyles.orEmpty())
                 put("inlineSpans", b.inlineSpans.orEmpty())
+                put("listMarkers", b.listMarkers.orEmpty())
                 // An unrated book omits the key entirely, so clearing a rating cannot leave a
                 // stale value behind in an older JSON file.
                 snapRating(b.rating)?.let { put("rating", it) }
@@ -593,6 +641,9 @@ class GBookStore(private val context: Context) : LibraryState {
         }
         if (markSemanticVersion) {
             editor.putInt(SEMANTIC_STYLE_VERSION, SEMANTIC_STYLE_VERSION_CURRENT)
+        }
+        if (markLayoutVersion) {
+            editor.putInt(EPUB_LAYOUT_VERSION, EPUB_LAYOUT_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -1381,6 +1432,9 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when stored EPUBs need a one-time pass for block quotes and inline emphasis. */
         const val SEMANTIC_STYLE_VERSION = "semantic_style_version"
         const val SEMANTIC_STYLE_VERSION_CURRENT = 1
+        /** Bumped when stored EPUBs need the scene-break, list and footnote text pass. */
+        const val EPUB_LAYOUT_VERSION = "epub_layout_version"
+        const val EPUB_LAYOUT_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Coordinates whole-library reads/writes made by the activity and playback service. */

@@ -169,7 +169,8 @@ internal fun restoredBooks(books: List<Book>, destination: File): List<Book> {
             // Gson leaves fields from older archives null. Normalising here keeps the new
             // semantic metadata safe to read without changing the on-disk backup format.
             paragraphStyles = book.paragraphStyles.orEmpty(),
-            inlineSpans = book.inlineSpans.orEmpty()
+            inlineSpans = book.inlineSpans.orEmpty(),
+            listMarkers = book.listMarkers.orEmpty()
         )
     }
 }

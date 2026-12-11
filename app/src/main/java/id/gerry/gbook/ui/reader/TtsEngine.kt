@@ -1,5 +1,7 @@
 package id.gerry.gbook.ui.reader
 
+import id.gerry.gbook.ParagraphStyle
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -344,14 +346,23 @@ internal data class SentenceIndex(val sentences: List<Sentence>) {
     }
 }
 
-internal fun buildSentenceIndex(paragraphs: List<String>): SentenceIndex =
-    SentenceIndex(
-        paragraphs.flatMapIndexed { pi, para ->
+internal fun buildSentenceIndex(
+    paragraphs: List<String>,
+    styles: List<ParagraphStyle> = emptyList()
+): SentenceIndex = SentenceIndex(
+    paragraphs.flatMapIndexed { pi, para ->
+        // A scene break is a visual divider, not a sentence. Skipping it here means the voice
+        // never stalls on punctuation or reads a marker, and the flat index stays identical on
+        // the page and in the playback service because both pass the same book semantics.
+        if (styles.getOrNull(pi) == ParagraphStyle.SCENE_BREAK) {
+            emptyList()
+        } else {
             // One tokenizer for the page and the voice, and the offsets travel with the sentence
             // so every consumer addresses the original paragraph directly.
             TextSentences.ranges(para).map { range ->
                 Sentence(pi, para.substring(range.first, range.last + 1), range.first, range.last + 1)
             }
         }
-    )
+    }
+)
 

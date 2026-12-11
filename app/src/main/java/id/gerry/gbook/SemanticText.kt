@@ -10,7 +10,7 @@ package id.gerry.gbook
  */
 
 /** Visual role of one stored paragraph. BODY is the default for every unannotated paragraph. */
-internal enum class ParagraphStyle { BODY, HEADING, BLOCKQUOTE }
+internal enum class ParagraphStyle { BODY, HEADING, BLOCKQUOTE, SCENE_BREAK, LIST_ITEM }
 
 /** Safe inline emphasis, kept as a character range in the original paragraph text. */
 internal enum class InlineEmphasis { ITALIC, BOLD }
@@ -29,7 +29,9 @@ internal data class TaggedRange<T>(val start: Int, val endExclusive: Int, val va
 internal data class SemanticParagraph(
     val text: String,
     val style: ParagraphStyle = ParagraphStyle.BODY,
-    val spans: List<InlineSpan> = emptyList()
+    val spans: List<InlineSpan> = emptyList(),
+    /** Display-only marker for a list item. Never part of the stored text or TTS ranges. */
+    val marker: String = ""
 )
 
 /**
@@ -42,7 +44,9 @@ internal data class SemanticParagraph(
 internal data class AnnotatedText(
     val text: String,
     val blocks: List<TaggedRange<ParagraphStyle>> = emptyList(),
-    val inline: List<TaggedRange<InlineEmphasis>> = emptyList()
+    val inline: List<TaggedRange<InlineEmphasis>> = emptyList(),
+    /** Display-only list markers, addressed against the same characters as [blocks]. */
+    val listMarkers: List<TaggedRange<String>> = emptyList()
 ) {
     companion object {
         val EMPTY = AnnotatedText("")
@@ -54,7 +58,8 @@ internal data class AnnotatedText(
         return AnnotatedText(
             text = mapped.text,
             blocks = remapRanges(blocks, mapped),
-            inline = remapRanges(inline, mapped)
+            inline = remapRanges(inline, mapped),
+            listMarkers = remapRanges(listMarkers, mapped)
         )
     }
 
@@ -70,7 +75,8 @@ internal data class AnnotatedText(
         return AnnotatedText(
             text = mapped.text,
             blocks = remapRanges(blocks, mapped),
-            inline = remapRanges(inline, mapped)
+            inline = remapRanges(inline, mapped),
+            listMarkers = remapRanges(listMarkers, mapped)
         )
     }
 
@@ -82,7 +88,8 @@ internal data class AnnotatedText(
             SemanticParagraph(
                 text = text.substring(range),
                 style = semantics.styleAt(index),
-                spans = semantics.spansAt(index)
+                spans = semantics.spansAt(index),
+                marker = semantics.markerAt(index)
             )
         }
     }
@@ -104,25 +111,35 @@ internal data class AnnotatedText(
         if (documents.isEmpty()) return EMPTY
         val blocks = ArrayList<TaggedRange<ParagraphStyle>>()
         val inline = ArrayList<TaggedRange<InlineEmphasis>>()
+        val markers = ArrayList<TaggedRange<String>>()
         var base = 0
         documents.forEach { document ->
             document.blocks.forEach { blocks += TaggedRange(it.start + base, it.endExclusive + base, it.value) }
             document.inline.forEach { inline += TaggedRange(it.start + base, it.endExclusive + base, it.value) }
+            document.listMarkers.forEach { markers += TaggedRange(it.start + base, it.endExclusive + base, it.value) }
             base += document.text.length + separator.length
         }
-        return AnnotatedText(documents.joinToString(separator) { it.text }, blocks, inline)
+        return AnnotatedText(documents.joinToString(separator) { it.text }, blocks, inline, markers)
     }
 
     /** Converts document-level ranges into one style and one span list per stored paragraph. */
     fun semanticsFor(ranges: List<IntRange>): BookSemantics {
         val styles = ArrayList<ParagraphStyle>(ranges.size)
         val spans = ArrayList<List<InlineSpan>>(ranges.size)
+        val markers = ArrayList<String>(ranges.size)
         ranges.forEach { range ->
             val overlapping = blocks.filter { it.overlaps(range) }
             val style = when {
+                overlapping.any { it.value == ParagraphStyle.SCENE_BREAK } -> ParagraphStyle.SCENE_BREAK
+                overlapping.any { it.value == ParagraphStyle.LIST_ITEM } -> ParagraphStyle.LIST_ITEM
                 overlapping.any { it.value == ParagraphStyle.BLOCKQUOTE } -> ParagraphStyle.BLOCKQUOTE
                 overlapping.any { it.value == ParagraphStyle.HEADING } -> ParagraphStyle.HEADING
                 else -> ParagraphStyle.BODY
+            }
+            markers += if (style == ParagraphStyle.LIST_ITEM) {
+                listMarkers.firstOrNull { it.overlaps(range) && it.value.isNotBlank() }?.value.orEmpty()
+            } else {
+                ""
             }
             styles += style
 
@@ -139,7 +156,7 @@ internal data class AnnotatedText(
             }
             spans += mergeSpans(local)
         }
-        return BookSemantics(styles, spans)
+        return BookSemantics(styles, spans, markers)
     }
 
     private fun TaggedRange<*>.overlaps(range: IntRange): Boolean =
@@ -154,10 +171,13 @@ internal data class AnnotatedText(
  */
 internal data class BookSemantics(
     val styles: List<ParagraphStyle> = emptyList(),
-    val spans: List<List<InlineSpan>> = emptyList()
+    val spans: List<List<InlineSpan>> = emptyList(),
+    /** One display marker per paragraph, empty except for list items. */
+    val markers: List<String> = emptyList()
 ) {
     fun styleAt(index: Int): ParagraphStyle = styles.getOrNull(index) ?: ParagraphStyle.BODY
     fun spansAt(index: Int): List<InlineSpan> = spans.getOrNull(index).orEmpty()
+    fun markerAt(index: Int): String = markers.getOrNull(index).orEmpty()
 
     fun encodedStyles(): String = buildString(styles.size * 2) {
         var run = 1
@@ -171,6 +191,8 @@ internal data class BookSemantics(
                     ParagraphStyle.BODY -> 'B'
                     ParagraphStyle.HEADING -> 'H'
                     ParagraphStyle.BLOCKQUOTE -> 'Q'
+                    ParagraphStyle.SCENE_BREAK -> 'S'
+                    ParagraphStyle.LIST_ITEM -> 'L'
                 }
             )
             append(run)
@@ -184,6 +206,9 @@ internal data class BookSemantics(
             "${span.start}-${span.endExclusive}-$mark"
         }
     }
+
+    /** Markers are display text generated from the EPUB, so they contain no delimiter of their own. */
+    fun encodedMarkers(): String = markers.joinToString("|")
 
     companion object {
         val EMPTY = BookSemantics()
@@ -199,6 +224,7 @@ internal data class BookSemantics(
         fun align(stored: List<String>, fresh: List<SemanticParagraph>): BookSemantics {
             val styles = ArrayList<ParagraphStyle>(stored.size)
             val spans = ArrayList<List<InlineSpan>>(stored.size)
+            val markers = ArrayList<String>(stored.size)
             var cursor = 0
             stored.forEach { paragraph ->
                 val windowEnd = minOf(fresh.size, cursor + ALIGN_WINDOW)
@@ -212,20 +238,26 @@ internal data class BookSemantics(
                 if (match < 0) {
                     styles += ParagraphStyle.BODY
                     spans.add(emptyList())
+                    markers.add("")
                 } else {
                     cursor = match + 1
                     styles += fresh[match].style
                     spans.add(fresh[match].spans)
+                    markers.add(fresh[match].marker)
                 }
             }
-            return BookSemantics(styles, spans)
+            return BookSemantics(styles, spans, markers)
         }
 
-        fun decode(encodedStyles: String?, encodedSpans: String?): BookSemantics {
+        fun decode(
+            encodedStyles: String?,
+            encodedSpans: String?,
+            encodedMarkers: String? = null
+        ): BookSemantics {
             val styles = decodeStyles(encodedStyles)
             val count = styles.size
             val decodedSpans = decodeSpans(encodedSpans, count)
-            return BookSemantics(styles, decodedSpans)
+            return BookSemantics(styles, decodedSpans, decodeMarkers(encodedMarkers, count))
         }
 
         private const val ALIGN_WINDOW = 12
@@ -241,6 +273,8 @@ internal data class BookSemantics(
                     'B' -> ParagraphStyle.BODY
                     'H' -> ParagraphStyle.HEADING
                     'Q' -> ParagraphStyle.BLOCKQUOTE
+                    'S' -> ParagraphStyle.SCENE_BREAK
+                    'L' -> ParagraphStyle.LIST_ITEM
                     else -> {
                         index++
                         continue
@@ -280,17 +314,30 @@ internal data class BookSemantics(
             }
             return result
         }
+
+        private fun decodeMarkers(value: String?, paragraphCount: Int): List<String> {
+            if (paragraphCount <= 0) return emptyList()
+            if (value.isNullOrBlank() || value.length > MAX_ENCODED_LENGTH) {
+                return MutableList(paragraphCount) { "" }
+            }
+            val parts = value.split('|', limit = paragraphCount)
+            return List(paragraphCount) { parts.getOrNull(it).orEmpty() }
+        }
     }
 }
 
 /** Decodes the compact semantic fields on a book. Tolerates old archives with neither field. */
-internal fun Book.semantics(): BookSemantics =
-    BookSemantics.decode(paragraphStyles.orEmpty(), inlineSpans.orEmpty())
+internal fun Book.semantics(): BookSemantics = BookSemantics.decode(
+    paragraphStyles.orEmpty(),
+    inlineSpans.orEmpty(),
+    listMarkers.orEmpty()
+)
 
 /** Writes semantics back onto a book without touching any position, chapter or image field. */
 internal fun Book.withSemantics(semantics: BookSemantics): Book = copy(
     paragraphStyles = semantics.encodedStyles(),
-    inlineSpans = semantics.encodedSpans()
+    inlineSpans = semantics.encodedSpans(),
+    listMarkers = semantics.encodedMarkers()
 )
 
 // ---- range mapping ---------------------------------------------------------------
@@ -305,6 +352,22 @@ internal interface MappedText {
 internal data class MappedResult(override val text: String, val map: IntArray) : MappedText {
     override fun offsetAt(index: Int): Int = map[index.coerceIn(0, map.lastIndex)]
 }
+
+/**
+ * Internal sentinels used only while extracting a DOM. They never reach a stored book: the
+ * normaliser turns a block sentinel into a blank line and an intentional `<br>` sentinel into a
+ * single newline. Keeping the two distinct means a run of `<br>` tags can never split a prose
+ * paragraph, while a real block boundary still can.
+ */
+internal const val BLOCK_BREAK_SENTINEL = '\u0001'
+internal const val LINE_BREAK_SENTINEL = '\u0002'
+
+/**
+ * Zero width space written just before an intentional newline. It keeps the paragraph splitter
+ * from treating a poem line that ends in a full stop as hard-wrapped prose, while speech and the
+ * page both collapse it away.
+ */
+internal const val INTENTIONAL_BREAK = '\u200B'
 
 /**
  * Book-text normalisation in one pass, so offsets can travel with the text.
@@ -325,6 +388,31 @@ internal fun normalizeMapped(input: String, objectReplacement: Boolean = false):
                 val end = runEnd(input, index) { it.isSpaceRunChar(objectReplacement) }
                 val at = out.length
                 out.append(' ')
+                for (i in index until end) map[i] = if (i == index) at else out.length
+                map[end] = out.length
+                index = end
+            }
+            char == BLOCK_BREAK_SENTINEL -> {
+                val end = runEnd(input, index) { it == BLOCK_BREAK_SENTINEL }
+                val at = out.length
+                out.append("\n\n")
+                for (i in index until end) map[i] = if (i == index) at else out.length
+                map[end] = out.length
+                index = end
+            }
+            char == LINE_BREAK_SENTINEL -> {
+                val end = runEnd(input, index) { it == LINE_BREAK_SENTINEL }
+                val besideBlock = (index > 0 && input[index - 1] == BLOCK_BREAK_SENTINEL) ||
+                    (end < input.length && input[end] == BLOCK_BREAK_SENTINEL)
+                val at = out.length
+                if (!besideBlock) {
+                    // Zero width space marks an intentional break to the paragraph splitter.
+                    // It is invisible on the page and speech, and it stops a poem line ending
+                    // in a full stop from being mistaken for a hard-wrapped prose paragraph.
+                    out.append(INTENTIONAL_BREAK)
+                    out.append('\n')
+                }
+                // A span ending at the break stops before the marker, not after it.
                 for (i in index until end) map[i] = if (i == index) at else out.length
                 map[end] = out.length
                 index = end

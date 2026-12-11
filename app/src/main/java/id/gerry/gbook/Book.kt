@@ -192,10 +192,12 @@ data class Book(
     val savedQuote: String? = null,
     /** Optional whole- or half-star rating, 0.5 to 5.0. Null means the book is unrated. */
     val rating: Float? = null,
-    /** Compact run-length paragraph roles (B body, H heading, Q blockquote). */
+    /** Compact run-length paragraph roles (B body, H heading, Q blockquote, S scene break, L list). */
     val paragraphStyles: String = "",
     /** Compact per-paragraph character ranges for italics and bold. */
-    val inlineSpans: String = ""
+    val inlineSpans: String = "",
+    /** Display-only list markers, one pipe-separated value per stored paragraph. */
+    val listMarkers: String = ""
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float

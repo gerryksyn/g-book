@@ -5,6 +5,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import java.util.ArrayDeque
 
 /**
  * Turns an EPUB content document into readable text, with Jsoup owning the markup.
@@ -39,6 +40,25 @@ internal object EpubText {
 
     /** Spaces left behind where an object character was cut out, plus any doubled spacing. */
     private val MULTI_SPACE = Regex("[ \\t]{2,}")
+
+    /**
+     * Text written for a scene break. It is a paragraph of its own with a SCENE_BREAK role, so
+     * the page can draw a divider and TTS can skip it completely. The bullets also make the
+     * paragraph survive the splitter and stay addressable by chapter and illustration anchors.
+     */
+    const val SCENE_BREAK_TEXT = "• • •"
+
+    /** Ornaments that publishers use inside a wrapper instead of a plain `<hr>`. */
+    private val SCENE_ORNAMENT = Regex("[*•·⁂❦❧†‡—–_\\s]+")
+
+    /** Internal note targets that are a reference even without an epub:type attribute. */
+    private val NOTE_HREF = Regex("^#(?:note|fn|endnote)", RegexOption.IGNORE_CASE)
+
+    /** Publisher class names that mean a scene break, whatever tag wraps them. */
+    private val SCENE_CLASSES = setOf(
+        "asterism", "scenebreak", "scene-break", "sectionbreak", "section-break",
+        "separator", "divider", "ornament", "rule", "break"
+    )
 
     /**
      * Elements that never hold reading text.
@@ -88,17 +108,20 @@ internal object EpubText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
         document.select(NON_READING_SELECTOR).remove()
+        removeFootnoteApparatus(document)
         val out = StringBuilder(html.length / 2)
         val blocks = ArrayList<TaggedRange<ParagraphStyle>>(8)
         val inline = ArrayList<TaggedRange<InlineEmphasis>>(16)
-        walk(document.body() ?: document, out, blocks, inline)
+        val markers = ArrayList<TaggedRange<String>>(8)
+        walk(document.body() ?: document, out, blocks, inline, markers, ListNumbering())
         // Nested blocks each close themselves, so the joins can stack up; one blank line is the
         // only separator this pipeline means to produce. Normalisation travels with the ranges.
         return normalizeMapped(out.toString(), objectReplacement = true).let { mapped ->
             AnnotatedText(
                 text = mapped.text,
                 blocks = remapRanges(blocks, mapped),
-                inline = remapRanges(inline, mapped)
+                inline = remapRanges(inline, mapped),
+                listMarkers = remapRanges(markers, mapped)
             )
         }
     }
@@ -201,20 +224,34 @@ internal object EpubText {
         node: Node,
         out: StringBuilder,
         blocks: MutableList<TaggedRange<ParagraphStyle>>,
-        inline: MutableList<TaggedRange<InlineEmphasis>>
+        inline: MutableList<TaggedRange<InlineEmphasis>>,
+        markers: MutableList<TaggedRange<String>>,
+        numbering: ListNumbering
     ) {
         when (node) {
             is TextNode -> appendCollapsed(out, node.wholeText)
             is Element -> {
                 val tag = node.normalName()
                 if (tag == "br") {
-                    out.append('\n')
+                    out.append(LINE_BREAK_SENTINEL)
+                    return
+                }
+                if (tag == "hr" || isSceneBreakWrapper(node)) {
+                    out.append(BLOCK_BREAK_SENTINEL)
+                    val start = out.length
+                    out.append(SCENE_BREAK_TEXT)
+                    blocks += TaggedRange(start, out.length, ParagraphStyle.SCENE_BREAK)
+                    out.append(BLOCK_BREAK_SENTINEL)
                     return
                 }
                 val block = tag in BLOCK_TAGS
-                if (block) out.append(BLOCK_BREAK)
+                val list = tag == "ol" || tag == "ul"
+                if (list) numbering.push(tag, node)
+                if (block) out.append(BLOCK_BREAK_SENTINEL)
                 val blockStart = out.length
+                val marker = if (tag == "li") numbering.markerFor(node) else ""
                 val style = when {
+                    tag == "li" -> ParagraphStyle.LIST_ITEM
                     tag == "blockquote" || isQuoteClass(node) -> ParagraphStyle.BLOCKQUOTE
                     tag in HEADING_TAGS -> ParagraphStyle.HEADING
                     else -> null
@@ -225,16 +262,109 @@ internal object EpubText {
                     else -> null
                 }
                 val inlineStart = out.length
-                node.childNodes().forEach { walk(it, out, blocks, inline) }
+                node.childNodes().forEach { walk(it, out, blocks, inline, markers, numbering) }
                 if (emphasis != null && out.length > inlineStart) {
                     inline += TaggedRange(inlineStart, out.length, emphasis)
                 }
                 if (style != null && out.length > blockStart) {
                     blocks += TaggedRange(blockStart, out.length, style)
                 }
-                if (block) out.append(BLOCK_BREAK)
+                if (marker.isNotEmpty() && out.length > blockStart) {
+                    markers += TaggedRange(blockStart, out.length, marker)
+                }
+                if (block) out.append(BLOCK_BREAK_SENTINEL)
+                if (list) numbering.pop()
             }
-            else -> node.childNodes().forEach { walk(it, out, blocks, inline) }
+            else -> node.childNodes().forEach { walk(it, out, blocks, inline, markers, numbering) }
+        }
+    }
+
+    /**
+     * Ordered and unordered list state for one document.
+     *
+     * A stack is used because publishers nest lists inside list items. An ordered level carries
+     * the next number, an unordered level carries a sentinel. `start` and `value` are honoured so
+     * a list that resumes at 7 does not begin again at 1.
+     */
+    private class ListNumbering {
+        private val levels = ArrayDeque<Int>()
+
+        fun push(tag: String, element: Element) {
+            val start = if (tag == "ol") (element.attr("start").toIntOrNull() ?: 1) - 1 else UNORDERED
+            levels.addLast(start)
+        }
+
+        fun pop() {
+            if (!levels.isEmpty()) levels.removeLast()
+        }
+
+        fun markerFor(item: Element): String {
+            val top = levels.lastOrNull() ?: return "•"
+            if (top == UNORDERED) return "•"
+            val explicit = item.attr("value").toIntOrNull()
+            val number = if (explicit != null) {
+                explicit
+            } else {
+                top + 1
+            }
+            levels.removeLast()
+            levels.addLast(number)
+            return "$number."
+        }
+
+        companion object {
+            private const val UNORDERED = Int.MIN_VALUE
+        }
+    }
+
+    /**
+     * Namespaced attributes such as `epub:type` are stored under different keys by HTML and XML
+     * parsers. Walking the attribute list by local name keeps either spelling working.
+     */
+    private fun Element.hasAttributeValue(vararg localNames: String, matches: (String) -> Boolean): Boolean =
+        attributes().any { attribute ->
+            val key = attribute.key.lowercase()
+            localNames.any { name -> key == name || key.endsWith(":$name") } && matches(attribute.value)
+        }
+
+    /** A wrapper whose entire text is an ornamental glyph means a scene break, never prose. */
+    private fun isSceneBreakWrapper(element: Element): Boolean {
+        if (element.className().split(WHITESPACE).none { token ->
+                SCENE_CLASSES.any { token.equals(it, ignoreCase = true) || token.startsWith(it, ignoreCase = true) }
+            }
+        ) return false
+        val text = element.text().trim()
+        return text.isNotEmpty() && SCENE_ORNAMENT.matches(text)
+    }
+
+    /**
+     * Removes the footnote apparatus before any text is collected.
+     *
+     * Footnote links are removed with their `<sup>` wrapper when one exists, and a bare superscript
+     * reference is removed too. Letters are deliberately kept, so `19<sup>th</sup>` and
+     * `May 1<sup>st</sup>` still read as prose. Footnote and endnote asides leave with their whole
+     * body, so nothing can be spoken in the middle of a paragraph.
+     */
+    private fun removeFootnoteApparatus(document: Document) {
+        document.select("aside").forEach { aside ->
+            if (aside.hasAttributeValue("type", "role") { type ->
+                    type.contains("footnote", ignoreCase = true) ||
+                        type.contains("endnote", ignoreCase = true)
+                }
+            ) aside.remove()
+        }
+        document.select("a").forEach { link ->
+            val href = link.attr("href")
+            if (link.hasAttributeValue("type", "role") { type ->
+                    type.equals("noteref", ignoreCase = true) ||
+                        type.contains("doc-noteref", ignoreCase = true)
+                } || NOTE_HREF.containsMatchIn(href)
+            ) link.remove()
+        }
+        document.select("sup").forEach { sup ->
+            val content = sup.text().trim()
+            val reference = content.all { it.isDigit() || it in "*†‡※" }
+            if (content.isEmpty() || sup.selectFirst("a") != null || reference) sup.remove()
         }
     }
 
@@ -252,7 +382,8 @@ internal object EpubText {
      * break comes from the block walk above, not from the source file's line wrapping.
      */
     private fun appendCollapsed(out: StringBuilder, text: String) {
-        var atSpace = out.isEmpty() || out.last().isWhitespace()
+        var atSpace = out.isEmpty() || out.last().isWhitespace() ||
+            out.last() == BLOCK_BREAK_SENTINEL || out.last() == LINE_BREAK_SENTINEL
         for (char in text) {
             if (char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\u00A0') {
                 if (!atSpace) {
@@ -265,6 +396,4 @@ internal object EpubText {
             }
         }
     }
-
-    private const val BLOCK_BREAK = "\n\n"
 }

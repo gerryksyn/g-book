@@ -63,13 +63,22 @@ internal class SentenceLineLayout private constructor(
          * paragraph has no sentences (a heading with no terminal punctuation, a fragment) the text
          * is laid out as one flowing block, so nothing is ever lost from the page.
          */
-        fun of(paragraph: String, sentences: List<IntRange>): SentenceLineLayout {
-            if (paragraph.isEmpty()) return plain(paragraph)
-            if (sentences.isEmpty()) return plain(paragraph)
+        fun of(
+            paragraph: String,
+            sentences: List<IntRange>,
+            prefix: String = ""
+        ): SentenceLineLayout {
+            // A list marker is display-only. It shifts every display offset but addresses no
+            // character of the paragraph, so selection, highlights and TTS stay untouched.
+            val displayPrefix = if (prefix.isEmpty()) "" else "$prefix  "
+            if (paragraph.isEmpty()) return plain(paragraph, displayPrefix)
+            if (sentences.isEmpty()) return plain(paragraph, displayPrefix)
 
-            val builder = StringBuilder(paragraph.length + sentences.size)
+            val builder = StringBuilder(displayPrefix.length + paragraph.length + sentences.size)
             val toDisplay = IntArray(paragraph.length + 1)
-            val toOriginal = ArrayList<Int>(paragraph.length + sentences.size)
+            val toOriginal = ArrayList<Int>(paragraph.length + sentences.size + displayPrefix.length)
+            repeat(displayPrefix.length) { toOriginal.add(0) }
+            builder.append(displayPrefix)
             var cursor = 0
             var emitted = false
 
@@ -125,6 +134,15 @@ internal class SentenceLineLayout private constructor(
             var index = from
             while (index < toExclusive) {
                 val char = paragraph[index]
+                // A bare newline is an intentional <br> from the EPUB extractor. It stays a hard
+                // line break on the page. CRLF from an old hard-wrapped file is still a word gap.
+                if (char == '\n' && (index == 0 || paragraph[index - 1] != '\r')) {
+                    toDisplay[index] = builder.length
+                    toOriginal.add(index)
+                    builder.append('\n')
+                    index++
+                    continue
+                }
                 if (!TextSentences.isSoftWhitespace(char)) {
                     toDisplay[index] = builder.length
                     toOriginal.add(index)
@@ -133,10 +151,15 @@ internal class SentenceLineLayout private constructor(
                     continue
                 }
                 var next = index
-                while (next < toExclusive && TextSentences.isSoftWhitespace(paragraph[next])) next++
+                while (next < toExclusive && TextSentences.isSoftWhitespace(paragraph[next])) {
+                    if (paragraph[next] == '\n' && (next == 0 || paragraph[next - 1] != '\r')) break
+                    next++
+                }
+                val atHardBreak = next < toExclusive && paragraph[next] == '\n' &&
+                    (next == 0 || paragraph[next - 1] != '\r')
                 val spaceAt = builder.length
                 for (offset in index until next) toDisplay[offset] = spaceAt
-                if (spaceAt > 0) {
+                if (!atHardBreak && spaceAt > 0) {
                     toOriginal.add(index)
                     builder.append(' ')
                 }
@@ -145,13 +168,15 @@ internal class SentenceLineLayout private constructor(
         }
 
         /** One flowing block with no sentence structure to enforce. */
-        private fun plain(paragraph: String): SentenceLineLayout {
+        private fun plain(paragraph: String, prefix: String = ""): SentenceLineLayout {
             if (paragraph.isEmpty()) {
-                return SentenceLineLayout("", intArrayOf(0), intArrayOf(0))
+                return SentenceLineLayout(prefix, intArrayOf(prefix.length), intArrayOf(0))
             }
-            val builder = StringBuilder(paragraph.length)
+            val builder = StringBuilder(prefix.length + paragraph.length)
             val toDisplay = IntArray(paragraph.length + 1)
-            val toOriginal = ArrayList<Int>(paragraph.length + 1)
+            val toOriginal = ArrayList<Int>(paragraph.length + 1 + prefix.length)
+            repeat(prefix.length) { toOriginal.add(0) }
+            builder.append(prefix)
             appendFlow(paragraph, 0, paragraph.length, builder, toDisplay, toOriginal)
             toDisplay[paragraph.length] = builder.length
             toOriginal.add(paragraph.length)

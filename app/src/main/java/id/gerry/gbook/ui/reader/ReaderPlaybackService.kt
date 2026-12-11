@@ -29,6 +29,7 @@ import android.widget.RemoteViews
 import id.gerry.gbook.R
 import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
+import id.gerry.gbook.semantics
 import id.gerry.gbook.splitParagraphs
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -153,7 +154,7 @@ class ReaderPlaybackService : Service() {
         val nextBook = store.books().firstOrNull { it.id == bookId } ?: return
         book = nextBook
         paragraphs = splitParagraphs(store.text(nextBook)).ifEmpty { listOf(" ") }
-        sentenceIndex = buildSentenceIndex(paragraphs)
+        sentenceIndex = buildSentenceIndex(paragraphs, nextBook.semantics().styles)
         activeSentence = startSentence.takeIf { it in 0 until sentenceIndex.size }
             ?: nextBook.currentSentence.takeIf { it in 0 until sentenceIndex.size }
             ?: sentenceIndex.firstSentenceOf(nextBook.currentParagraph.coerceAtLeast(0)).takeIf { it >= 0 }
