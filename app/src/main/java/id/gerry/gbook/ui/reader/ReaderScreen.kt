@@ -45,7 +45,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -114,6 +113,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -396,7 +396,11 @@ internal fun ReaderScreen(
     // Semantic metadata is decoded once per book. It is a parallel layer over the stored plain
     // text, so TTS offsets, chapter bounds and image anchors are unaffected by reading it.
     val semantics = remember(book.id, book.paragraphStyles, book.inlineSpans) { book.semantics() }
-    val quoteAccent = if (settings.highContrast) Color(0xFF4A4742) else Color(0xFF574A78)
+    val quoteAccent = if (settings.highContrast) {
+        GBookColors.ReaderQuoteAccentContrast
+    } else {
+        GBookColors.ReaderQuoteAccent
+    }
     val chapterSpan = remember(book.id, bookParagraphs.size) { ChapterSpan.from(book, bookParagraphs.size) }
 
     // One explicit row per illustration and one per paragraph. Every scroll operation below goes
@@ -2176,21 +2180,42 @@ private fun ParagraphItem(
         }
     }
 
-    // Block quotes keep their own row and their own geometry. The accent sits outside the text
-    // box, so selection, TTS line bounds and image anchors continue to address the same text.
-    Box(Modifier.fillMaxWidth()) {
-        if (style == ParagraphStyle.BLOCKQUOTE) {
-            Box(
-                Modifier
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(quoteAccent)
+    // Block quotes keep their own row and their own geometry. The accent is painted behind the
+    // paragraph rather than placed beside it, which is what makes it reliable: a sibling Box with
+    // fillMaxHeight() inside a lazy item measures against an unbounded max height, so fillMaxHeight
+    // is a no-op and the empty bar collapses to 0dp. drawBehind has no layout at all, so the bar
+    // is exactly the height Compose gave this paragraph, in the same frame, with no extra pass.
+    // It is drawn before the start padding, so it sits in the gutter and the text is untouched.
+    // Resolved once per density change, not per frame: the bar metrics are constants in dp.
+    val quoteDensity = LocalDensity.current
+    val quoteBarWidth = with(quoteDensity) { QuoteBar.widthPx(density) }
+    val quoteBarCorner = with(quoteDensity) { QuoteBar.cornerRadiusPx(density) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (style == ParagraphStyle.BLOCKQUOTE) {
+                    Modifier.drawBehind {
+                        // The draw scope reports the exact size Compose laid this paragraph out
+                        // at, so the bar can never disagree with the text beside it. Read through
+                        // `this` because a bare `size` here resolves to the Size companion.
+                        val barHeight = this.size.height
+                        drawRoundRect(
+                            color = quoteAccent,
+                            topLeft = Offset.Zero,
+                            size = Size(quoteBarWidth, barHeight),
+                            cornerRadius = CornerRadius(quoteBarCorner)
+                        )
+                    }
+                } else {
+                    Modifier
+                }
             )
-        }
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .then(if (style == ParagraphStyle.BLOCKQUOTE) Modifier.padding(start = 16.dp) else Modifier)
+                .then(if (style == ParagraphStyle.BLOCKQUOTE) Modifier.padding(start = QuoteBar.INDENT_DP.dp) else Modifier)
                 .onGloballyPositioned { coordinates ->
                     itemCoordinates = coordinates
                     publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)

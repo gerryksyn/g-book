@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.2.6.apk](docs/assets/apk/G-Book-v1.2.6.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.2.7.apk](docs/assets/apk/G-Book-v1.2.7.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -83,12 +83,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.2.6 (versionCode 58) |
+| Version | 1.2.7 (versionCode 59) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.2 MB |
-| SHA-256 | `80c8a675796a33a344dac497bed8b6b544b95863e6a0ddf94c82c7f38a2354db` |
+| SHA-256 | `56196bbcb2dded07e0e0b764ad5b957994720a91eb40639e3448ecf20c1b815a` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -198,6 +198,8 @@ pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so
 no gesture maths of its own for images.
 
 ## Changelog
+
+**1.2.7**: The block quote accent bar is visible now. v1.2.6 drew it as a second box stretched with `fillMaxHeight()`, which works in a fixed-height layout and does nothing in a lazy list: a `LazyColumn` measures items against an unbounded maximum height, `fillMaxHeight()` against an unbounded maximum is a no-op, and an empty box with only a width and a background therefore measured to zero. The indent still applied because padding is layout, which is exactly the reported symptom, quotes that were indented but unmarked. The bar is now painted with `Modifier.drawBehind` on the quoted paragraph's own container, so it has no layout at all and takes its height from the draw scope, which is the height Compose just laid the paragraph out at. It is 3dp wide with 1.5dp rounded ends, sits in the first 3dp of the 16dp start indent, and leaves 13dp of clear space before the text, so the text does not move on upgrade. The colour was the other half of the problem: the old tone was too close to black to read at that width. On the AMOLED page the bar is now `#7A6AA6`, about 4.4:1 against true black and brighter than the selection wash while dimmer than the reading ink, and the high-contrast mode uses `#5B4A8C`, about 7.4:1 against white. BODY and HEADING paragraphs, inline emphasis, the spoken highlight and selection are all untouched. All 297 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 
 **1.2.6**: The page now keeps the book's structure. The extractor flags `<blockquote>` elements and the paragraphs publishers tag with `blockquote`, `extract`, `quote` or `epigraph`, and the reader draws them with a 16dp indent and a thin 2dp accent bar in the margin, muted violet `#574A78` on the dark page and warm grey `#4A4742` in high contrast. Italics and bold are stored as character ranges rather than markup, so `<em>`, `<i>`, `<strong>` and `<b>` render as real type while the stored text stays byte for byte what TTS, sentence boundaries, selection and share quotes already address. Emphasis paints first and the spoken highlight layers on top, so an italic word that is being read still lights up. Books already in the library get this on first launch through a pass with its own version flag, which re-reads each stored EPUB, matches the fresh structure onto the paragraphs on disk and leaves reading position, chapter bounds and illustration anchors untouched. TTS auto-scroll is rebuilt around a comfort zone. The spoken sentence is measured from its real line bounds, so the page follows the sentence and not a paragraph guess. Inside the zone between the top anchor and 70 percent of the reading area the page does not move at all, and the highlight simply walks down. Past that line, or above the anchor after skipping back, it makes one smooth glide that lands the first line about 7 percent below the top bar. A sentence taller than the zone anchors by its first line and never oscillates, and any drag or fling from your finger suppresses the follower for a short window, even a forced focus. The policy is pure Kotlin with no Android dependency, so every branch is tested on the JVM. All 288 JVM tests pass and the signed APK carries CN=Gerry. This release skipped the manual phone check as requested, so real-device verification is still pending.
 

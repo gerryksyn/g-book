@@ -111,6 +111,25 @@ object GBookColors {
      * so it stays legible without pulling the eye off the page.
      */
     val ReaderAccent = Color(0xFFB7A8D6)
+
+    /**
+     * Block quote accent: the thin bar in the left gutter of a quotation.
+     *
+     * It has to read as a deliberate mark on a black page without becoming a lit edge. `#7A6AA6`
+     * sits a clear step brighter than [ReaderSelection] and well below [ReaderInk], so it is
+     * visible at 3dp wide from arm's length while still feeling quieter than the words it frames.
+     * It measures about 4.4:1 against `#000000`, which is enough for a non-text mark.
+     */
+    val ReaderQuoteAccent = Color(0xFF7A6AA6)
+
+    /**
+     * The same bar on white paper.
+     *
+     * The dark-page violet turns into a pale smudge on `#FFFFFF`, so high contrast uses a deeper
+     * violet instead. It holds about 7.4:1 against the paper, which keeps the bar as clear a mark
+     * as it is on black.
+     */
+    val ReaderQuoteAccentContrast = Color(0xFF5B4A8C)
 }
 
 /** The two highlight layers the reader paints, resolved for the paper currently in use. */
