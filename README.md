@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.1.apk](docs/assets/apk/G-Book-v1.3.1.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.3.2.apk](docs/assets/apk/G-Book-v1.3.2.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -55,10 +55,9 @@ why it suits people who never touch an accessibility setting.
   doubled titles never reach the page.
 - **Images worth opening.** Illustrations are read from `img`, SVG `image` and `object` tags,
   then placed directly above their captions. Caption text stays in the reading and TTS flow. Tap
-  an illustration for a full screen viewer built on
-  [Telephoto](https://github.com/saket/telephoto): pinch zoom from 1x to 5x, panning that keeps
-  its momentum when you let go, zoom that stays anchored on the spot you touched, and a flick
-  to close.
+  an illustration for a full screen viewer with pinch zoom from 1x to 5x, panning, double tap zoom
+  anchored on the spot you touched, and a tap or the close button to return. A pinch works on the
+  first attempt, even when the second finger arrives slightly after the first.
 - **One source of progress.** Reader, library, stats, the notification, shared cards and
   ZIP backups all read from the same progress model.
 - **Stats that count listening.** Today's actual spoken time, the current book with
@@ -85,12 +84,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.1 (versionCode 63) |
+| Version | 1.3.2 (versionCode 64) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.2 MB |
-| SHA-256 | `e7411cbef0e33e100f2a8e8939ed24cb9a76b5466269afbc7c525ee7d64f16dc` |
+| Size | 12.1 MB |
+| SHA-256 | `21813351a3e26fd3f252380498a1742a42073fc5c214aa2b55642ece24318c27` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -189,17 +188,18 @@ parsing, chapter progress maths, ratings, pager haptics, and the ZIP backup form
 
 ## Tech
 
-Kotlin · Jetpack Compose · Material 3 · Telephoto (zoom and pan) ·
-MediaSessionCompat (foreground TTS service) · Jsoup (EPUB XHTML) · Gson · JUnit.
+Kotlin · Jetpack Compose · Material 3 · MediaSessionCompat (foreground TTS service) ·
+Jsoup (EPUB XHTML) · Gson · JUnit.
 
 `minSdk 26` · `targetSdk 34` · `compileSdk 35` · JVM 17 · Kotlin 2.1.21 · Compose BOM 2025.06.01.
 
-The fullscreen image viewer is a thin frame around
-[Telephoto](https://github.com/saket/telephoto), the open-source pan and zoom library. Pinch,
-pan, fling, double tap and edge clamping all come from `Modifier.zoomable()`, so G-Book carries
-no gesture maths of its own for images.
+The fullscreen image viewer uses one stable gesture loop for pinch, pan, tap and double tap.
+Scale and pan are live state, so a zoom frame cannot cancel the gesture producing it, and the
+pure clamping and centroid maths is unit tested on the JVM.
 
 ## Changelog
+
+**1.3.2**: Caption coalescing moved out of the HTML DOM into one deterministic pass on the flat extracted stream, so deep `div` trees, `dl`/`dt`/`dd`, layout tables, hidden page anchors and invisible Unicode can no longer split a figure number from its caption. Invisible-only blocks are dropped, labels are normalised, emphasis spans on both halves land on the exact characters, and a later illustration's anchor never moves. The fullscreen viewer now uses a single stable gesture loop keyed only on image identity: a staggered second finger arms zoom on the first pinch from fit scale, unmeasured zero-size bounds cannot clamp the first frame away, and all zoom and pan maths is pure JVM code. Headings, lists, blockquotes and scene breaks stay protected, captions never cross an image, and long narrative is never absorbed. No migration was added, so books with old split captions need a fresh EPUB import. All 375 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
 **1.3.1**: Figure numbers now merge into their captions across every EPUB markup shape. Two adjacent caption blocks, nested `div` wrappers, table layout cells and an explicit figure number followed by a short plain paragraph all collapse into one CAPTION before offsets are calculated, so italic and bold spans on both halves, TTS offsets, the illustration above and every later plate anchor stay exact. A caption that starts with a number and a line break, such as `<i>9.</i><br/>Poster dramatizing...`, has only that leading break collapsed into a space, while a later break before a credit line is preserved. Captions stay speakable in TTS with sentence highlighting, comfort-zone scrolling and selection, and the strict guards still protect headings, list items, blockquotes and scene breaks. No new migration was added, so books with the old split caption shape need a fresh EPUB import. All 347 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 

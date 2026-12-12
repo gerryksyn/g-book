@@ -101,13 +101,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -119,6 +119,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -204,20 +205,12 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import me.saket.telephoto.ExperimentalTelephotoApi
-import me.saket.telephoto.flick.FlickToDismiss
-import me.saket.telephoto.flick.FlickToDismissState
-import me.saket.telephoto.flick.rememberFlickToDismissState
-import me.saket.telephoto.zoomable.DoubleClickToZoomListener
-import me.saket.telephoto.zoomable.rememberZoomableState
-import me.saket.telephoto.zoomable.ZoomableContentLocation
-import me.saket.telephoto.zoomable.ZoomSpec
-import me.saket.telephoto.zoomable.zoomable
 import kotlinx.coroutines.withTimeout
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * One row of the reader's LazyColumn.
@@ -2451,24 +2444,20 @@ private fun InlineBookImage(image: BookImage, onOpen: (BookImage) -> Unit) {
     }
 }
 
-/** Zoom limits handed to Telephoto. G-Book no longer does any zoom maths of its own. */
-private const val ViewerMaxZoomFactor = 5f
-private const val ViewerDoubleTapZoomFactor = 2.5f
-
 /**
  * Fullscreen illustration viewer.
  *
- * Every gesture here belongs to Telephoto: pinch, pan, fling momentum, focal-point double tap
- * and double tap then hold to zoom with one finger all come from `Modifier.zoomable()`. G-Book
- * keeps only the frame around it.
+ * One `pointerInput` owns every gesture in this dialog. The old stack stacked Telephoto's
+ * `zoomable()` on top of `FlickToDismiss` and a tap clickable; on a real phone the first finger
+ * was claimed by the outer detector before the second arrived, so the first pinch did nothing and
+ * the second one worked. Here a single `awaitEachGesture` loop follows whichever pointers are
+ * actually down, so a staggered second finger joins the same gesture 30-200 ms later.
  *
- * [ZoomableContentLocation.scaledInsideAndCenterAligned] reports where the artwork actually sits
- * inside the letterboxed layout, so edge clamping follows the image and not the empty margin.
- * Flick-to-dismiss is enabled only while the image sits at its fit zoom, so it can never fight a
- * pan. The bitmap comes from [InlineImageLoader]'s bounded cache, and the painter is rebuilt only
- * when the bitmap identity changes, which keeps the viewer free of per-frame allocation.
+ * The modifier is keyed on the image path only. Scale and pan are `MutableState` values read
+ * inside the coroutine, so writing a zoom frame cannot restart the gesture that produced it.
+ * All clamping and centroid maths lives in [ImageViewerMath] and runs on primitives, which keeps
+ * the loop allocation-free at 120 Hz and lets the first-frame bounds bug be tested on the JVM.
  */
-@OptIn(ExperimentalTelephotoApi::class)
 @Composable
 private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
     val density = LocalDensity.current
@@ -2486,34 +2475,216 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
         }
     }
 
-    val zoomableState = rememberZoomableState(
-        zoomSpec = ZoomSpec(maxZoomFactor = ViewerMaxZoomFactor)
-    )
-    val flickState = rememberFlickToDismissState()
+    // Keyed on image identity alone. A new illustration starts at fit zoom; a zoom frame never
+    // disposes and recreates the gesture coroutine.
+    val zoomScale = remember(image.path) { mutableFloatStateOf(ImageViewerMath.MIN_SCALE) }
+    val panX = remember(image.path) { mutableFloatStateOf(0f) }
+    val panY = remember(image.path) { mutableFloatStateOf(0f) }
+    val tapState = remember(image.path) { ViewerTapState() }
+    val pendingTap = remember(image.path) { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
-    val liveOnDismiss = rememberUpdatedState(onDismiss)
-    // Recomposes only when the image crosses between fit and zoomed, never on a pinch frame.
-    val atFitZoom by remember(zoomableState) {
-        derivedStateOf { (zoomableState.zoomFraction ?: 0f) <= 0.001f }
-    }
-    val dismiss: () -> Unit = { liveOnDismiss.value() }
+    val liveDismiss = rememberUpdatedState(onDismiss)
 
-    BackHandler { dismiss() }
+    BackHandler { liveDismiss.value() }
 
     Dialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = { liveDismiss.value() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
             val current = bitmap
             if (current != null) {
                 val painter = remember(current) { BitmapPainter(current.asImageBitmap()) }
-                SideEffect {
-                    zoomableState.setContentLocation(
-                        ZoomableContentLocation.scaledInsideAndCenterAligned(painter.intrinsicSize)
-                    )
+                val imageSize = remember(painter) {
+                    IntSize(painter.intrinsicSize.width.roundToInt(), painter.intrinsicSize.height.roundToInt())
                 }
-                FlickToDismiss(state = flickState, enabled = atFitZoom) {
+                val liveImageSize = rememberUpdatedState(imageSize)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .pointerInput(image.path) {
+                            awaitEachGesture {
+                                // Read live bounds here rather than capturing them in the key.
+                                // The dialog can still be zero-sized on its first frame; the
+                                // clamping helpers pass that through instead of killing the pinch.
+                                val container = size
+                                val artwork = liveImageSize.value
+                                val pivotX = container.width * 0.5f
+                                val pivotY = container.height * 0.5f
+
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                val downTime = System.currentTimeMillis()
+                                var lastTime = downTime
+
+                                var idA = down.id.value
+                                var posA = down.position
+                                val startA = down.position
+                                var idB = -1L
+                                var posB = Offset.Zero
+                                var count = 1
+                                var countBefore = 1
+                                var enteredZoom = false
+                                var maxDrag = 0f
+                                var previousFocal = down.position
+                                var previousDistance = 0f
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    var anyPressed = false
+                                    for (change in event.changes) {
+                                        val id = change.id.value
+                                        if (change.pressed) {
+                                            anyPressed = true
+                                            if (id == idA) {
+                                                posA = change.position
+                                            } else if (id == idB) {
+                                                posB = change.position
+                                            } else if (idB < 0) {
+                                                // A second finger, including one that arrived late.
+                                                idB = id
+                                                posB = change.position
+                                                count = 2
+                                            }
+                                            change.consume()
+                                        } else if (id == idA) {
+                                            if (idB >= 0) {
+                                                idA = idB
+                                                posA = posB
+                                                idB = -1
+                                                posB = Offset.Zero
+                                                count = 1
+                                            } else {
+                                                count = 0
+                                            }
+                                        } else if (id == idB) {
+                                            idB = -1
+                                            posB = Offset.Zero
+                                            count = 1
+                                        }
+                                    }
+
+                                    val countChanged = count != countBefore
+                                    if (count >= 2) {
+                                        val focal = ImageViewerMath.centroid(posA, posB)
+                                        val distance = ImageViewerMath.distance(posA, posB)
+                                        if (!countChanged && previousDistance > 1f && distance > 1f) {
+                                            val before = zoomScale.floatValue
+                                            val after = ImageViewerMath.clampScale(
+                                                before * (distance / previousDistance)
+                                            )
+                                            zoomScale.floatValue = after
+                                            panX.floatValue = ImageViewerMath.clampOffsetX(
+                                                ImageViewerMath.zoomedOffset(
+                                                    previousFocal.x, focal.x, pivotX,
+                                                    before, after, panX.floatValue
+                                                ), after, container, artwork
+                                            )
+                                            panY.floatValue = ImageViewerMath.clampOffsetY(
+                                                ImageViewerMath.zoomedOffset(
+                                                    previousFocal.y, focal.y, pivotY,
+                                                    before, after, panY.floatValue
+                                                ), after, container, artwork
+                                            )
+                                        }
+                                        previousFocal = focal
+                                        previousDistance = distance
+                                    } else if (count == 1) {
+                                        if (!countChanged &&
+                                            (enteredZoom || zoomScale.floatValue > ImageViewerMath.MIN_SCALE)
+                                        ) {
+                                            val dx = posA.x - previousFocal.x
+                                            val dy = posA.y - previousFocal.y
+                                            if (dx != 0f || dy != 0f) {
+                                                panX.floatValue = ImageViewerMath.clampOffsetX(
+                                                    panX.floatValue + dx, zoomScale.floatValue,
+                                                    container, artwork
+                                                )
+                                                panY.floatValue = ImageViewerMath.clampOffsetY(
+                                                    panY.floatValue + dy, zoomScale.floatValue,
+                                                    container, artwork
+                                                )
+                                            }
+                                        }
+                                        previousFocal = posA
+                                        previousDistance = 0f
+                                    }
+                                    if (count == 1) {
+                                        maxDrag = maxOf(
+                                            maxDrag,
+                                            (posA.x - startA.x) * (posA.x - startA.x) +
+                                                (posA.y - startA.y) * (posA.y - startA.y)
+                                        )
+                                    }
+                                    enteredZoom = ImageViewerMath.armZoom(enteredZoom, count)
+                                    countBefore = count
+                                    if (!anyPressed) break
+                                    lastTime = System.currentTimeMillis()
+                                }
+
+                                // A clean one-finger gesture is a tap, which inspects the
+                                // artwork first and closes only from the fit view.
+                                if (!enteredZoom &&
+                                    ImageViewerMath.isTap(sqrt(maxDrag), lastTime - downTime)
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    val double = now - tapState.lastTime <=
+                                        ImageViewerMath.DOUBLE_TAP_TIMEOUT_MS &&
+                                        (startA.x - tapState.x) * (startA.x - tapState.x) +
+                                            (startA.y - tapState.y) * (startA.y - tapState.y) <=
+                                            ImageViewerMath.DOUBLE_TAP_SLOP_PX *
+                                            ImageViewerMath.DOUBLE_TAP_SLOP_PX
+                                    if (double) {
+                                        pendingTap.value?.cancel()
+                                        pendingTap.value = null
+                                        tapState.lastTime = 0L
+                                        val before = zoomScale.floatValue
+                                        val target = if (before > ImageViewerMath.MIN_SCALE + 0.01f) {
+                                            ImageViewerMath.MIN_SCALE
+                                        } else {
+                                            ImageViewerMath.DOUBLE_TAP_SCALE
+                                        }
+                                        val after = ImageViewerMath.clampScale(target)
+                                        zoomScale.floatValue = after
+                                        panX.floatValue = ImageViewerMath.clampOffsetX(
+                                            ImageViewerMath.zoomedOffset(
+                                                startA.x, startA.x, pivotX,
+                                                before, after, panX.floatValue
+                                            ), after, container, artwork
+                                        )
+                                        panY.floatValue = ImageViewerMath.clampOffsetY(
+                                            ImageViewerMath.zoomedOffset(
+                                                startA.y, startA.y, pivotY,
+                                                before, after, panY.floatValue
+                                            ), after, container, artwork
+                                        )
+                                    } else {
+                                        tapState.lastTime = now
+                                        tapState.x = startA.x
+                                        tapState.y = startA.y
+                                        pendingTap.value?.cancel()
+                                        pendingTap.value = scope.launch {
+                                            delay(ImageViewerMath.DOUBLE_TAP_TIMEOUT_MS)
+                                            if (tapState.lastTime == now) {
+                                                tapState.lastTime = 0L
+                                                if (zoomScale.floatValue <=
+                                                    ImageViewerMath.MIN_SCALE + 0.01f
+                                                ) {
+                                                    liveDismiss.value()
+                                                } else {
+                                                    zoomScale.floatValue = ImageViewerMath.MIN_SCALE
+                                                    panX.floatValue = 0f
+                                                    panY.floatValue = 0f
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                ) {
                     Image(
                         painter = painter,
                         contentDescription = image.alt.ifBlank { "Illustration" },
@@ -2521,27 +2692,15 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                         alignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp)
-                            .zoomable(
-                                state = zoomableState,
-                                onClick = {
-                                    // A tap inspects the artwork first and only closes the
-                                    // viewer from the fit view, which matches the old behaviour.
-                                    if (atFitZoom) {
-                                        dismiss()
-                                    } else {
-                                        scope.launch { zoomableState.resetZoom() }
-                                    }
-                                },
-                                onDoubleClick = DoubleClickToZoomListener
-                                    .cycle(maxZoomFactor = ViewerDoubleTapZoomFactor)
-                            )
+                            .graphicsLayer {
+                                val scale = zoomScale.floatValue
+                                scaleX = scale
+                                scaleY = scale
+                                transformOrigin = TransformOrigin.Center
+                                translationX = panX.floatValue
+                                translationY = panY.floatValue
+                            }
                     )
-                }
-                LaunchedEffect(flickState) {
-                    snapshotFlow { flickState.gestureState }
-                        .filter { it is FlickToDismissState.GestureState.Dismissed }
-                        .collect { dismiss() }
                 }
             } else {
                 CircularProgressIndicator(
@@ -2550,7 +2709,7 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                 )
             }
             IconButton(
-                onClick = dismiss,
+                onClick = { liveDismiss.value() },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
@@ -2559,6 +2718,13 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** Tap timing and position, kept outside the gesture coroutine so double taps survive a frame. */
+private class ViewerTapState {
+    var lastTime: Long = 0L
+    var x = 0f
+    var y = 0f
 }
 
 /** Scroll only as far as needed to place the restored sentence inside the readable viewport. */

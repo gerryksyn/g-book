@@ -84,6 +84,19 @@ internal object EpubImages {
     /** Removes every marker, used when a prefix of a document has to be measured. */
     fun stripMarkers(text: String): String = MARKER.replace(text, " ")
 
+    /** Marker string for one image reference, used when a flat stream is rebuilt into text. */
+    fun markerFor(refIndex: Int): String = "$OPEN$refIndex$CLOSE"
+
+    /**
+     * Markers with their position in [text] and their image reference. The flat caption stream
+     * needs the positions so an illustration becomes a first-class item between text blocks.
+     */
+    fun markerPositions(text: String): List<Pair<IntRange, Int>> =
+        MARKER.findAll(text).mapNotNull { match ->
+            val ref = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            match.range to ref
+        }.toList()
+
     /** The markers found in [text], in order, used to rescue anchors out of a stripped wrapper. */
     fun markersIn(text: String): String =
         if (text.indexOf(OPEN) < 0) "" else MARKER.findAll(text).joinToString("") { it.value }

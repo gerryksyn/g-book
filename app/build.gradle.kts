@@ -25,8 +25,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 63
-        versionName = "1.3.1"
+        versionCode = 64
+        versionName = "1.3.2"
         testInstrumentationRunner = "id.gerry.gbook.SentenceInstrumentation"
     }
 
@@ -74,8 +74,6 @@ dependencies {
     // Frozen at the last release; Compose 1.8 no longer publishes it through the BOM.
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.media:media:1.7.0")
-    implementation("me.saket.telephoto:zoomable:0.19.0")
-    implementation("me.saket.telephoto:flick:0.19.0")
     implementation("com.google.code.gson:gson:2.10.1")
     // EPUB content documents are XHTML. Jsoup parses them into a real DOM so the extractor can
     // remove non-reading elements structurally instead of with regular expressions. Java 8

@@ -60,44 +60,17 @@ internal object EpubText {
         "separator", "divider", "ornament", "rule", "break"
     )
 
-    /** Standard figcaption semantics and the class names publishers use instead of the tag. */
+    /**
+     * Standard figcaption semantics and the class names publishers use instead of the tag.
+     * A figure-number class is caption semantics too: it classifies the block as CAPTION, but
+     * the joining of number and description happens later in the flat stream, never here.
+     */
     private val CAPTION_CLASSES = setOf(
         "caption", "cap", "figcap", "fcap", "figc", "fig-caption", "fig-cap",
         "figure-caption", "image-caption", "img-caption", "img-cap", "plate-caption",
-        "illus", "credit"
+        "illus", "credit", "fign", "fignum", "fig-num", "fig-number", "figure-number"
     )
 
-    /** Classes that hold only a figure number or label, for example `9.` or `Fig. 9`. */
-    private val FIGURE_NUMBER_CLASSES = setOf(
-        "fign", "fignum", "fig-num", "fig-number", "figure-number", "number", "label"
-    )
-
-    /** Wrappers that reliably mean a plate rather than an ordinary section of prose. */
-    private val FIGURE_WRAPPER_CLASSES = setOf(
-        "figure", "fig", "plate", "image", "img", "illustration", "illus"
-    )
-
-    /** Longest block still considered a caption rather than body prose. */
-    private const val MAX_CAPTION_CHARS = 400
-
-    /** Internal attribute set on blocks the caption normaliser has classified. */
-    private const val CAPTION_ATTR = "data-gbook-caption"
-
-    /** A standalone figure number or label, with or without a trailing mark. */
-    private val FIGURE_LABEL = Regex(
-        "^(?:\\d+[.):]?|" +
-            "(?:fig(?:ure)?|plate|map|photo|illustration|illus|diagram|chart|image|table)" +
-            "\\.?\\s+(?:\\d+(?:\\.\\d+)*|[ivxlcdm]+)[.):]?)$",
-        RegexOption.IGNORE_CASE
-    )
-
-    /** A figure label at the start of a sentence, followed by the description. */
-    private val LEADING_FIGURE_LABEL = Regex(
-        "^(?:\\d+[.):]?|" +
-            "(?:fig(?:ure)?|plate|map|photo|illustration|illus|diagram|chart|image|table)" +
-            "\\.?\\s+(?:\\d+(?:\\.\\d+)*|[ivxlcdm]+)[.):]?)(?=\\s)",
-        RegexOption.IGNORE_CASE
-    )
 
     /**
      * Elements that never hold reading text.
@@ -146,7 +119,6 @@ internal object EpubText {
     fun annotated(html: String): AnnotatedText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
-        normalizeCaptions(document)
         document.select(NON_READING_SELECTOR).remove()
         removeFootnoteApparatus(document)
         val out = StringBuilder(html.length / 2)
@@ -154,14 +126,20 @@ internal object EpubText {
         val inline = ArrayList<TaggedRange<InlineEmphasis>>(16)
         val markers = ArrayList<TaggedRange<String>>(8)
         walk(document.body() ?: document, out, blocks, inline, markers, ListNumbering())
+        // Caption coalescing is a pure pass on the flat item stream, never a rewrite of the DOM.
+        // It runs before the items are joined into text, so no offset, chapter bound or image
+        // anchor exists yet that a merge could shift.
+        val flat = CaptionStream.fromWalk(out.toString(), blocks, inline, markers)
+        val streamed = CaptionStream.normalize(flat)
+        val rebuilt = CaptionStream.toWalk(streamed)
         // Nested blocks each close themselves, so the joins can stack up; one blank line is the
         // only separator this pipeline means to produce. Normalisation travels with the ranges.
-        return normalizeMapped(out.toString(), objectReplacement = true).let { mapped ->
+        return normalizeMapped(rebuilt.text, objectReplacement = true).let { mapped ->
             AnnotatedText(
                 text = mapped.text,
-                blocks = remapRanges(blocks, mapped),
-                inline = remapRanges(inline, mapped),
-                listMarkers = remapRanges(markers, mapped)
+                blocks = remapRanges(rebuilt.blocks, mapped),
+                inline = remapRanges(rebuilt.inline, mapped),
+                listMarkers = remapRanges(rebuilt.markers, mapped)
             )
         }
     }
@@ -254,321 +232,9 @@ internal object EpubText {
         }
     }
 
-    /**
-     * Applies the three caption layers while the DOM is still mutable, then coalesces any pair of
-     * adjacent caption blocks where the first is a standalone figure label. Every rewrite happens
-     * before [walk] records a single offset, so merging cannot shift chapter bounds, illustration
-     * anchors or inline emphasis. Empty spacers are ignored throughout.
-     */
-    private fun normalizeCaptions(document: Document) {
-        mergeExplicitFigureNumbers(document)
-        normalizeFigureContainers(document)
-        normalizePostImageCaptions(document)
-        mergeAdjacentCaptionBlocks(document)
-        flattenCaptionContainers(document)
-        collapseCaptionInternalBreaks(document)
-    }
-
-    /** Layer 1. Caption semantics in the markup, with a leading number merged into the caption. */
-    private fun mergeExplicitFigureNumbers(document: Document) {
-        document.body()?.select("*")?.forEach { caption ->
-            if (!isCaptionElement(caption)) return@forEach
-            caption.children().toList().forEach { child ->
-                if (isFigureNumberElement(child)) {
-                    val following = child.nextSibling()
-                    if (following !is TextNode || following.wholeText.firstOrNull()?.isWhitespace() != true) {
-                        child.after(TextNode(" "))
-                    }
-                }
-            }
-            var previous = previousMeaningfulSibling(caption)
-            while (previous is Element && isFigureNumberElement(previous)) {
-                mergeFigureLabelIntoCaption(previous, caption)
-                previous = previousMeaningfulSibling(caption)
-            }
-        }
-    }
-
-    /**
-     * Layer 2. A figure wrapper with one or two short text blocks is a caption container, even
-     * when the blocks are unclassed or carry generic converter classes. Large containers with
-     * more blocks are left alone because they hold body prose.
-     */
-    private fun normalizeFigureContainers(document: Document) {
-        document.body()?.select("*")?.filter(::isFigureWrapper)?.forEach { wrapper ->
-            val children = meaningfulBlockChildren(wrapper)
-            val blocks = children.filter { !containsMarker(it) }
-            // The plate is one child; at most two short text children belong to it. Anything
-            // longer or more numerous means this is a section wrapper holding body prose.
-            if (blocks.isEmpty() || blocks.size > 2 || blocks.any { !isPlainShortTextBlock(it) }) return@forEach
-            if (blocks.size == 2 && isFigureNumberElement(blocks[0])) {
-                mergeFigureLabelIntoCaption(blocks[0], blocks[1])
-            } else {
-                blocks.forEach(::markCaption)
-            }
-        }
-    }
-
-    /**
-     * Layer 3. Unclassed HTML: an illustration followed by a standalone label and a short
-     * description, or by one short paragraph that already begins with a figure label. Ordinary
-     * prose after a captionless plate is never reclassified.
-     */
-    private fun normalizePostImageCaptions(document: Document) {
-        val body = document.body() ?: return
-        illustrationBlocks(body).forEach { illustration ->
-            if (illustration is Element && isFigureWrapper(illustration)) return@forEach
-            val siblings = meaningfulFollowingNodes(illustration, 2)
-            val first = siblings.firstOrNull() as? Element ?: return@forEach
-            if (containsMarker(first) || !isPlainShortTextBlock(first)) return@forEach
-            val text = first.text().trim()
-            if (leadingFigureLabel(text) != null) {
-                markCaption(first)
-                return@forEach
-            }
-            if (!isFigureNumberText(text)) return@forEach
-            val second = siblings.getOrNull(1) as? Element ?: return@forEach
-            if (!containsMarker(second) && isPlainShortTextBlock(second)) {
-                mergeFigureLabelIntoCaption(first, second)
-            }
-        }
-    }
-
-    /**
-     * Universal caption merge. After the three explicit layers have classified captions, walk every
-     * caption or figure container and coalesce a pair of adjacent blocks when the first is a
-     * standalone figure label and the second is a caption or a short plain paragraph.
-     */
-    private fun mergeAdjacentCaptionBlocks(document: Document) {
-        val body = document.body() ?: return
-        val containers = body.select("*").filter { isCaptionElement(it) || isFigureWrapper(it) }.toMutableList()
-        containers.add(body)
-        containers.forEach { mergeCaptionPairsIn(it) }
-    }
-
-    private fun mergeCaptionPairsIn(container: Element) {
-        val children = mergeCandidates(container)
-        var i = 0
-        while (i < children.size - 1) {
-            val current = children[i]
-            val next = children[i + 1]
-            if (isFigureNumberElement(current) && isCaptionMergeTarget(next, current, container, i)) {
-                mergeFigureLabelIntoCaption(current, next)
-                // Rebuild the candidate list because the DOM changed.
-                children.clear()
-                children.addAll(mergeCandidates(container))
-                continue
-            }
-            i++
-        }
-    }
-
-    /**
-     * Returns the block-level children that participate in a caption merge. Table rows are
-     * transparent so that `<table class="figure"><tr><td class="fignum">...</td><td
-     * class="caption">...</td></tr></table>` merges cleanly.
-     */
-    private fun mergeCandidates(container: Element): MutableList<Element> {
-        val result = mutableListOf<Element>()
-        for (child in container.childNodes()) {
-            if (child !is Element) continue
-            val tag = child.normalName()
-            when {
-                tag == "table" || tag == "tbody" || tag == "thead" || tag == "tfoot" || tag == "tr" ->
-                    result.addAll(mergeCandidates(child))
-                tag in BLOCK_TAGS -> result.add(child)
-            }
-        }
-        return result
-    }
-
-    /**
-     * A target is mergeable when it is already a caption, or when it is a short plain paragraph
-     * that follows a figure-number block which itself follows an illustration.
-     */
-    private fun isCaptionMergeTarget(
-        target: Element,
-        source: Element,
-        container: Element,
-        sourceIndex: Int
-    ): Boolean {
-        if (!isCaptionElement(target)) return false
-        if (!isPlainShortTextBlock(target)) return false
-        if (isFigureWrapper(container) || isCaptionElement(container)) return true
-        if (sourceIndex > 0) {
-            val prev = mergeCandidates(container).getOrNull(sourceIndex - 1)
-            return prev != null && containsMarker(prev)
-        }
-        return false
-    }
-
-    /**
-     * Drops a caption or figure wrapper that only contained one block child, so nested publisher
-     * wrappers such as `<div class="cap"><p>...</p></div>` emit a single paragraph.
-     */
-    private fun flattenCaptionContainers(document: Document) {
-        document.body()?.select("*")?.toList()?.forEach { container ->
-            if (!isCaptionElement(container) && !isFigureWrapper(container)) return@forEach
-            val blockChildren = container.childNodes()
-                .filterIsInstance<Element>()
-                .filter { it.normalName() in BLOCK_TAGS }
-            if (blockChildren.size != 1) return@forEach
-            val child = blockChildren[0]
-            val inlineSiblings = container.childNodes().filter {
-                it !== child && it is TextNode && !it.wholeText.isBlank()
-            }
-            if (inlineSiblings.isNotEmpty()) return@forEach
-            if (isCaptionElement(container)) markCaption(child)
-            container.classNames().forEach { child.addClass(it) }
-            container.replaceWith(child)
-        }
-    }
-
-    /**
-     * Collapses the leading line break inside a caption that starts with a figure label.
-     * `<p class="caption"><i>9.</i><br/>Poster...<br/>Credit:...</p>` becomes
-     * `9. Poster...\nCredit:...`, keeping the credit break intact.
-     */
-    private fun collapseCaptionInternalBreaks(document: Document) {
-        document.body()?.select("*")?.forEach { caption ->
-            if (!isCaptionElement(caption)) return@forEach
-            val text = caption.text().trim()
-            if (leadingFigureLabel(text) == null) return@forEach
-            val firstBr = caption.selectFirst("br") ?: return@forEach
-            // Reject the br if the caption does not actually start with a label followed by it.
-            val before = textBeforeNode(caption, firstBr).trim()
-            if (!isFigureNumberText(before)) return@forEach
-            replaceBrWithSpace(firstBr)
-        }
-    }
-
-    /** Text content that precedes [node] inside [root], used to confirm a label-to-break boundary. */
-    private fun textBeforeNode(root: Element, node: Node): String {
-        val out = StringBuilder()
-        var found = false
-        fun visit(current: Node) {
-            if (found) return
-            if (current === node) {
-                found = true
-                return
-            }
-            if (current is TextNode) out.append(current.wholeText)
-            else if (current is Element) current.childNodes().forEach(::visit)
-        }
-        root.childNodes().forEach(::visit)
-        return out.toString()
-    }
-
-    /** Replaces a `<br>` and any immediately following whitespace text nodes with a single space. */
-    private fun replaceBrWithSpace(br: Element) {
-        val parent = br.parent() ?: return
-        var next = br.nextSibling()
-        while (next is TextNode && next.wholeText.isBlank()) {
-            val toRemove = next
-            next = next.nextSibling()
-            toRemove.remove()
-        }
-        br.replaceWith(TextNode(" "))
-    }
-
-    /** Moves a number's inline content into the caption, preserving emphasis and flattening one level of wrapper. */
-    private fun mergeFigureLabelIntoCaption(number: Node, caption: Element) {
-        val nodes = inlineContentOf(number)
-        val targetLeaf = leafBlock(caption) ?: caption
-        number.remove()
-        targetLeaf.insertChildren(0, *(nodes + TextNode(" ")).toTypedArray())
-        markCaption(targetLeaf)
-        // If the caption was a wrapper around the real paragraph, drop the wrapper so only one
-        // paragraph is emitted. Keep the wrapper's caption classes on the leaf.
-        if (targetLeaf !== caption && caption.parent() != null) {
-            if (!hasCaptionSemantics(targetLeaf)) {
-                caption.classNames().forEach { targetLeaf.addClass(it) }
-                if (caption.hasAttr(CAPTION_ATTR)) markCaption(targetLeaf)
-            }
-            caption.replaceWith(targetLeaf)
-        }
-    }
-
-    /** The inline child nodes of a block, recursing through a single intermediate block wrapper. */
-    private fun inlineContentOf(node: Node): List<Node> {
-        if (node !is Element) return listOf(node)
-        val blockChildren = node.childNodes().filterIsInstance<Element>().filter { it.normalName() in BLOCK_TAGS }
-        return if (blockChildren.size == 1) {
-            inlineContentOf(blockChildren[0])
-        } else {
-            node.childNodes().toList()
-        }
-    }
-
-    /** The single leaf block inside a wrapper, or the element itself if it is already a leaf. */
-    private fun leafBlock(element: Element): Element? {
-        if (element.normalName() !in BLOCK_TAGS) return null
-        val blockChildren = element.childNodes().filterIsInstance<Element>().filter { it.normalName() in BLOCK_TAGS }
-        return when {
-            blockChildren.isEmpty() -> element
-            blockChildren.size == 1 -> leafBlock(blockChildren[0])
-            else -> null
-        }
-    }
-
-    private fun markCaption(element: Element) {
-        element.attr(CAPTION_ATTR, "1")
-    }
-
-    /** Nodes whose non-marker text is blank, so each plate is one block in the sequence. */
-    private fun illustrationBlocks(root: Element): List<Node> {
-        val result = ArrayList<Node>(4)
-        fun visit(node: Node) {
-            if (node is Element) {
-                if (EpubImages.markersIn(node.wholeText()).isNotEmpty() &&
-                    EpubImages.stripMarkers(node.text()).isBlank()
-                ) {
-                    result.add(node)
-                    return
-                }
-                node.childNodes().forEach { visit(it) }
-            } else if (node is TextNode && EpubImages.markersIn(node.wholeText).isNotEmpty()) {
-                result.add(node)
-            }
-        }
-        visit(root)
-        return result
-    }
-
-    /** Up to [count] following meaningful nodes, skipping empty spacers but stopping at a plate. */
-    private fun meaningfulFollowingNodes(node: Node, count: Int): List<Node> {
-        val result = ArrayList<Node>(count)
-        var cursor = node.nextSibling()
-        while (cursor != null && result.size < count) {
-            when (cursor) {
-                is TextNode -> {
-                    if (EpubImages.markersIn(cursor.wholeText).isNotEmpty()) break
-                    if (!cursor.wholeText.isBlank()) result.add(cursor)
-                }
-                is Element -> {
-                    if (containsMarker(cursor)) break
-                    if (cursor.text().trim().isNotEmpty()) result.add(cursor)
-                }
-            }
-            cursor = cursor.nextSibling()
-        }
-        return result
-    }
-
-    /** Direct children that carry a plate or visible text. Empty spacers never break adjacency. */
-    private fun meaningfulBlockChildren(wrapper: Element): List<Element> =
-        wrapper.children().filter { containsMarker(it) || it.text().trim().isNotEmpty() }
-
-    /** Previous sibling that is an element or real text, ignoring pretty-print and nbsp spacers. */
-    private fun previousMeaningfulSibling(element: Element): Node? {
-        var node = element.previousSibling()
-        while (node is TextNode && node.wholeText.isBlank()) node = node.previousSibling()
-        return node
-    }
-
-    /** Layer 1 semantics, plus the internal class set by layers 2 and 3. */
+    /** Explicit caption semantics in the markup, which are classification, not merging. */
     private fun hasCaptionSemantics(element: Element): Boolean =
-        element.hasAttr(CAPTION_ATTR) || element.normalName() == "figcaption" ||
+        element.normalName() == "figcaption" ||
             element.hasAttributeValue("type", "role") { value ->
                 value.equals("caption", ignoreCase = true) ||
                     value.equals("doc-caption", ignoreCase = true)
@@ -587,35 +253,6 @@ internal object EpubText {
     /** True for `<figcaption>` and for the usual publisher caption classes. */
     private fun isCaptionElement(element: Element): Boolean =
         !isProtectedCaptionRole(element) && hasCaptionSemantics(element)
-
-    /** A figure-number block, never an image or a numbered list item. */
-    private fun isFigureNumberElement(element: Element): Boolean {
-        if (element.closest("li") != null) return false
-        if (containsMarker(element)) return false
-        return isFigureNumberText(element.text().trim()) || hasClass(element, FIGURE_NUMBER_CLASSES)
-    }
-
-    private fun isFigureNumberText(text: String): Boolean = FIGURE_LABEL.matches(text)
-
-    private fun leadingFigureLabel(text: String): String? = LEADING_FIGURE_LABEL.find(text)?.value
-
-    private fun containsMarker(element: Element): Boolean =
-        EpubImages.markersIn(element.wholeText()).isNotEmpty()
-
-    private fun isFigureWrapper(element: Element): Boolean =
-        element.normalName() == "figure" || hasClass(element, FIGURE_WRAPPER_CLASSES)
-
-    /** Short plain text only. Headings, lists and quotations are never caption material. */
-    private fun isPlainShortTextBlock(element: Element): Boolean {
-        val tag = element.normalName()
-        if (tag in HEADING_TAGS || tag == "li" || tag == "ul" || tag == "ol" ||
-            tag == "blockquote" || tag == "hr"
-        ) return false
-        if (isQuoteClass(element) || isSceneBreakWrapper(element)) return false
-        if (element.selectFirst("h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote") != null) return false
-        val text = element.text().trim()
-        return text.isNotEmpty() && text.length <= MAX_CAPTION_CHARS
-    }
 
     /** Class token match, including publisher compounds such as `plate-caption` and `calibre5`. */
     private fun hasClass(element: Element, names: Set<String>): Boolean =
@@ -795,14 +432,24 @@ internal object EpubText {
         var atSpace = out.isEmpty() || out.last().isWhitespace() ||
             out.last() == BLOCK_BREAK_SENTINEL || out.last() == LINE_BREAK_SENTINEL
         for (char in text) {
-            if (char == ' ' || char == '\t' || char == '\n' || char == '\r' || char == '\u00A0') {
-                if (!atSpace) {
-                    out.append(' ')
-                    atSpace = true
+            when {
+                // Publishers put invisible formatting inside figure numbers. It is normalised
+                // here, before any offset is recorded, so a label such as `9\u200B.` still reads
+                // as a label in the flat caption pass.
+                char == '\u00AD' -> Unit // soft hyphen carries no reading text
+                char == ' ' || char == '\t' || char == '\n' || char == '\r' ||
+                    char == '\u00A0' || char == '\u200B' || char == '\uFEFF' ||
+                    char in '\u2000'..'\u200A' || char == '\u202F' ||
+                    char == '\u205F' || char == '\u3000' -> {
+                    if (!atSpace) {
+                        out.append(' ')
+                        atSpace = true
+                    }
                 }
-            } else {
-                out.append(char)
-                atSpace = false
+                else -> {
+                    out.append(char)
+                    atSpace = false
+                }
             }
         }
     }
