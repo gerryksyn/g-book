@@ -18,6 +18,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -2482,8 +2484,47 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
     val panY = remember(image.path) { mutableFloatStateOf(0f) }
     val tapState = remember(image.path) { ViewerTapState() }
     val pendingTap = remember(image.path) { mutableStateOf<Job?>(null) }
+    // Swipe translation is display-only state. The gesture coroutine reads it live, so writing a
+    // dismiss frame can never restart the pinch that owns it.
+    val dismissOffsetY = remember(image.path) { mutableFloatStateOf(0f) }
+    val dismissAnim = remember(image.path) { Animatable(0f) }
+    val dismissSpring = remember(image.path) { mutableStateOf<Job?>(null) }
+    val dismissThreshold = remember(density) {
+        ImageViewerMath.dismissThresholdPx(density.density)
+    }
     val scope = rememberCoroutineScope()
     val liveDismiss = rememberUpdatedState(onDismiss)
+
+    /** Double tap zoom animates scale and pan together around the point that was touched. */
+    fun animateZoomTo(
+        target: Float,
+        focalX: Float,
+        focalY: Float,
+        pivotX: Float,
+        pivotY: Float,
+        container: IntSize,
+        artwork: IntSize
+    ) {
+        val before = zoomScale.floatValue
+        val after = ImageViewerMath.clampScale(target)
+        val fromX = panX.floatValue
+        val fromY = panY.floatValue
+        pendingTap.value?.cancel()
+        pendingTap.value = scope.launch {
+            Animatable(0f).animateTo(1f, spring(stiffness = 320f, dampingRatio = 0.86f)) {
+                val scale = before + (after - before) * value
+                zoomScale.floatValue = scale
+                panX.floatValue = ImageViewerMath.clampOffsetX(
+                    ImageViewerMath.zoomedOffset(focalX, focalX, pivotX, before, scale, fromX),
+                    scale, container, artwork
+                )
+                panY.floatValue = ImageViewerMath.clampOffsetY(
+                    ImageViewerMath.zoomedOffset(focalY, focalY, pivotY, before, scale, fromY),
+                    scale, container, artwork
+                )
+            }
+        }
+    }
 
     BackHandler { liveDismiss.value() }
 
@@ -2491,7 +2532,19 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
         onDismissRequest = { liveDismiss.value() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF000000))) {
+        Box(Modifier.fillMaxSize()) {
+            // The scrim lives in its own layer so its opacity follows the swipe without a
+            // recomposition on every frame.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF000000))
+                    .graphicsLayer {
+                        alpha = ImageViewerMath.scrimAlpha(
+                            dismissOffsetY.floatValue, dismissThreshold
+                        )
+                    }
+            )
             val current = bitmap
             if (current != null) {
                 val painter = remember(current) { BitmapPainter(current.asImageBitmap()) }
@@ -2530,6 +2583,10 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                 var maxDrag = 0f
                                 var previousFocal = down.position
                                 var previousDistance = 0f
+                                var swiping = false
+                                var lastDragY = down.position.y
+                                var lastDragTime = downTime
+                                var velocityY = 0f
 
                                 while (true) {
                                     val event = awaitPointerEvent()
@@ -2544,9 +2601,18 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                                 posB = change.position
                                             } else if (idB < 0) {
                                                 // A second finger, including one that arrived late.
+                                                // Cancel any pending swipe on the same frame so
+                                                // the first pinch starts from a centred image.
                                                 idB = id
                                                 posB = change.position
                                                 count = 2
+                                                swiping = false
+                                                dismissSpring.value?.cancel()
+                                                dismissSpring.value = null
+                                                dismissOffsetY.floatValue =
+                                                    ImageViewerMath.cancelSwipeOnZoom(
+                                                        count, dismissOffsetY.floatValue
+                                                    )
                                             }
                                             change.consume()
                                         } else if (id == idA) {
@@ -2592,20 +2658,44 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                         previousFocal = focal
                                         previousDistance = distance
                                     } else if (count == 1) {
-                                        if (!countChanged &&
-                                            (enteredZoom || zoomScale.floatValue > ImageViewerMath.MIN_SCALE)
-                                        ) {
-                                            val dx = posA.x - previousFocal.x
-                                            val dy = posA.y - previousFocal.y
-                                            if (dx != 0f || dy != 0f) {
-                                                panX.floatValue = ImageViewerMath.clampOffsetX(
-                                                    panX.floatValue + dx, zoomScale.floatValue,
-                                                    container, artwork
-                                                )
-                                                panY.floatValue = ImageViewerMath.clampOffsetY(
-                                                    panY.floatValue + dy, zoomScale.floatValue,
-                                                    container, artwork
-                                                )
+                                        val zoomed = zoomScale.floatValue >
+                                            ImageViewerMath.MIN_SCALE + 0.01f
+                                        if (zoomed || enteredZoom) {
+                                            // A zoomed image pans inside its fitted bounds and
+                                            // never starts a dismiss swipe.
+                                            dismissOffsetY.floatValue = 0f
+                                            if (!countChanged) {
+                                                val dx = posA.x - previousFocal.x
+                                                val dy = posA.y - previousFocal.y
+                                                if (dx != 0f || dy != 0f) {
+                                                    panX.floatValue = ImageViewerMath.clampOffsetX(
+                                                        panX.floatValue + dx, zoomScale.floatValue,
+                                                        container, artwork
+                                                    )
+                                                    panY.floatValue = ImageViewerMath.clampOffsetY(
+                                                        panY.floatValue + dy, zoomScale.floatValue,
+                                                        container, artwork
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            // At fit scale one finger drags the whole image and
+                                            // fades the scrim. The second finger cancels this
+                                            // above, on the same frame it touches down.
+                                            val dy = posA.y - startA.y
+                                            if (ImageViewerMath.isSwipe(kotlin.math.abs(dy))) {
+                                                swiping = true
+                                            }
+                                            if (swiping) {
+                                                dismissOffsetY.floatValue = dy
+                                                val now = System.currentTimeMillis()
+                                                val elapsed = now - lastDragTime
+                                                if (elapsed > 0) {
+                                                    velocityY =
+                                                        (posA.y - lastDragY) * 1000f / elapsed
+                                                }
+                                                lastDragY = posA.y
+                                                lastDragTime = now
                                             }
                                         }
                                         previousFocal = posA
@@ -2624,9 +2714,26 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                     lastTime = System.currentTimeMillis()
                                 }
 
-                                // A clean one-finger gesture is a tap, which inspects the
-                                // artwork first and closes only from the fit view.
-                                if (!enteredZoom &&
+                                if (swiping) {
+                                    // Past the distance threshold or flicked quickly, the image
+                                    // leaves with the finger; a short slow drag springs back.
+                                    if (ImageViewerMath.shouldDismiss(
+                                            dismissOffsetY.floatValue, dismissThreshold, velocityY
+                                        )
+                                    ) {
+                                        liveDismiss.value()
+                                    } else {
+                                        pendingTap.value?.cancel()
+                                        pendingTap.value = null
+                                        dismissSpring.value?.cancel()
+                                        dismissSpring.value = scope.launch {
+                                            dismissAnim.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.8f)
+                                            ) { dismissOffsetY.floatValue = value }
+                                        }
+                                    }
+                                } else if (!enteredZoom &&
                                     ImageViewerMath.isTap(sqrt(maxDrag), lastTime - downTime)
                                 ) {
                                     val now = System.currentTimeMillis()
@@ -2637,28 +2744,17 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                             ImageViewerMath.DOUBLE_TAP_SLOP_PX *
                                             ImageViewerMath.DOUBLE_TAP_SLOP_PX
                                     if (double) {
-                                        pendingTap.value?.cancel()
-                                        pendingTap.value = null
                                         tapState.lastTime = 0L
-                                        val before = zoomScale.floatValue
-                                        val target = if (before > ImageViewerMath.MIN_SCALE + 0.01f) {
+                                        val target = if (zoomScale.floatValue >
+                                            ImageViewerMath.MIN_SCALE + 0.01f
+                                        ) {
                                             ImageViewerMath.MIN_SCALE
                                         } else {
                                             ImageViewerMath.DOUBLE_TAP_SCALE
                                         }
-                                        val after = ImageViewerMath.clampScale(target)
-                                        zoomScale.floatValue = after
-                                        panX.floatValue = ImageViewerMath.clampOffsetX(
-                                            ImageViewerMath.zoomedOffset(
-                                                startA.x, startA.x, pivotX,
-                                                before, after, panX.floatValue
-                                            ), after, container, artwork
-                                        )
-                                        panY.floatValue = ImageViewerMath.clampOffsetY(
-                                            ImageViewerMath.zoomedOffset(
-                                                startA.y, startA.y, pivotY,
-                                                before, after, panY.floatValue
-                                            ), after, container, artwork
+                                        animateZoomTo(
+                                            target, startA.x, startA.y, pivotX, pivotY,
+                                            container, artwork
                                         )
                                     } else {
                                         tapState.lastTime = now
@@ -2674,9 +2770,11 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                                 ) {
                                                     liveDismiss.value()
                                                 } else {
-                                                    zoomScale.floatValue = ImageViewerMath.MIN_SCALE
-                                                    panX.floatValue = 0f
-                                                    panY.floatValue = 0f
+                                                    animateZoomTo(
+                                                        ImageViewerMath.MIN_SCALE,
+                                                        pivotX, pivotY, pivotX, pivotY,
+                                                        container, artwork
+                                                    )
                                                 }
                                             }
                                         }
@@ -2688,7 +2786,7 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                     Image(
                         painter = painter,
                         contentDescription = image.alt.ifBlank { "Illustration" },
-                        contentScale = ContentScale.Inside,
+                        contentScale = ContentScale.Fit,
                         alignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
@@ -2698,7 +2796,7 @@ private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
                                 scaleY = scale
                                 transformOrigin = TransformOrigin.Center
                                 translationX = panX.floatValue
-                                translationY = panY.floatValue
+                                translationY = panY.floatValue + dismissOffsetY.floatValue
                             }
                     )
                 }

@@ -50,9 +50,11 @@ class ImageViewerMathTest {
     }
 
     @Test
-    fun fitScaleFollowsContentScaleInsideAndNeverEnlarges() {
-        // 1000x800 container, 500x400 image: both axes fit at 2x, but Inside caps at 1x.
-        assertEquals(1f, ImageViewerMath.fitScale(screen, artwork), 0f)
+    fun fitScaleFollowsContentScaleFitAndEnlargesSmallBitmaps() {
+        // A 500x400 plate must grow to the 1000x800 viewport, not open at native pixel size.
+        assertEquals(2f, ImageViewerMath.fitScale(screen, artwork), 0f)
+        assertEquals(1000f, ImageViewerMath.displayedWidth(screen, artwork), 0f)
+        assertEquals(800f, ImageViewerMath.displayedHeight(screen, artwork), 0f)
         assertEquals(
             0.25f,
             ImageViewerMath.fitScale(IntSize(200, 200), IntSize(800, 400)),
@@ -98,13 +100,13 @@ class ImageViewerMathTest {
     }
 
     @Test
-    fun panningStopsAtHalfTheOverflow() {
-        // At 3x the 500px artwork is 1500px wide in a 1000px container: 250px each side.
-        assertEquals(250f, ImageViewerMath.clampOffsetX(900f, 3f, screen, artwork), 0f)
-        assertEquals(-250f, ImageViewerMath.clampOffsetX(-900f, 3f, screen, artwork), 0f)
-        // 400px at 3x is 1200px in an 800px container: 200px each side.
-        assertEquals(200f, ImageViewerMath.clampOffsetY(900f, 3f, screen, artwork), 0f)
-        assertEquals(-200f, ImageViewerMath.clampOffsetY(-900f, 3f, screen, artwork), 0f)
+    fun panningStopsAtHalfTheOverflowOfTheFittedImage() {
+        // The artwork fits the viewport at 2x. At 3x its displayed size is 3000x2400,
+        // so the pan limit is half the overflow of those fitted bounds, not of 500x400.
+        assertEquals(1000f, ImageViewerMath.clampOffsetX(9000f, 3f, screen, artwork), 0f)
+        assertEquals(-1000f, ImageViewerMath.clampOffsetX(-9000f, 3f, screen, artwork), 0f)
+        assertEquals(800f, ImageViewerMath.clampOffsetY(9000f, 3f, screen, artwork), 0f)
+        assertEquals(-800f, ImageViewerMath.clampOffsetY(-9000f, 3f, screen, artwork), 0f)
     }
 
     @Test
@@ -219,5 +221,85 @@ class ImageViewerMathTest {
         assertFalse(ImageViewerMath.isMultiTouch(1))
         assertTrue(ImageViewerMath.isMultiTouch(2))
         assertTrue(ImageViewerMath.isMultiTouch(3))
+    }
+
+    // ---- v1.3.3 viewport fit and swipe -----------------------------------------
+
+    @Test
+    fun aSmallBitmapFillsTheViewportInsteadOfOpeningAsAThumbnail() {
+        val viewport = IntSize(1080, 2400)
+        val small = IntSize(300, 450)
+        val scale = ImageViewerMath.fitScale(viewport, small)
+        // 1080/300 = 3.6, 2400/450 = 5.33, so width is the limiting axis.
+        assertEquals(3.6f, scale, 0.0001f)
+        assertEquals(1080f, ImageViewerMath.displayedWidth(viewport, small), 0.001f)
+        assertEquals(1620f, ImageViewerMath.displayedHeight(viewport, small), 0.001f)
+        // At fit scale the image cannot pan; that is not the same as being drawn at 300px.
+        assertEquals(0f, ImageViewerMath.clampOffsetX(600f, 1f, viewport, small), 0f)
+    }
+
+    @Test
+    fun panUsesTheFittedSizeOfASmallBitmap() {
+        val viewport = IntSize(1080, 2400)
+        val small = IntSize(300, 450)
+        // At 2x the fitted display is 2160x3240, so the horizontal limit is (2160-1080)/2.
+        assertEquals(540f, ImageViewerMath.clampOffsetX(9999f, 2f, viewport, small), 0.001f)
+        assertEquals(420f, ImageViewerMath.clampOffsetY(9999f, 2f, viewport, small), 0.001f)
+    }
+
+    @Test
+    fun swipeNeedsRealTravelAndReleasesByDistanceOrFlick() {
+        val threshold = ImageViewerMath.dismissThresholdPx(3f)
+        assertEquals(360f, threshold, 0f)
+        assertFalse(ImageViewerMath.isSwipe(8f))
+        assertTrue(ImageViewerMath.isSwipe(11f))
+        assertTrue(ImageViewerMath.shouldDismiss(360f, threshold, 0f))
+        assertTrue(ImageViewerMath.shouldDismiss(-360f, threshold, 0f))
+        assertTrue(ImageViewerMath.shouldDismiss(40f, threshold, 900f))
+        assertFalse(ImageViewerMath.shouldDismiss(40f, threshold, 100f))
+        assertEquals(1f, ImageViewerMath.scrimAlpha(0f, threshold), 0f)
+        assertEquals(0.55f, ImageViewerMath.scrimAlpha(500f, threshold), 0.0001f)
+    }
+
+    @Test
+    fun aSecondFingerCancelsThePendingDismissBeforeTheFirstPinch() {
+        val threshold = ImageViewerMath.dismissThresholdPx(3f)
+        assertEquals(120f, ImageViewerMath.cancelSwipeOnZoom(1, 120f), 0f)
+        assertEquals(0f, ImageViewerMath.cancelSwipeOnZoom(2, 120f), 0f)
+        // The cancelled offset cannot keep the scrim faded.
+        assertEquals(
+            1f,
+            ImageViewerMath.scrimAlpha(ImageViewerMath.cancelSwipeOnZoom(2, 120f), threshold),
+            0f
+        )
+        assertTrue(ImageViewerMath.armZoom(false, 2))
+    }
+
+    @Test
+    fun firstPinchFromFitScaleZoomsEvenWithUnmeasuredBounds() {
+        var scale = ImageViewerMath.MIN_SCALE
+        var offsetX = 0f
+        var offsetY = 0f
+        val zero = IntSize.Zero
+        val focalBefore = ImageViewerMath.centroid(Offset(200f, 300f), Offset(200f, 300f))
+        var distanceBefore = 90f
+        for (distanceAfter in listOf(96f, 120f, 180f)) {
+            val focalAfter = ImageViewerMath.centroid(Offset(80f, 100f), Offset(80f, 100f))
+            val before = scale
+            scale = ImageViewerMath.clampScale(before * distanceAfter / distanceBefore)
+            offsetX = ImageViewerMath.clampOffsetX(
+                ImageViewerMath.zoomedOffset(
+                    focalBefore.x, focalAfter.x, 0f, before, scale, offsetX
+                ), scale, zero, IntSize(300, 450)
+            )
+            offsetY = ImageViewerMath.clampOffsetY(
+                ImageViewerMath.zoomedOffset(
+                    focalBefore.y, focalAfter.y, 0f, before, scale, offsetY
+                ), scale, zero, IntSize(300, 450)
+            )
+            distanceBefore = distanceAfter
+        }
+        assertTrue("first pinch must zoom", scale > 1f)
+        assertTrue(offsetX.isFinite() && offsetY.isFinite())
     }
 }

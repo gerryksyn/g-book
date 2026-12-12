@@ -238,4 +238,29 @@ class TextSentencesTest {
             TextSentences.forSpeech("Dr.\u00A0Siti masuk.")
         )
     }
+
+    @Test
+    fun aLeadingFigureLabelStaysWithItsDescription() {
+        val cases = listOf(
+            "9. Poster dramatizing the prisoners, 1910.",
+            "(2) A second view of the same room.",
+            "1.2. A detail of the binding.",
+            "IV. A Roman numbered plate.",
+            "Fig. 2.1: A diagram of the press.",
+            "Plate IV. A full page plate.",
+            "Gambar 1: Ilustrasi pertama.",
+            "Map 3 - The route taken."
+        )
+        cases.forEach { caption ->
+            assertEquals("caption must stay one sentence: $caption", listOf(caption), split(caption))
+        }
+    }
+
+    @Test
+    fun aNumberInsideProseStillEndsItsSentence() {
+        assertEquals(
+            listOf("The committee met in 1910.", "Nine members attended."),
+            split("The committee met in 1910. Nine members attended.")
+        )
+    }
 }

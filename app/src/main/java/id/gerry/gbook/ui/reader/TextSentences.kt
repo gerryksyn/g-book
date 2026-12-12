@@ -84,6 +84,27 @@ internal object TextSentences {
     private val ELLIPSIS = Regex("…|\\.{2,}")
     private val WHITESPACE = Regex("\\s+")
 
+    /**
+     * A short figure or numbered-section label that introduces text on the same line: `9.`,
+     * `(2)`, `1.2.`, `IV.`, `Fig. 2.1:`, `Plate IV.`, `Gambar 1:`.
+     *
+     * The Unicode breaker reads the period after a number as a full stop. On the reading page
+     * that left the label alone on a line above its caption, and TTS spoke it as its own
+     * utterance. A label at the start of a paragraph is the opening of the sentence that
+     * follows it, never a sentence by itself, so the boundary after it is merged forwards.
+     * The same rule covers numbered prose in law, philosophy and poetry; it does not touch a
+     * number in the middle of a sentence.
+     */
+    private val LEADING_FIGURE_LABEL = Regex(
+        "^(?:" +
+            "\\(?\\d+(?:\\.\\d+)*[A-Za-z]?\\)?[.):]?" +
+            "|[ivxlcdm]+[.):]?" +
+            "|(?:photograph|illustration|diagram|drawing|exhibit|portrait|picture|figure|plate|graph|chart|image|scheme|gambar|tabla|tabel|tafel|figura|photo|illus|diag|table|img|tab|box|peta|bagan|map|pic|abb|fig|pl|foto)" +
+            "\\.?\\s*[-–—.:]?\\s*(?:\\(?\\d+(?:\\.\\d+)*[A-Za-z]?\\)?|[ivxlcdm]+)[.):-]?" +
+            ")$",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Inline markup left behind by a poorly sanitised EPUB. Only whole tags are treated as gaps. */
     private val HTML_TAG = Regex("</?[A-Za-z][^>]*>")
 
@@ -235,6 +256,12 @@ internal object TextSentences {
     }
 
     private fun shouldMerge(text: String, current: IntRange, next: IntRange): Boolean {
+        // A figure/section label at the start of the paragraph belongs to the sentence after it.
+        // This is the single place the page and the voice agree on that, so a caption number
+        // cannot become a line of its own while storage already holds one merged paragraph.
+        if (text.substring(0, current.first).isBlank() &&
+            LEADING_FIGURE_LABEL.matches(text.substring(current.first, current.last + 1).trim())
+        ) return true
         val end = current.last + 1
         if (end > current.first && text[end - 1] == '.') {
             val token = wordBefore(text, end - 1)

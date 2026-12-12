@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.2.apk](docs/assets/apk/G-Book-v1.3.2.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.3.3.apk](docs/assets/apk/G-Book-v1.3.3.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book reader with a purple text highlight for a share quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -55,9 +55,10 @@ why it suits people who never touch an accessibility setting.
   doubled titles never reach the page.
 - **Images worth opening.** Illustrations are read from `img`, SVG `image` and `object` tags,
   then placed directly above their captions. Caption text stays in the reading and TTS flow. Tap
-  an illustration for a full screen viewer with pinch zoom from 1x to 5x, panning, double tap zoom
-  anchored on the spot you touched, and a tap or the close button to return. A pinch works on the
-  first attempt, even when the second finger arrives slightly after the first.
+  an illustration for a full screen viewer that fits the whole viewport, with pinch zoom from 1x
+  to 5x, panning within the fitted bounds, animated double tap zoom around the spot you touched,
+  and swipe down, tap or the close button to return. A pinch works on the first attempt, even when
+  the second finger arrives slightly after the first.
 - **One source of progress.** Reader, library, stats, the notification, shared cards and
   ZIP backups all read from the same progress model.
 - **Stats that count listening.** Today's actual spoken time, the current book with
@@ -84,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.2 (versionCode 64) |
+| Version | 1.3.3 (versionCode 65) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.1 MB |
-| SHA-256 | `21813351a3e26fd3f252380498a1742a42073fc5c214aa2b55642ece24318c27` |
+| SHA-256 | `f43a9710dc9245c209eb319a7adead180ba635636d9c736f483e8b021cd09a5c` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -193,11 +194,15 @@ Jsoup (EPUB XHTML) · Gson · JUnit.
 
 `minSdk 26` · `targetSdk 34` · `compileSdk 35` · JVM 17 · Kotlin 2.1.21 · Compose BOM 2025.06.01.
 
-The fullscreen image viewer uses one stable gesture loop for pinch, pan, tap and double tap.
-Scale and pan are live state, so a zoom frame cannot cancel the gesture producing it, and the
-pure clamping and centroid maths is unit tested on the JVM.
+The fullscreen image viewer uses one stable gesture loop for pinch, pan, swipe, tap and double tap.
+Scale and pan are live state, so a zoom frame cannot cancel the gesture producing it. Artwork is
+fitted to the viewport before pan limits and zoom focal points are computed, and the pure clamping,
+centroid and swipe maths is unit tested on the JVM. A leading figure or section label stays with
+its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.3.3**: Fixed the fullscreen viewer opening small EPUB bitmaps at native size instead of fitting the screen, and restored vertical swipe-to-dismiss inside the existing single gesture loop. A second finger cancels a pending swipe on the same frame, so the first pinch still zooms on the first attempt. Caption numbers no longer appear on a line above their description: the shared tokenizer now joins a leading figure or section label to the sentence that follows it, so the page and TTS agree. Pan limits use the viewport-fitted display size. All 386 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
 **1.3.2**: Caption coalescing moved out of the HTML DOM into one deterministic pass on the flat extracted stream, so deep `div` trees, `dl`/`dt`/`dd`, layout tables, hidden page anchors and invisible Unicode can no longer split a figure number from its caption. Invisible-only blocks are dropped, labels are normalised, emphasis spans on both halves land on the exact characters, and a later illustration's anchor never moves. The fullscreen viewer now uses a single stable gesture loop keyed only on image identity: a staggered second finger arms zoom on the first pinch from fit scale, unmeasured zero-size bounds cannot clamp the first frame away, and all zoom and pan maths is pure JVM code. Headings, lists, blockquotes and scene breaks stay protected, captions never cross an image, and long narrative is never absorbed. No migration was added, so books with old split captions need a fresh EPUB import. All 375 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 

@@ -36,6 +36,15 @@ internal object ImageViewerMath {
     /** Movement past this during one pointer gesture means pan, not tap. */
     const val TAP_SLOP_PX = 10f
 
+    /** Release distance at which a one-finger vertical drag dismisses the viewer. */
+    const val SWIPE_DISMISS_THRESHOLD_DP = 120f
+
+    /** A fast flick dismisses even when it never reaches the distance threshold. */
+    const val SWIPE_FLICK_VELOCITY_PX_PER_SEC = 600f
+
+    /** Darkest-to-lightest scrim travel while the image follows the finger. */
+    private const val SCRIM_FADE = 0.45f
+
     /** Clamps a zoom scale, treating NaN as the fit view rather than letting it poison a frame. */
     fun clampScale(
         value: Float,
@@ -60,18 +69,28 @@ internal object ImageViewerMath {
     }
 
     /**
-     * The scale `ContentScale.Inside` uses to fit [image] in [container]. Unmeasured views return
-     * 1f so no caller divides by zero on the first frame.
+     * Aspect-fit scale of [image] in [container], matching `ContentScale.Fit` rather than
+     * `ContentScale.Inside`. A small EPUB bitmap must grow to the viewport instead of opening as
+     * a postage stamp in the middle of the screen. Unmeasured views return 1f so no caller
+     * divides by zero on the first frame.
      */
     fun fitScale(container: IntSize, image: IntSize): Float {
         if (container.width <= 0 || container.height <= 0 ||
             image.width <= 0 || image.height <= 0
         ) return 1f
         return minOf(
-            1f,
-            minOf(container.width.toFloat() / image.width, container.height.toFloat() / image.height)
+            container.width.toFloat() / image.width,
+            container.height.toFloat() / image.height
         )
     }
+
+    /** Displayed size of [image] after an aspect fit. Value classes, so no allocation. */
+    fun displayedWidth(container: IntSize, image: IntSize): Float =
+        image.width * fitScale(container, image)
+
+    /** Vertical counterpart of [displayedWidth]. */
+    fun displayedHeight(container: IntSize, image: IntSize): Float =
+        image.height * fitScale(container, image)
 
     /**
      * Clamps the horizontal pan offset so the scaled image cannot be dragged entirely out of
@@ -80,26 +99,23 @@ internal object ImageViewerMath {
      * used to make the very first pinch do nothing.
      */
     fun clampOffsetX(value: Float, scale: Float, container: IntSize, image: IntSize): Float =
-        clampAxis(value, scale, container.width, image.width, container, image)
+        clampAxis(value, scale, container.width, displayedWidth(container, image))
 
     /** The vertical counterpart of [clampOffsetX]. */
     fun clampOffsetY(value: Float, scale: Float, container: IntSize, image: IntSize): Float =
-        clampAxis(value, scale, container.height, image.height, container, image)
+        clampAxis(value, scale, container.height, displayedHeight(container, image))
 
     private fun clampAxis(
         value: Float,
         scale: Float,
         containerExtent: Int,
-        imageExtent: Int,
-        container: IntSize,
-        image: IntSize
+        fittedExtent: Float
     ): Float {
         if (value.isNaN()) return 0f
         // Unmeasured first frame: never clamp or zero the gesture, or the first pinch is lost.
-        if (containerExtent <= 0 || imageExtent <= 0) return value
+        if (containerExtent <= 0 || fittedExtent <= 0f) return value
         if (scale <= MIN_SCALE) return 0f
-        val fitted = imageExtent * fitScale(container, image)
-        val displayed = fitted * scale
+        val displayed = fittedExtent * scale
         val limit = max(0f, (displayed - containerExtent) * 0.5f)
         return value.coerceIn(-limit, limit)
     }
@@ -138,6 +154,32 @@ internal object ImageViewerMath {
     fun isTap(distance: Float, elapsedMs: Long): Boolean =
         distance <= TAP_SLOP_PX && elapsedMs in 0..DOUBLE_TAP_TIMEOUT_MS
 
-    /** Signed distance between two points on one axis. */
-    fun delta(from: Float, to: Float): Float = to - from
+    /** True once a one-finger drag has moved far enough to be a swipe rather than a tap. */
+    fun isSwipe(distance: Float, slopPx: Float = TAP_SLOP_PX): Boolean =
+        distance.isFinite() && distance > slopPx
+
+    /** Distance threshold in pixels for the density the dialog is drawn at. */
+    fun dismissThresholdPx(density: Float): Float = SWIPE_DISMISS_THRESHOLD_DP * density
+
+    /**
+     * Whether releasing a vertical drag dismisses the viewer. Down past the distance threshold
+     * or a quick enough flick in either direction closes it; a short slow drag springs back.
+     */
+    fun shouldDismiss(offsetY: Float, thresholdPx: Float, velocityY: Float): Boolean =
+        kotlin.math.abs(offsetY) >= thresholdPx ||
+            kotlin.math.abs(velocityY) >= SWIPE_FLICK_VELOCITY_PX_PER_SEC
+
+    /** Scrim opacity while the image follows a vertical drag. Always within [0.55f, 1f]. */
+    fun scrimAlpha(offsetY: Float, thresholdPx: Float): Float {
+        if (thresholdPx <= 0f) return 1f
+        val travelled = (kotlin.math.abs(offsetY) / thresholdPx).coerceIn(0f, 1f)
+        return 1f - SCRIM_FADE * travelled
+    }
+
+    /**
+     * Swipe translation once another finger arrives. A second touch always cancels the pending
+     * dismiss, so a staggered first pinch starts from a centred image on the very first attempt.
+     */
+    fun cancelSwipeOnZoom(pointerCount: Int, offsetY: Float): Float =
+        if (isMultiTouch(pointerCount)) 0f else offsetY
 }
