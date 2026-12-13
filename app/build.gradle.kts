@@ -25,8 +25,8 @@ android {
         applicationId = "id.gerry.gbook"
         minSdk = 26
         targetSdk = 34
-        versionCode = 65
-        versionName = "1.3.3"
+        versionCode = 66
+        versionName = "1.3.4"
         testInstrumentationRunner = "id.gerry.gbook.SentenceInstrumentation"
     }
 
@@ -43,6 +43,10 @@ android {
 
     buildTypes {
         release {
+            // R8 and profileinstaller stay off in this release. Adding a new library or changing
+            // reflection-visible models would need a device verification pass, which v1.3.4
+            // explicitly skips. Cold-start work is done by moving I/O and binder calls off Main
+            // and by keeping the opening icon in the draw phase, so there is no JIT jank to mask.
             isMinifyEnabled = false
             isShrinkResources = false
             if (hasReleaseKeystore) {

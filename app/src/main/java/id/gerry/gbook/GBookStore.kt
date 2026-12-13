@@ -16,6 +16,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +45,26 @@ class GBookStore(private val context: Context) : LibraryState {
     // themselves are unchanged by the first, so indexes are remapped once instead of forcing a
     // re-import that would lose reading progress. The work touches every paragraph of every book,
     // so it must never run on the thread that is drawing the launch screen.
-    init { startLibraryMigrations() }
+    init {
+        // Even the migration *checks* read six preferences. On first launch that is real disk I/O,
+        // so it is queued with the other store work instead of sitting in the cold-start frame.
+        STARTUP_EXECUTOR.execute {
+            runCatching { startLibraryMigrations() }
+        }
+    }
+
+    /**
+     * One background read of everything the first Library frame needs.
+     *
+     * Called once from the Activity's startup coroutine. The Activity composes from an empty
+     * snapshot while this runs, so JSON parsing and preference reads cannot delay the icon.
+     */
+    internal fun startupSnapshot(): StartupSnapshot = StartupSnapshot(
+        books = books(),
+        listView = viewIsList(),
+        recentSort = sortIsRecent(),
+        lastReadBookId = lastReadBookId()
+    )
 
     // ---- presentation prefs -----------------------------------------------------------
 
@@ -132,14 +152,9 @@ class GBookStore(private val context: Context) : LibraryState {
         if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending &&
             !layoutPending && !illustrationPending
         ) {
-            Log.i(TAG, "Library migrations already current")
             return
         }
-        if (!LIBRARY_MIGRATION_STARTED.compareAndSet(false, true)) {
-            Log.i(TAG, "Library migration already running")
-            return
-        }
-        Log.i(TAG, "Starting library migrations in background")
+        if (!LIBRARY_MIGRATION_STARTED.compareAndSet(false, true)) return
         Thread {
             try {
                 // Order matters: the text cleanups work in the current paragraph index space, so
@@ -1521,6 +1536,10 @@ class GBookStore(private val context: Context) : LibraryState {
         const val ILLUSTRATION_CAPTION_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
+        /** Single daemon thread for preference checks and library snapshots, never the UI thread. */
+        val STARTUP_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "gbook-store-startup").apply { isDaemon = true }
+        }
         /** Coordinates whole-library reads/writes made by the activity and playback service. */
         val BOOKS_LOCK = Any()
         /** Bound on inline illustrations per book, so a plate-heavy import cannot run away. */

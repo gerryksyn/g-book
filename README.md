@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.3.apk](docs/assets/apk/G-Book-v1.3.3.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.3.4.apk](docs/assets/apk/G-Book-v1.3.4.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.3 (versionCode 65) |
+| Version | 1.3.4 (versionCode 66) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.1 MB |
-| SHA-256 | `f43a9710dc9245c209eb319a7adead180ba635636d9c736f483e8b021cd09a5c` |
+| SHA-256 | `84c96484bda5691097f57162b2f27f14bdeaacfbb4bd58e0ba1acd2dd5e35d26` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.3.4**: Fixed the real-device TTS hang and crash by moving every TextToSpeech constructor, voice query and speak or shutdown call onto one private background thread with a Looper. Init is lazy, bounded by a five second watchdog, recovers from dead engines and engine errors, and falls back to a clean error state instead of freezing. Utterances longer than the engine limit are chunked, rapid transport taps are coalesced, and stale or out of range utterance callbacks are ignored. Voice loading now has its own Looper thread and timeout, audio focus pauses playback on loss or headset unplug, and the ten times per second readiness poll is gone. Cold start no longer reads the library, preferences or migration flags on Main, and the opening icon animates in the draw phase with no per-frame recomposition. Book parsing, cursor commits and cover decoding moved off Main, deleted books stop playback, and teardown releases the engine, media session and receiver cleanly. All 410 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 
 **1.3.3**: Fixed the fullscreen viewer opening small EPUB bitmaps at native size instead of fitting the screen, and restored vertical swipe-to-dismiss inside the existing single gesture loop. A second finger cancels a pending swipe on the same frame, so the first pinch still zooms on the first attempt. Caption numbers no longer appear on a line above their description: the shared tokenizer now joins a leading figure or section label to the sentence that follows it, so the page and TTS agree. Pan limits use the viewport-fitted display size. All 386 JVM tests pass, the signed APK carries CN=Gerry, and the release was published without booting an emulator or pausing for a manual phone check. Real-device verification is still pending.
 

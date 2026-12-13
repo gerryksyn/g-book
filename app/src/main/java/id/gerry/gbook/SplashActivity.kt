@@ -42,6 +42,10 @@ class SplashActivity : ComponentActivity() {
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = false
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = false
 
+        // Switch panels BEFORE the animation starts. Doing it after start() made the first
+        // frames of the icon render at 60Hz and then jump to 120Hz mid-fade on cold start.
+        preferHighestRefreshRate()
+
         val logo = findViewById<ImageView>(R.id.splash_logo)
         logo.alpha = 0f
         logo.animate()
@@ -49,15 +53,18 @@ class SplashActivity : ComponentActivity() {
             .setDuration(700L)
             .start()
 
-        preferHighestRefreshRate()
-
-        handler.postDelayed({
-            if (!isFinishing && !isDestroyed) {
-                startActivity(Intent(this, MainActivity::class.java))
-                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-                finish()
-            }
-        }, SPLASH_HOLD_MS)
+        // Let the icon's first frame reach the display before the hand-off timer begins. On a
+        // cold process the timer used to start inside onCreate and could expire before the
+        // fade had a full set of frames, which read as a stutter.
+        window.decorView.post {
+            handler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    startActivity(Intent(this, MainActivity::class.java))
+                    overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                    finish()
+                }
+            }, SPLASH_HOLD_MS)
+        }
     }
 
     /**

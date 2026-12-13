@@ -5,10 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -31,6 +36,7 @@ import id.gerry.gbook.chapterSummary
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.semantics
 import id.gerry.gbook.splitParagraphs
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -48,25 +54,36 @@ class ReaderPlaybackService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     /**
-     * Polls the TTS engine until it reports ready.
+     * One background thread for text reads, cursor writes and cover decodes.
      *
-     * The poll is bounded: without a limit, an engine that never becomes ready (a device with no
-     * installed voice, a vendor TTS service that hangs) would leave this Runnable re-posting
-     * itself every 100 ms for the whole life of the service — a permanent 10 Hz wake-up that
-     * drains the battery and keeps the service alive. After [READINESS_PROBE_TIMEOUT_MS] the
-     * probe gives up and the engine's own error path takes over.
+     * Those operations used to run in onStartCommand and once per spoken sentence on Main. A large
+     * EPUB or a synchronous preferences commit could stall the UI for seconds. Results are posted
+     * back to Main, where the rest of the service state is mutated in a single serialized looper.
      */
-    private var readinessProbeAttempts = 0
-    private val readinessProbe = object : Runnable {
-        override fun run() {
-            publishState(Companion.state.value.speaking)
-            if (!engine.ready) {
-                if (readinessProbeAttempts++ < READINESS_PROBE_TIMEOUT_MS / 100) {
-                    handler.postDelayed(this, 100)
-                }
-            } else {
-                pendingSentenceUntilReady?.let { speakSentence(it) }
-            }
+    private val background = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "gbook-playback-io").apply { isDaemon = true }
+    }
+
+    /** Collapses rapid transport taps before they reach the engine. */
+    private val taps = TtsPipeline.create()
+
+    private val audioManager: AudioManager by lazy {
+        getSystemService(AudioManager::class.java)
+    }
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS ||
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+        ) {
+            handler.post { pause() }
+        }
+    }
+    private var focusRequest: AudioFocusRequest? = null
+    private var audioFocusHeld = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            // Unplugging a headset must stop speech, not keep reading to a speaker.
+            pause()
         }
     }
 
@@ -78,6 +95,8 @@ class ReaderPlaybackService : Service() {
     private var activeUtteranceId: String? = null
     private var pendingSentenceUntilReady: Int? = null
     private var sessionStartMs = 0L
+    /** Discards background persistence results that a newer sentence has already superseded. */
+    private var persistToken = 0L
 
     inner class LocalBinder : Binder() {
         fun service(): ReaderPlaybackService = this@ReaderPlaybackService
@@ -87,9 +106,12 @@ class ReaderPlaybackService : Service() {
         super.onCreate()
         store = GBookStore(applicationContext)
         engine = TtsEngine(applicationContext)
-        val savedTts = store.ttsSettings()
-        engine.selectVoice(savedTts.voiceName)
-        engine.setSpeechParams(savedTts.rate, savedTts.pitch)
+        background.execute {
+            val saved = runCatching { store.ttsSettings() }.getOrNull()
+            handler.post {
+                if (saved != null) applyTts(saved.voiceName, saved.rate, saved.pitch)
+            }
+        }
         engine.listener = object : TtsEngine.Listener {
             override fun onSpeechStart() {
                 if (sessionStartMs == 0L) sessionStartMs = System.currentTimeMillis()
@@ -110,12 +132,17 @@ class ReaderPlaybackService : Service() {
                 Companion.state.value = Companion.state.value.copy(engineError = what, speaking = false)
                 stopForeground(STOP_FOREGROUND_DETACH)
             }
+
+            override fun onReadyChanged(ready: Boolean) {
+                publishState(Companion.state.value.speaking)
+                if (ready) pendingSentenceUntilReady?.let { speakSentence(it) }
+            }
         }
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GBook:ReaderPlayback").apply {
                 setReferenceCounted(false)
             }
-        mediaSession = MediaSessionCompat(this, "GBookReader").apply {
+        mediaSession = MediaSessionCompat(applicationContext, "GBookReader").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() = playPause()
                 override fun onPause() = pause()
@@ -125,7 +152,12 @@ class ReaderPlaybackService : Service() {
             isActive = true
         }
         createNotificationChannel()
-        handler.post(readinessProbe)
+        runCatching {
+            applicationContext.registerReceiver(
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            )
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -133,14 +165,13 @@ class ReaderPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_LOAD -> loadBook(intent.getStringExtra(EXTRA_BOOK_ID), intent.getIntExtra(EXTRA_START_SENTENCE, -1))
-            ACTION_PLAY_SENTENCE -> {
-                loadBook(intent.getStringExtra(EXTRA_BOOK_ID), intent.getIntExtra(EXTRA_START_SENTENCE, -1))
-                speakSentence(activeSentence.coerceAtLeast(0))
-            }
+            ACTION_PLAY_SENTENCE ->
+                loadBook(intent.getStringExtra(EXTRA_BOOK_ID), intent.getIntExtra(EXTRA_START_SENTENCE, -1)) {
+                    speakSentence(activeSentence.coerceAtLeast(0))
+                }
             ACTION_SEEK_SENTENCE -> {
                 val target = intent.getIntExtra(EXTRA_START_SENTENCE, -1)
-                loadBook(intent.getStringExtra(EXTRA_BOOK_ID), target)
-                seekToSentence(target)
+                loadBook(intent.getStringExtra(EXTRA_BOOK_ID), target) { seekToSentence(target) }
             }
             ACTION_PLAY_PAUSE -> playPause()
             ACTION_NEXT -> nextSentence()
@@ -150,19 +181,41 @@ class ReaderPlaybackService : Service() {
         return START_STICKY
     }
 
-    fun loadBook(bookId: String?, startSentence: Int = -1) {
-        val nextBook = store.books().firstOrNull { it.id == bookId } ?: return
-        book = nextBook
-        paragraphs = splitParagraphs(store.text(nextBook)).ifEmpty { listOf(" ") }
-        sentenceIndex = buildSentenceIndex(paragraphs, nextBook.semantics().styles)
-        activeSentence = startSentence.takeIf { it in 0 until sentenceIndex.size }
-            ?: nextBook.currentSentence.takeIf { it in 0 until sentenceIndex.size }
-            ?: sentenceIndex.firstSentenceOf(nextBook.currentParagraph.coerceAtLeast(0)).takeIf { it >= 0 }
-            ?: 0
-        activeUtteranceId = null
-        pendingSentenceUntilReady = null
-        publishState(false)
-        updateMediaSession(false)
+    /**
+     * Reads and parses the book on the background thread, then publishes the cursor on Main.
+     *
+     * A deleted or replaced book is rejected before it can become the active playback source, and
+     * an empty/corrupt text file falls back to one blank paragraph instead of an empty index.
+     */
+    fun loadBook(bookId: String?, startSentence: Int = -1, afterLoad: (() -> Unit)? = null) {
+        engine.prefetch()
+        background.execute {
+            val loaded: Triple<Book, List<String>, SentenceIndex>? = runCatching {
+                val all = store.books()
+                val next = all.firstOrNull { it.id == bookId } ?: return@runCatching null
+                val split = splitParagraphs(store.text(next)).ifEmpty { listOf(" ") }
+                Triple(next, split, buildSentenceIndex(split, next.semantics().styles))
+            }.getOrNull()
+            handler.post {
+                if (loaded == null) {
+                    if (book?.id == bookId) stopPlayback(clearSentence = true)
+                    return@post
+                }
+                val (nextBook, split, index) = loaded
+                book = nextBook
+                paragraphs = split
+                sentenceIndex = index
+                activeSentence = startSentence.takeIf { it in 0 until index.size }
+                    ?: nextBook.currentSentence.takeIf { it in 0 until index.size }
+                    ?: index.firstSentenceOf(nextBook.currentParagraph.coerceAtLeast(0)).takeIf { it >= 0 }
+                    ?: 0
+                activeUtteranceId = null
+                pendingSentenceUntilReady = null
+                publishState(false)
+                updateMediaSession(false)
+                afterLoad?.invoke()
+            }
+        }
     }
 
     fun applyTts(voiceName: String?, rate: Float, pitch: Float) {
@@ -171,6 +224,7 @@ class ReaderPlaybackService : Service() {
     }
 
     fun playPause() {
+        if (!taps.allowTap("playPause")) return
         if (Companion.state.value.speaking) pause() else speakSentence(activeSentence.coerceAtLeast(0))
     }
 
@@ -181,21 +235,27 @@ class ReaderPlaybackService : Service() {
      * Play action begins at the selected heading rather than resuming the previous chapter.
      */
     fun seekToSentence(global: Int) {
-        if (global !in 0 until sentenceIndex.size) return
+        val safe = taps.safeIndex(global, sentenceIndex.size) ?: return
         if (Companion.state.value.speaking || activeUtteranceId != null || pendingSentenceUntilReady != null) {
             stopPlayback(clearSentence = false)
         }
-        activeSentence = global
+        val sentence = sentenceIndex.sentences.getOrNull(safe) ?: return
+        val sourceBook = book ?: return
+        activeSentence = safe
         activeUtteranceId = null
         pendingSentenceUntilReady = null
-        persistActivePosition()
+        persistActivePosition(sourceBook, sentence)
         publishState(false)
         updateMediaSession(false)
     }
 
-    fun nextSentence() = stepSentence(+1)
+    fun nextSentence() {
+        if (taps.allowTap("next")) stepSentence(+1)
+    }
 
-    fun prevSentence() = stepSentence(-1)
+    fun prevSentence() {
+        if (taps.allowTap("prev")) stepSentence(-1)
+    }
 
     private fun stepSentence(delta: Int) {
         if (sentenceIndex.size <= 0) return
@@ -204,27 +264,75 @@ class ReaderPlaybackService : Service() {
     }
 
     fun speakSentence(global: Int) {
-        val sentence = sentenceIndex.sentences.getOrNull(global) ?: return
-        activeSentence = global
-        persistActivePosition()
+        // Every index comes from an intent or a stale callback; validate before any state write.
+        val safe = taps.safeIndex(global, sentenceIndex.size) ?: return
+        val sentence = sentenceIndex.sentences[safe]
+        val sourceBook = book ?: return
+        activeSentence = safe
+        persistActivePosition(sourceBook, sentence)
         publishState(engine.ready)
         updateMediaSession(engine.ready)
         if (!engine.ready) {
-            pendingSentenceUntilReady = global
+            pendingSentenceUntilReady = safe
             return
         }
         pendingSentenceUntilReady = null
-        engine.clearStopSuppress()
-        startForeground(NOTIFICATION_ID, buildNotification(true))
+        requestAudioFocus()
+        startForeground(NOTIFICATION_ID, buildNotification(true, cachedCover(sourceBook.coverPath)))
         acquirePlaybackWakeLock()
-        activeUtteranceId = "${++utteranceGeneration}:$global"
+        activeUtteranceId = "${++utteranceGeneration}:$safe"
         engine.speak(sentence.text, activeUtteranceId!!)
+    }
+
+    private fun cachedCover(path: String?): Bitmap? =
+        CoverImageLoader.cached(path, NOTIFICATION_COVER_TARGET_PX)
+
+    private fun requestAudioFocus() {
+        if (audioFocusHeld) return
+        audioFocusHeld = true
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build()
+                focusRequest = request
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    focusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        if (!audioFocusHeld) return
+        audioFocusHeld = false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) {
+                focusRequest?.let { @Suppress("DEPRECATION") audioManager.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION") audioManager.abandonAudioFocus(focusListener)
+            }
+        }
+        focusRequest = null
     }
 
     private fun stopPlayback(clearSentence: Boolean) {
         activeUtteranceId = null
         pendingSentenceUntilReady = null
         engine.stop()
+        abandonAudioFocus()
         releasePlaybackWakeLock()
         foldListeningTime()
         if (clearSentence) {
@@ -284,40 +392,53 @@ class ReaderPlaybackService : Service() {
         if (speaking) notifyPlayback()
     }
 
+    /** Records a listening session off Main, then applies the merged book on Main. */
     private fun foldListeningTime() {
         val start = sessionStartMs
         val b = book ?: return
-        if (start > 0) {
-            val now = System.currentTimeMillis()
-            val activePara = sentenceIndex.sentences.getOrNull(activeSentence)?.paraIndex ?: b.currentParagraph
-            val atEnd = activePara >= paragraphs.lastIndex
-            val updated = store.recordListeningSession(
-                b.copy(
-                    currentParagraph = activePara.coerceAtLeast(0),
-                    currentSentence = activeSentence,
-                    paragraphScrollOffset = if (activePara == b.currentParagraph) b.paragraphScrollOffset else 0,
-                    finished = atEnd,
-                    category = if (atEnd) BookCategory.Finished else b.category
-                ),
-                now - start,
-                now
-            )
-            store.saveBooks(store.books().map { if (it.id == updated.id) updated else it })
-            book = updated
-            sessionStartMs = 0L
+        if (start <= 0L) return
+        sessionStartMs = 0L
+        val now = System.currentTimeMillis()
+        val activePara = sentenceIndex.sentences.getOrNull(activeSentence)?.paraIndex ?: b.currentParagraph
+        val atEnd = activePara >= paragraphs.lastIndex
+        val candidate = b.copy(
+            currentParagraph = activePara.coerceAtLeast(0),
+            currentSentence = activeSentence,
+            paragraphScrollOffset = if (activePara == b.currentParagraph) b.paragraphScrollOffset else 0,
+            finished = atEnd,
+            category = if (atEnd) BookCategory.Finished else b.category
+        )
+        val token = ++persistToken
+        background.execute {
+            val updated = runCatching {
+                val merged = store.recordListeningSession(candidate, now - start, now)
+                store.saveBooks(store.books().map { if (it.id == merged.id) merged else it })
+                merged
+            }.getOrNull()
+            handler.post {
+                if (token == persistToken && updated != null && book?.id == updated.id) book = updated
+            }
         }
     }
 
     /** Save each sentence jump immediately so process death cannot lose the last spoken row. */
-    private fun persistActivePosition() {
-        val source = book ?: return
-        val sentence = sentenceIndex.sentences.getOrNull(activeSentence) ?: return
-        book = store.persistTtsPosition(
-            fallback = source,
-            currentParagraph = sentence.paraIndex,
-            currentSentence = activeSentence,
-            paragraphCount = paragraphs.size
-        )
+    private fun persistActivePosition(source: Book, sentence: Sentence) {
+        val token = ++persistToken
+        val index = activeSentence
+        val count = paragraphs.size
+        background.execute {
+            val updated = runCatching {
+                store.persistTtsPosition(
+                    fallback = source,
+                    currentParagraph = sentence.paraIndex,
+                    currentSentence = index,
+                    paragraphCount = count
+                )
+            }.getOrNull()
+            handler.post {
+                if (token == persistToken && updated != null && book?.id == updated.id) book = updated
+            }
+        }
     }
 
     private fun updateMediaSession(speaking: Boolean) {
@@ -351,27 +472,52 @@ class ReaderPlaybackService : Service() {
     private fun updateMediaMetadata() {
         val source = book ?: return
         val playback = Companion.state.value
-        val cover = loadCoverBitmap(source.coverPath)
-        val builder = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, source.title)
-            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, source.title)
-            .putString(
-                MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE,
-                compactChapterLabel(playback.currentChapter, playback.chapterNumber)
-            )
-            .putString(
-                MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION,
-                chapterSummary(playback.currentChapter, playback.chapterCount)
-            )
-        if (cover != null) builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cover)
-        mediaSession.setMetadata(builder.build())
+        fun publish(cover: Bitmap?) {
+            val builder = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, source.title)
+                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, source.title)
+                .putString(
+                    MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE,
+                    compactChapterLabel(playback.currentChapter, playback.chapterNumber)
+                )
+                .putString(
+                    MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION,
+                    chapterSummary(playback.currentChapter, playback.chapterCount)
+                )
+            if (cover != null) builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, cover)
+            mediaSession.setMetadata(builder.build())
+        }
+        val cached = cachedCover(source.coverPath)
+        if (cached != null) {
+            publish(cached)
+        } else {
+            background.execute {
+                val cover = runCatching { loadCoverBitmap(source.coverPath) }.getOrNull()
+                handler.post { if (book?.id == source.id) publish(cover) }
+            }
+        }
     }
 
     private fun notifyPlayback() {
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, buildNotification(true))
+        val source = book ?: return
+        fun publish(cover: Bitmap?) {
+            if (Companion.state.value.speaking && book?.id == source.id) {
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                    .notify(NOTIFICATION_ID, buildNotification(true, cover))
+            }
+        }
+        val cached = cachedCover(source.coverPath)
+        if (cached != null) {
+            publish(cached)
+        } else {
+            background.execute {
+                val cover = runCatching { loadCoverBitmap(source.coverPath) }.getOrNull()
+                handler.post { publish(cover) }
+            }
+        }
     }
 
-    private fun buildNotification(speaking: Boolean): Notification {
+    private fun buildNotification(speaking: Boolean, cover: Bitmap?): Notification {
         val title = book?.title ?: "G-Book"
         val playback = Companion.state.value
         // The chapter row shows the authored title, never a sequential index: front matter used
@@ -391,7 +537,6 @@ class ReaderPlaybackService : Service() {
         val prev = servicePendingIntent(ACTION_PREV, 1)
         val playPause = servicePendingIntent(ACTION_PLAY_PAUSE, 2)
         val next = servicePendingIntent(ACTION_NEXT, 3)
-        val cover = loadCoverBitmap(book?.coverPath)
         val playPauseIcon = if (speaking) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = if (speaking) "Pause" else "Play"
 
@@ -459,13 +604,16 @@ class ReaderPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(readinessProbe)
+        runCatching { applicationContext.unregisterReceiver(noisyReceiver) }
+        abandonAudioFocus()
         foldListeningTime()
         releasePlaybackWakeLock()
+        handler.removeCallbacksAndMessages(null)
+        // Engine shutdown is posted to its own thread, never executed here: a dead engine used to
+        // block onDestroy on Main while shutdown waited on the binder.
         engine.release()
-        mediaSession.release()
-        // Drop the last sentence text and cover path once the service is gone; nothing reads
-        // this state until the next reader publishes a fresh snapshot.
+        background.execute { runCatching { mediaSession.release() } }
+        background.shutdown()
         Companion.state.value = PlaybackUiState()
         super.onDestroy()
     }
@@ -485,9 +633,6 @@ class ReaderPlaybackService : Service() {
 
         /** Safety timeout on the playback wake lock, in milliseconds. */
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
-
-        /** How long the engine-readiness poll may run before it gives up. */
-        private const val READINESS_PROBE_TIMEOUT_MS = 10_000L
 
         const val ACTION_LOAD = "id.gerry.gbook.reader.LOAD"
         const val ACTION_PLAY_SENTENCE = "id.gerry.gbook.reader.PLAY_SENTENCE"

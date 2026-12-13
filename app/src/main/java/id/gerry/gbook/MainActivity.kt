@@ -94,6 +94,7 @@ import id.gerry.gbook.BookCategory
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Root activity. After splash it lands on the Library (chunk 2); tapping a book opens the
@@ -260,15 +261,37 @@ private fun AppHost(
     onReaderRequestConsumed: () -> Unit
 ) {
     val store = remember { GBookStore(activity.applicationContext) }
-    var books by remember { mutableStateOf(store.books()) }
-    // A background metadata migration can finish after the first snapshot was taken. Reload once
-    // when it commits so the Library never keeps showing a placeholder author.
+
+    // Cold start: compose an empty snapshot first. The JSON library, preference file and last-read
+    // id are read once on IO, so no disk access sits between process start and the first frame.
+    var startup by remember { mutableStateOf<StartupState>(StartupState.Loading) }
+    LaunchedEffect(Unit) {
+        startup = withContext(Dispatchers.IO) { StartupStateMachine.load { store.startupSnapshot() } }
+    }
+    val initial = startup.snapshotOrEmpty
+    var books by remember { mutableStateOf(initial.books) }
+    var listView by remember { mutableStateOf(initial.listView) }
+    var recentSort by remember { mutableStateOf(initial.recentSort) }
+    var lastReadBookId by remember { mutableStateOf(initial.lastReadBookId) }
+    LaunchedEffect(startup) {
+        val snapshot = (startup as? StartupState.Ready)?.snapshot
+            ?: (startup as? StartupState.Failed)?.snapshot ?: return@LaunchedEffect
+        books = snapshot.books
+        listView = snapshot.listView
+        recentSort = snapshot.recentSort
+        lastReadBookId = snapshot.lastReadBookId
+    }
+
+    // A background metadata migration can finish after the first snapshot was taken. Reload on IO
+    // once when it commits so the Library never keeps showing a placeholder author.
     val libraryRevision by store.libraryRevision.collectAsState()
     LaunchedEffect(libraryRevision) {
-        if (libraryRevision > 0L) books = store.books()
+        if (libraryRevision > 0L) {
+            startup = withContext(Dispatchers.IO) {
+                StartupStateMachine.onRevision(startup, libraryRevision) { store.startupSnapshot() }
+            }
+        }
     }
-    var listView by remember { mutableStateOf(store.viewIsList()) }
-    var recentSort by remember { mutableStateOf(store.sortIsRecent()) }
     var importBusy by remember { mutableStateOf(false) }
     // Backup and restore hold a progress indicator instead of freezing the screen: both stream
     // through SAF and run off the main thread, so large libraries stay responsive.
@@ -415,15 +438,19 @@ private fun AppHost(
                     }
                 } ?: error("Could not open the selected file. Check that it is a readable ZIP.")
             }
+            val refreshed = runCatching { store.startupSnapshot() }.getOrNull()
             mainHandler.post {
                 archiveBusy = false
                 result.onSuccess { summary ->
                     // Reload every surface that holds a snapshot: the Library list, the two view
                     // preferences restored from the archive, and the image caches keyed by the old
                     // absolute paths. Stats reads the same books list and session count.
-                    books = store.books()
-                    listView = store.viewIsList()
-                    recentSort = store.sortIsRecent()
+                    refreshed?.let {
+                        books = it.books
+                        listView = it.listView
+                        recentSort = it.recentSort
+                        lastReadBookId = it.lastReadBookId
+                    }
                     CoverImageLoader.clear()
                     InlineImageLoader.clear()
                     val message = when {
@@ -555,8 +582,17 @@ private fun AppHost(
                                             }
                                         },
                                         onRemove = { book ->
-                                            store.remove(book)
+                                            // A paused playback cursor can still point at a book the
+                                            // reader just deleted. Stop it before the files go away.
+                                            if (ReaderPlaybackService.state.value.bookId == book.id) {
+                                                activity.startService(
+                                                    ReaderPlaybackService.intent(activity.applicationContext, ReaderPlaybackService.ACTION_STOP)
+                                                )
+                                            }
                                             persist(books.filterNot { it.id == book.id })
+                                            archiveScope.launch(Dispatchers.IO) {
+                                                runCatching { store.remove(book) }
+                                            }
                                         },
                                         onShare = { book ->
                                             if (bookIsComplete(book)) {
@@ -587,7 +623,7 @@ private fun AppHost(
                 }
                 HouseTabBar(
                     current = houseTab,
-                    lastReadBook = books.firstOrNull { store.lastReadBookId()?.let { id -> it.id == id } == true },
+                    lastReadBook = books.firstOrNull { it.id == lastReadBookId },
                     onSelect = { houseTab = it },
                     onOpenLastRead = { book ->
                         activity.restoreSystemUi()

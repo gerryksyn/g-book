@@ -102,6 +102,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -330,8 +331,12 @@ internal fun ReaderScreen(
 ) {
     // TTS may have persisted a newer cursor while the activity was stopped. A reopened reader
     // must initialize from that durable row, never from the activity's older in-memory snapshot.
-    val book = remember(sourceBook.id) {
-        store.books().firstOrNull { it.id == sourceBook.id } ?: sourceBook
+    // Start from the book handed over by the Library so the first frame needs no disk read. The
+    // durable cursor is refreshed on IO; a deleted or re-imported id simply keeps the snapshot.
+    val book by produceState(initialValue = sourceBook, sourceBook.id) {
+        value = withContext(Dispatchers.IO) {
+            store.books().firstOrNull { it.id == sourceBook.id } ?: sourceBook
+        }
     }
     // Keep the display awake for the complete lifetime of the reading page, including the
     // initial content-loading state. Restore the view's previous setting when leaving Reader.
@@ -386,7 +391,7 @@ internal fun ReaderScreen(
             paper = paper,
             highContrast = settings.highContrast,
             chromeInsets = chromeInsets,
-            fill = 0f,
+            fill = ZeroOpeningFill,
             exiting = false
         )
         return
@@ -1129,7 +1134,9 @@ internal fun ReaderScreen(
     //      black page appeared.
     var fillStart by remember(book.id) { mutableStateOf(false) }
     LaunchedEffect(book.id) { fillStart = true }
-    val fillLevel by animateFloatAsState(
+    // State is passed down unread. Reading .value here would recompose this whole screen on every
+    // animation frame; the icon reads it inside its draw phase instead.
+    val fillLevel = animateFloatAsState(
         targetValue = if (fillStart) 1f else 0f,
         animationSpec = tween(
             if (reduceMotion) 0 else OpeningFillMillis,
@@ -1419,7 +1426,7 @@ internal fun ReaderScreen(
                 paper = paper,
                 highContrast = settings.highContrast,
                 chromeInsets = chromeInsets,
-                fill = if (reduceMotion) 1f else fillLevel,
+                fill = if (reduceMotion) FullOpeningFill else fillLevel,
                 exiting = loaderExiting
             )
         }
@@ -1516,6 +1523,9 @@ private const val OpeningFadeMillis = 320
  * like liquid rising in a container rather than a glowing square.
  */
 private val OpeningFillViolet = Color(0xFF7B5FD6)
+/** Immutable-for-this-process states for the two non-animated opening cases. */
+private val ZeroOpeningFill: State<Float> = mutableStateOf(0f)
+private val FullOpeningFill: State<Float> = mutableStateOf(1f)
 
 /**
  * The book-opening screen.
@@ -1539,7 +1549,7 @@ private fun LoadingPage(
     paper: Color,
     highContrast: Boolean,
     chromeInsets: ChromeSafeInsets,
-    fill: Float,
+    fill: State<Float>,
     exiting: Boolean
 ) {
     val fg = if (highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
@@ -1641,7 +1651,7 @@ private fun LoadingPage(
 @Composable
 private fun OpeningIconFill(
     accent: Color,
-    progress: Float,
+    progress: State<Float>,
     modifier: Modifier = Modifier,
     side: Dp = 108.dp
 ) {
@@ -1664,59 +1674,64 @@ private fun OpeningIconFill(
         return
     }
     val image = remember(bitmap) { bitmap.asImageBitmap() }
-    val level = progress.coerceIn(0f, 1f)
+
+    // Paint and size objects are remembered; only the animated state is read in the draw lambda.
+    // That invalidates the draw node alone: no recomposition, no relayout and no new objects per
+    // frame on the 120Hz opening animation.
+    val srcSize = remember(bitmap) { IntSize(bitmap.width, bitmap.height) }
+    val bloom = remember(accent) { accent.copy(alpha = 0.20f) }
+    val edge = remember(accent) { accent.copy(alpha = 0.95f) }
 
     Canvas(modifier.size(side)) {
-        val w = size.width
-        val h = size.height
-        val srcSize = IntSize(bitmap.width, bitmap.height)
-        val dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))
-
-        fun drawIcon(alpha: Float) = drawImage(
-            image = image,
-            srcOffset = IntOffset.Zero,
-            srcSize = srcSize,
-            dstOffset = IntOffset.Zero,
-            dstSize = dstSize,
-            alpha = alpha
+        val level = progress.value.coerceIn(0f, 1f)
+        val dstSize = IntSize(
+            size.width.toInt().coerceAtLeast(1),
+            size.height.toInt().coerceAtLeast(1)
         )
+        val lineWidth = 1.5.dp.toPx()
+                    // 1. Dimmed ghost.
+                    drawImage(
+                        image = image,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = srcSize,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = 0.18f
+                    )
 
-        // 1. Dimmed ghost.
-        drawIcon(0.18f)
+                    // 2. The fill itself.
+                    val waterline = size.height * (1f - level)
+                    if (level > 0f) {
+                        clipRect(top = waterline) {
+                            drawImage(
+                                image = image,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = srcSize,
+                                dstOffset = IntOffset.Zero,
+                                dstSize = dstSize,
+                                alpha = 1f
+                            )
+                            // 3. Violet wash, confined to the icon's own pixels. The deeper violet
+                            // keeps the bright G legible where the pale accent bleached it white.
+                            drawRect(color = OpeningFillViolet, alpha = 0.45f, blendMode = BlendMode.SrcAtop)
+                        }
+                    }
 
-        // 2. The fill itself.
-        val waterline = h * (1f - level)
-        if (level > 0f) {
-            clipRect(top = waterline) {
-                drawIcon(1f)
-                // 3. Violet wash, confined to the icon's own pixels.
-                //
-                // The wash colour is a *deep* violet rather than the app's accent. The accent
-                // (#CDB7FF) is a pale lavender; washing the tile with it at full strength bleached
-                // the G out to near-white and the mark stopped reading as a logo. The deeper
-                // #7B5FD6 keeps the G's bright outline legible against a saturated tile, which is
-                // what makes the result look like liquid rising in a container instead of a
-                // glowing square. Alpha 0.45 was chosen by comparing renders side by side.
-                drawRect(color = OpeningFillViolet, alpha = 0.45f, blendMode = BlendMode.SrcAtop)
-            }
-        }
-
-        // Leading edge: a bright line plus a soft bloom, only while the fill is in motion.
-        if (level > 0.004f && level < 0.996f) {
-            val lineWidth = 1.5.dp.toPx()
-            drawLine(
-                color = accent.copy(alpha = 0.20f),
-                start = Offset(0f, waterline),
-                end = Offset(w, waterline),
-                strokeWidth = lineWidth * 4f
-            )
-            drawLine(
-                color = accent.copy(alpha = 0.95f),
-                start = Offset(0f, waterline),
-                end = Offset(w, waterline),
-                strokeWidth = lineWidth,
-                cap = StrokeCap.Round
-            )
+                    // Leading edge: a bright line plus a soft bloom, only while the fill moves.
+                    if (level > 0.004f && level < 0.996f) {
+                        drawLine(
+                            color = bloom,
+                            start = Offset(0f, waterline),
+                            end = Offset(size.width, waterline),
+                            strokeWidth = lineWidth * 4f
+                        )
+                        drawLine(
+                            color = edge,
+                            start = Offset(0f, waterline),
+                            end = Offset(size.width, waterline),
+                            strokeWidth = lineWidth,
+                            cap = StrokeCap.Round
+                        )
         }
     }
 }

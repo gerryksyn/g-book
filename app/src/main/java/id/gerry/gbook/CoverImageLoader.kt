@@ -98,6 +98,9 @@ internal object CoverImageLoader {
 
     fun load(path: String?, targetWidth: Int): Bitmap? = loader.load(path, targetWidth)
 
+    /** Returns an already-decoded cover without touching disk, for the first foreground notification. */
+    fun cached(path: String?, targetWidth: Int): Bitmap? = loader.cached(path, targetWidth)
+
     fun clear() = loader.clear()
 }
 
