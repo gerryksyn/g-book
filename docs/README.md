@@ -9,7 +9,7 @@ docs/
 ├── index.html      the whole page: inline CSS and JS, no build step
 ├── .nojekyll       skip Jekyll processing
 ├── assets/
-│   ├── shots/      app screenshots (700px WebP)
+│   ├── shots/      app screenshots (JPG)
 │   ├── apk/        the shipped APK + SHA256SUMS.txt
 │   └── icon-*.png  favicon, touch icon, social preview
 └── README.md
