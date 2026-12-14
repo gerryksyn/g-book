@@ -97,14 +97,10 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     var page by remember(reviewBody) { mutableStateOf(0) }
     val slide = plan?.slides?.getOrNull(page.coerceIn(0, plan.slides.lastIndex))
     val kind = if (finished) StoryCardKind.Finished else StoryCardKind.Progress
-    val layout = remember(finished, rating, chapterTitle, plan?.tier, plan?.isPaginated) {
-        storyLayout(
-            kind = kind,
-            rated = rating != null,
-            chapter = chapterTitle != null,
-            tier = plan?.tier ?: ShareSlideTier.Short,
-            paginated = plan?.isPaginated ?: false
-        )
+    // The same resolver the PNG exporter uses, so the preview card is the height the export will
+    // be and the lockup sits where the export puts it.
+    val layout = remember(kind, rating, chapterTitle, plan, slide) {
+        storyLayoutFor(kind, book, progress, plan, slide)
     }
 
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -148,7 +144,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             )
         )
 
-        BrandLockup()
+        BrandLockup(layout.brand.top)
 
         Box(
             Modifier
@@ -213,15 +209,14 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                     slide?.let { currentSlide ->
                         layout.page?.let { StoryPageBadge(it, currentSlide.badge, layout.pageSize) }
                         val body = layout.body
-                        val textHeight = shareSlideContentHeight(currentSlide, currentPlan.typography)
-                        val textTop = if (body != null) shareCenteredTop(body, textHeight) else 0f
                         layout.reviewLabel?.let { label ->
-                            // The rail runs from the label to the last line, not an arbitrary
-                            // two-line height. The PNG renderer uses the same two measurements.
+                            // The rail runs from the top of the label to the last measured line.
+                            // The card is sized from that same measurement, so the rail ends on
+                            // the final line and never spans a gap under the eyebrow.
                             Box(
                                 Modifier
                                     .offset(x = p(label.left), y = p(label.top))
-                                    .size(p(6f), p((textTop + textHeight - label.top).coerceAtLeast(label.height)))
+                                    .size(p(6f), p((body?.bottom ?: label.bottom) - label.top))
                                     .background(accent, RoundedCornerShape(p(3f)))
                             )
                             StoryText(
@@ -238,8 +233,7 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                             StoryPlannedLines(
                                 box = StoryBox(box.left + 30f, box.top, box.right, box.bottom),
                                 blocks = currentSlide.blocks,
-                                typography = currentPlan.typography,
-                                top = textTop
+                                typography = currentPlan.typography
                             )
                         }
                     }
@@ -278,13 +272,12 @@ private fun StoryPageBadge(box: StoryBox, text: String, size: Float) {
 private fun StoryPlannedLines(
     box: StoryBox,
     blocks: List<ShareTextBlock>,
-    typography: ShareTypography,
-    top: Float
+    typography: ShareTypography
 ) {
     Box(
         Modifier
-            .offset(x = p(box.left), y = p(top))
-            .size(p(box.width), p(box.bottom - top))
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
             .clipToBounds()
     ) {
         Column {
@@ -351,16 +344,17 @@ private fun StoryStars(box: StoryBox, rating: Float?) {
 /**
  * The G-Book lockup: icon plus wordmark, flush, centred on the canvas.
  *
+ * [top] comes from the layout, which centres the lockup and card assembly inside the safe zone.
  * The icon is nudged by [brandIconVerticalShift] so the preview shows the same cap-height
  * alignment the exported PNG has. Without it the preview showed a level lockup while the PNG
  * showed the icon sitting above the dash.
  */
 @Composable
-private fun BoxScope.BrandLockup() {
+private fun BoxScope.BrandLockup(top: Float) {
     Row(
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .offset(y = p(brandIconTop() + brandIconVerticalShift())),
+            .offset(y = p(top + brandIconVerticalShift())),
         verticalAlignment = Alignment.CenterVertically
     ) {
         BookLogoBadge(p(BrandIconSize))

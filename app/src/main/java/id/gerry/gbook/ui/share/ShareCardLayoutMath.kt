@@ -1,8 +1,5 @@
 package id.gerry.gbook.ui.share
 
-import kotlin.math.floor
-import kotlin.math.max
-
 /**
  * The single source of truth for review and quote share-card text.
  *
@@ -17,15 +14,60 @@ import kotlin.math.max
  * wrapped lines and the same slide boundaries. There is no second measurement pass and no
  * ellipsis path: if a line does not fit, the text is split onto the next card instead of being
  * cut.
+ *
+ * v1.3.9 replaced the flat "52% of the type size per character" guess with a real advance table
+ * for the serif face. Wrapping and the choice of type size now measure actual pixel widths, so the
+ * step is picked from the height the text really occupies rather than from a character count.
  */
 
-/** Comfortable single-card ceiling used only to choose the type tier. */
-internal const val ShareSlideMaxChars = 1250
+/**
+ * Advance width of each printable ASCII character, in ems, for the serif face the cards use.
+ *
+ * These are the standard Times-style metrics, which sit within a few percent of Android's Noto
+ * Serif at every size the cards draw. Anything outside printable ASCII falls back to
+ * [ShareDefaultAdvance]. The point is not to be pixel exact against one font build; it is to stop
+ * treating "i" and "W" as the same width, which is what made the old capacity estimate drift by a
+ * whole line on prose with long words.
+ */
+private val ShareCharAdvance = floatArrayOf(
+    0.250f, 0.333f, 0.408f, 0.500f, 0.500f, 0.833f, 0.778f, 0.180f, // space ! " # $ % & '
+    0.333f, 0.333f, 0.500f, 0.564f, 0.250f, 0.333f, 0.250f, 0.278f, // ( ) * + , - . /
+    0.500f, 0.500f, 0.500f, 0.500f, 0.500f, 0.500f, 0.500f, 0.500f, // 0-7
+    0.500f, 0.500f, 0.278f, 0.278f, 0.564f, 0.564f, 0.564f, 0.444f, // 8 9 : ; < = > ?
+    0.921f, 0.722f, 0.667f, 0.667f, 0.722f, 0.611f, 0.556f, 0.722f, // @ A B C D E F G
+    0.722f, 0.333f, 0.389f, 0.722f, 0.611f, 0.889f, 0.722f, 0.722f, // H I J K L M N O
+    0.722f, 0.556f, 0.722f, 0.667f, 0.556f, 0.611f, 0.722f, 0.722f, // P Q R S T U V W
+    0.944f, 0.722f, 0.722f, 0.611f, 0.333f, 0.278f, 0.333f, 0.469f, // X Y Z [ \ ] ^
+    0.500f, 0.333f, 0.444f, 0.500f, 0.444f, 0.500f, 0.444f, 0.333f, // _ ` a b c d e f
+    0.500f, 0.500f, 0.278f, 0.278f, 0.500f, 0.278f, 0.778f, 0.500f, // g h i j k l m n
+    0.500f, 0.500f, 0.500f, 0.333f, 0.389f, 0.278f, 0.500f, 0.500f, // o p q r s t u v
+    0.722f, 0.500f, 0.500f, 0.444f, 0.480f, 0.200f, 0.480f, 0.541f  // w x y z { | } ~
+)
 
-/** Text is wrapped with a deliberately conservative serif advance so preview and PNG agree. */
-private const val CharWidthRatio = 0.52f
+/** Width used for anything outside printable ASCII, in ems. */
+private const val ShareDefaultAdvance = 0.500f
 
-/** Length tiers. Short stays at the original hero layout; longer entries compact the header. */
+/**
+ * Width of one character in ems.
+ *
+ * ASCII is looked up in [ShareCharAdvance]. Everything else, including accented Latin, Cyrillic
+ * and CJK, falls back to [ShareDefaultAdvance]; CJK is genuinely wider than that, but a card body
+ * in CJK is measured by the same table the renderer wraps with, so the preview and the PNG still
+ * agree even when both are conservative.
+ */
+private fun shareCharAdvance(ch: Char): Float {
+    val code = ch.code
+    return if (code in 32..126) ShareCharAdvance[code - 32] else ShareDefaultAdvance
+}
+
+/** Real rendered width of [text] at [textSize], in canvas pixels. */
+internal fun shareTextWidth(text: String, textSize: Float): Float {
+    var em = 0f
+    for (ch in text) em += shareCharAdvance(ch)
+    return em * textSize
+}
+
+/** Length tiers. Short is the largest type; Long is the smallest that is still comfortable. */
 internal enum class ShareSlideTier { Short, Medium, Long }
 
 /**
@@ -34,6 +76,9 @@ internal enum class ShareSlideTier { Short, Medium, Long }
  * [spSize] is the equivalent size on a phone at 2x density and is the number shown in the
  * release notes; [textSize] is the canvas-pixel size actually drawn. Keeping both in one value
  * stops the preview from inventing a third scale.
+ *
+ * The line height is 1.39 to 1.40 times the type size and the paragraph gap is 20 to 22px, which
+ * is what makes a four-paragraph review read as four paragraphs instead of one grey slab.
  */
 internal data class ShareTypography(
     val tier: ShareSlideTier,
@@ -43,10 +88,11 @@ internal data class ShareTypography(
     val paragraphGap: Float
 )
 
-internal fun shareTypography(charCount: Int): ShareTypography = when {
-    charCount <= 260 -> ShareTypography(ShareSlideTier.Short, 18f, 36f, 49f, 22f)
-    charCount <= 650 -> ShareTypography(ShareSlideTier.Medium, 15.5f, 31f, 42f, 17f)
-    else -> ShareTypography(ShareSlideTier.Long, 13f, 26f, 34f, 6f)
+/** The three steps, largest first. */
+internal fun shareTypography(tier: ShareSlideTier): ShareTypography = when (tier) {
+    ShareSlideTier.Short -> ShareTypography(ShareSlideTier.Short, 19f, 38f, 53f, 22f)
+    ShareSlideTier.Medium -> ShareTypography(ShareSlideTier.Medium, 16.5f, 33f, 46f, 21f)
+    ShareSlideTier.Long -> ShareTypography(ShareSlideTier.Long, 15f, 30f, 42f, 20f)
 }
 
 /**
@@ -79,12 +125,8 @@ internal fun cleanShareAuthor(raw: String): String =
         .trimEnd(';', ',', ' ')
         .trim()
 
-/** The number of columns a line may occupy at this size and width. */
-internal fun shareLineCapacity(textSize: Float, maxWidth: Float): Int =
-    max(4, floor(maxWidth / (textSize * CharWidthRatio)).toInt())
-
 /**
- * Wraps one paragraph deterministically.
+ * Wraps one paragraph by measuring real advance widths.
  *
  * Word breaks are preferred. A single token wider than the column (a URL, or a script without
  * spaces) is broken by character as a last resort so it cannot run off the card. The same
@@ -93,24 +135,58 @@ internal fun shareLineCapacity(textSize: Float, maxWidth: Float): Int =
  */
 internal fun wrapShareParagraph(paragraph: String, textSize: Float, maxWidth: Float): List<String> {
     if (paragraph.isBlank()) return listOf("")
-    val capacity = shareLineCapacity(textSize, maxWidth)
+    val spaceWidth = shareTextWidth(" ", textSize)
     val lines = mutableListOf<String>()
-    var current = ""
+    val current = StringBuilder()
+    var currentWidth = 0f
     paragraph.split(Regex("\\s+")).filter { it.isNotEmpty() }.forEach { word ->
         // Never split a normal word; only a token that cannot fit on a line by itself.
-        val pieces = if (word.length <= capacity) listOf(word) else word.chunked(capacity)
+        val pieces = if (shareTextWidth(word, textSize) <= maxWidth) {
+            listOf(word)
+        } else {
+            breakShareWord(word, textSize, maxWidth)
+        }
         pieces.forEach { piece ->
-            val candidate = if (current.isEmpty()) piece else "$current $piece"
-            if (candidate.length <= capacity || current.isEmpty()) {
-                current = candidate
-            } else {
-                lines += current
-                current = piece
+            val pieceWidth = shareTextWidth(piece, textSize)
+            when {
+                current.isEmpty() -> {
+                    current.append(piece)
+                    currentWidth = pieceWidth
+                }
+                currentWidth + spaceWidth + pieceWidth <= maxWidth -> {
+                    current.append(' ').append(piece)
+                    currentWidth += spaceWidth + pieceWidth
+                }
+                else -> {
+                    lines += current.toString()
+                    current.setLength(0)
+                    current.append(piece)
+                    currentWidth = pieceWidth
+                }
             }
         }
     }
-    if (current.isNotEmpty()) lines += current
+    if (current.isNotEmpty()) lines += current.toString()
     return lines
+}
+
+/** Splits a token that is wider than the column into character-sized chunks. */
+private fun breakShareWord(word: String, textSize: Float, maxWidth: Float): List<String> {
+    val chunks = mutableListOf<String>()
+    val current = StringBuilder()
+    var currentWidth = 0f
+    word.forEach { ch ->
+        val advance = shareCharAdvance(ch) * textSize
+        if (current.isNotEmpty() && currentWidth + advance > maxWidth) {
+            chunks += current.toString()
+            current.setLength(0)
+            currentWidth = 0f
+        }
+        current.append(ch)
+        currentWidth += advance
+    }
+    if (current.isNotEmpty()) chunks += current.toString()
+    return chunks
 }
 
 /**
@@ -158,9 +234,32 @@ internal fun shareBlocksHeight(blocks: List<ShareTextBlock>, typography: ShareTy
 internal fun shareSlideContentHeight(slide: ShareSlide, typography: ShareTypography): Float =
     shareBlocksHeight(slide.blocks, typography)
 
-/** Top of a short block inside a taller box, so short entries get even top and bottom margins. */
-internal fun shareCenteredTop(box: StoryBox, contentHeight: Float): Float =
-    box.top + ((box.height - contentHeight) / 2f).coerceAtLeast(0f)
+/** Wraps every paragraph of [body] at [typography], before any pagination decision. */
+internal fun wrapShareBody(
+    body: String,
+    typography: ShareTypography,
+    maxWidth: Float
+): List<ShareTextBlock> =
+    body.split("\n\n").filter { it.isNotBlank() }.mapIndexed { index, paragraph ->
+        ShareTextBlock(wrapShareParagraph(paragraph, typography.textSize, maxWidth), index > 0)
+    }
+
+/**
+ * The largest type step whose wrapped text really fits [bodyHeight].
+ *
+ * This is the v1.3.9 replacement for choosing a tier from a character count. The text is wrapped
+ * at each step and measured in pixels, so the decision follows the actual height on the canvas.
+ * When even the smallest step overflows, [ShareSlideTier.Long] is returned and the planner
+ * paginates instead of shrinking further, because 30px is the readability floor.
+ */
+internal fun shareTierFor(body: String, bodyWidth: Float, bodyHeight: Float): ShareSlideTier {
+    val width = bodyWidth.coerceAtLeast(1f)
+    val height = bodyHeight.coerceAtLeast(1f)
+    return ShareSlideTier.entries.firstOrNull { tier ->
+        val typography = shareTypography(tier)
+        shareBlocksHeight(wrapShareBody(body, typography, width), typography) <= height
+    } ?: ShareSlideTier.Long
+}
 
 /** The complete pagination decision for one review or one quote. */
 internal data class ShareCardPlan(
@@ -185,6 +284,9 @@ internal data class ShareCardPlan(
 /**
  * Chooses the type tier and splits [rawText] into as many cards as it needs.
  *
+ * [tier] pins the type step when the caller has already measured it against its own card geometry.
+ * Left null, the step is chosen by measuring the wrapped text against [bodyHeight].
+ *
  * Splitting happens at paragraph boundaries first and sentence boundaries second. Only a
  * sentence that cannot fit alone is broken at word boundaries. No slide boundary ever cuts a
  * word, and every word from the normalized source appears on exactly one slide.
@@ -192,12 +294,13 @@ internal data class ShareCardPlan(
 internal fun planShareCards(
     rawText: String,
     bodyWidth: Float,
-    bodyHeight: Float
+    bodyHeight: Float,
+    tier: ShareSlideTier? = null
 ): ShareCardPlan {
     val body = normalizeShareBody(rawText)
-    val typography = shareTypography(body.length)
     val width = bodyWidth.coerceAtLeast(1f)
     val height = bodyHeight.coerceAtLeast(1f)
+    val typography = shareTypography(tier ?: shareTierFor(body, width, height))
     val wordCount = body.split(Regex("\\s+")).count { it.isNotEmpty() }
 
     // Each segment is guaranteed to fit one card. Only the first piece of a real paragraph asks

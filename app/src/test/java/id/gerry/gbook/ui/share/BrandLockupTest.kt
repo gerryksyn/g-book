@@ -68,17 +68,28 @@ class BrandLockupTest {
     }
 
     @Test
-    fun everyShareCardDrawsTheLockupAtTheSameBaseline() {
-        // Progress, quote and finished cards all share drawBrandHeader, so one baseline keeps
-        // the three story formats aligned when a user shares several in a row.
-        assertEquals(320f, brandBaseline, 0f)
+    fun everyShareCardDrawsTheLockupFromTheSameRule() {
+        // v1.3.9 places the lockup from the layout instead of a constant, because the card height
+        // now varies and the assembly is centred. The rule is still one rule: a baseline half an
+        // icon above the cap centre, derived from wherever the layout put the icon.
+        assertEquals(
+            ShareSafeZone.Top + (brandCapHeight() + iconSize) / 2f,
+            brandBaseline,
+            0.01f
+        )
+        listOf(0f, 137f, 500f).forEach { iconTop ->
+            val baseline = brandBaselineAt(iconTop)
+            assertEquals("round trip failed at $iconTop", iconTop, brandIconTop(baseline), 0.01f)
+        }
+        // A full-height assembly starts the icon exactly on the safe zone's top edge.
+        assertEquals(ShareSafeZone.Top, brandIconTop(brandBaseline), 0.01f)
     }
 
     @Test
     fun theLockupSitsInsideTheInstagramSafeZone() {
-        // The top 250px of a story is covered by Instagram's own chrome. v1.1.6 moved the
-        // lockup down from a 268 baseline, which put the icon top at 206.8 and hid it behind
-        // the profile row on a real phone.
+        // v1.1.6 moved the lockup down from a 268 baseline, which put the icon top at 206.8 and
+        // hid it behind the profile row on a real phone. v1.3.9 tightened the reserve to 220 and
+        // the full-height assembly starts exactly there.
         val iconTop = brandIconTop()
         assertTrue("icon top was $iconTop", iconTop >= ShareSafeZone.Top)
         assertTrue(iconTop + iconSize <= ShareSafeZone.Bottom)
