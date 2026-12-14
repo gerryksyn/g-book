@@ -77,6 +77,15 @@ internal data class TextSelection(val anchor: TextPoint, val focus: TextPoint) {
     }
 }
 
+/** Snaps [start, endExclusive) to the first and last non-whitespace characters inside it. */
+internal fun snapSentenceToWords(text: String, start: Int, endExclusive: Int): IntRange? {
+    var from = start.coerceAtLeast(0)
+    var to = endExclusive.coerceAtMost(text.length)
+    while (from < to && TextSentences.isSoftWhitespace(text[from])) from++
+    while (to > from && TextSentences.isSoftWhitespace(text[to - 1])) to--
+    return if (to > from) from until to else null
+}
+
 /** One normalized paragraph slice, addressed in the original paragraph's character space. */
 internal data class SelectionSlice(val paragraph: Int, val range: IntRange)
 
@@ -204,6 +213,57 @@ internal fun visibleHighlightText(
     return assembleQuote(displayParts)
 }
 
+// ---- one resolved display snapshot for highlight and handles --------------------
+
+/** Which end of a selection a handle represents. */
+internal enum class SelectionEdge { START, END }
+
+/**
+ * The single resolved mapping for one paragraph's selection in a given layout frame.
+ *
+ * The purple SpanStyle and both handle anchors read this same snapshot. Re-running the raw to
+ * display conversion independently in the two places allowed a fast drag to paint a highlight
+ * from an older frame while the handle and word count used the newer raw range.
+ */
+internal data class ResolvedParagraphSelection(
+    val paragraph: Int,
+    val startPoint: TextPoint,
+    val endPoint: TextPoint,
+    val rawRange: IntRange,
+    val displayStart: Int,
+    val displayEndExclusive: Int,
+    val displayRange: IntRange?
+) {
+    fun displayOffset(edge: SelectionEdge): Int =
+        if (edge == SelectionEdge.START) displayStart else displayEndExclusive
+
+    fun point(edge: SelectionEdge): TextPoint =
+        if (edge == SelectionEdge.START) startPoint else endPoint
+}
+
+/** Resolve one raw paragraph range to display offsets exactly once per layout frame. */
+internal fun resolveParagraphSelection(
+    paragraph: Int,
+    range: IntRange,
+    lines: SentenceLineLayout
+): ResolvedParagraphSelection {
+    // These are raw paragraph offsets. Do not clamp them to display length; SentenceLineLayout
+    // may collapse source whitespace, so the two lengths are allowed to differ.
+    val from = range.first.coerceAtLeast(0)
+    val to = range.last.coerceAtLeast(from - 1) + 1
+    val displayStart = lines.displayOffset(from).coerceIn(0, lines.length)
+    val displayEnd = lines.displayOffset(to).coerceIn(0, lines.length)
+    return ResolvedParagraphSelection(
+        paragraph = paragraph,
+        startPoint = TextPoint(paragraph, from),
+        endPoint = TextPoint(paragraph, to),
+        rawRange = from until to,
+        displayStart = displayStart,
+        displayEndExclusive = displayEnd,
+        displayRange = if (displayEnd > displayStart) displayStart until displayEnd else null
+    )
+}
+
 // ---- handle geometry -------------------------------------------------------------
 
 /** Root-space rectangle of a handle's touch target, with its visual tip in box-local space. */
@@ -239,23 +299,27 @@ internal fun placeHandle(
     viewportRight: Float,
     viewportBottom: Float,
     touchSizePx: Float,
-    headRadiusPx: Float
+    headRadiusPx: Float,
+    edgePaddingPx: Float = 0f
 ): HandlePlacement {
-    val usableWidth = (viewportRight - viewportLeft).coerceAtLeast(0f)
-    val usableHeight = (viewportBottom - viewportTop).coerceAtLeast(0f)
+    val padding = edgePaddingPx.coerceAtLeast(0f)
+    val usableWidth = (viewportRight - viewportLeft - 2f * padding).coerceAtLeast(0f)
+    val usableHeight = (viewportBottom - viewportTop - 2f * padding).coerceAtLeast(0f)
     val size = minOf(touchSizePx, usableWidth, usableHeight).coerceAtLeast(1f)
     val radius = minOf(headRadiusPx, size / 2f).coerceAtLeast(0f)
 
-    val safeLeft = viewportLeft + radius
-    val safeRight = maxOf(safeLeft, viewportRight - radius)
+    val minLeft = viewportLeft + padding
+    val maxLeft = maxOf(minLeft, viewportRight - padding - size)
+    val safeLeft = minLeft + radius
+    val safeRight = maxOf(safeLeft, viewportRight - padding - radius)
     val headRootX = anchorX.coerceIn(safeLeft, safeRight)
     val wantedLeft = headRootX - size / 2f
-    val maxLeft = maxOf(viewportLeft, viewportRight - size)
-    val left = wantedLeft.coerceIn(viewportLeft, maxLeft)
+    val left = wantedLeft.coerceIn(minLeft, maxLeft)
 
+    val minTop = viewportTop + padding
+    val maxTop = maxOf(minTop, viewportBottom - padding - size)
     val wantedTop = anchorY - HANDLE_TOP_FRACTION * size
-    val maxTop = maxOf(viewportTop, viewportBottom - size)
-    val top = wantedTop.coerceIn(viewportTop, maxTop)
+    val top = wantedTop.coerceIn(minTop, maxTop)
 
     val headX = (headRootX - left).coerceIn(radius, size - radius)
     val headY = HANDLE_HEAD_FRACTION * size

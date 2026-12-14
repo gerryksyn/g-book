@@ -486,6 +486,8 @@ internal fun ReaderScreen(
     val selectionGapPx = with(density) { 16.dp.toPx() }
     val selectionEdgePx = with(density) { 96.dp.toPx() }
     val selectionEdgeStepPx = with(density) { 18.dp.toPx() }
+    // Keeps the whole teardrop, not just its centre, inside both screen edges.
+    val handleEdgePaddingPx = with(density) { 8.dp.toPx() }
     // While quote mode is active the bottom of the readable page is the top of the selection
     // toolbar, not the old player bar. The extra clearance is one full handle plus a gap, so the
     // last lines can be scrolled above the pill and the end teardrop stays reachable.
@@ -784,14 +786,16 @@ internal fun ReaderScreen(
         // A long-press is also an entry into quote mode, so it has to silence TTS for the same
         // reason the Share button does, otherwise the highlight keeps moving the page.
         stopSpeechForQuote()
-        val paragraphLength = bookParagraphs.getOrNull(para)?.length ?: return
+        val paragraphText = bookParagraphs.getOrNull(para) ?: return
+        val paragraphLength = paragraphText.length
         if (paragraphLength <= 0) return
         val range = paragraphSentences.firstOrNull { charOffset in it }
             ?: paragraphSentences.minByOrNull { abs(it.first - charOffset) }
             ?: (0 until paragraphLength)
+        val snapped = snapSentenceToWords(paragraphText, range.first, range.last + 1) ?: range
         selection = TextSelection(
-            anchor = TextPoint(para, range.first.coerceIn(0, paragraphLength)),
-            focus = TextPoint(para, (range.last + 1).coerceIn(0, paragraphLength))
+            anchor = TextPoint(para, snapped.first.coerceIn(0, paragraphLength)),
+            focus = TextPoint(para, (snapped.last + 1).coerceIn(0, paragraphLength))
         )
         selectionEpoch++
         haptics(HapticStyle.Handle)
@@ -806,10 +810,12 @@ internal fun ReaderScreen(
         if (sentence.start < 0 || sentence.endExclusive <= sentence.start ||
             sentence.endExclusive > text.length
         ) return false
+        val snapped = snapSentenceToWords(text, sentence.start, sentence.endExclusive)
+            ?: return false
         stopSpeechForQuote()
         selection = TextSelection(
-            anchor = TextPoint(sentence.paraIndex, sentence.start),
-            focus = TextPoint(sentence.paraIndex, sentence.endExclusive)
+            anchor = TextPoint(sentence.paraIndex, snapped.first),
+            focus = TextPoint(sentence.paraIndex, snapped.last + 1)
         )
         selectionEpoch++
         haptics(HapticStyle.Handle)
@@ -835,14 +841,14 @@ internal fun ReaderScreen(
      */
     suspend fun revealSelectionHandles() {
         val sel = selection ?: return
-        var start = paragraphGeometry.anchorFor(sel.start())
-        var end = paragraphGeometry.anchorFor(sel.end())
+        var start = paragraphGeometry.anchorFor(sel.start(), SelectionEdge.START)
+        var end = paragraphGeometry.anchorFor(sel.end(), SelectionEdge.END)
         if (start == null || end == null) {
             val missing = if (start == null) sel.start().para else sel.end().para
             runCatching { listState.animateScrollToItem(readerRows.itemOfOrClamped(missing)) }
             withFrameNanos {}
-            start = paragraphGeometry.anchorFor(sel.start())
-            end = paragraphGeometry.anchorFor(sel.end())
+            start = paragraphGeometry.anchorFor(sel.start(), SelectionEdge.START)
+            end = paragraphGeometry.anchorFor(sel.end(), SelectionEdge.END)
         }
         val first = start ?: return
         val last = end ?: return
@@ -1437,9 +1443,10 @@ internal fun ReaderScreen(
         selection?.let { sel ->
             // Reading the scroll position here is deliberate: the anchors come from live layout
             // geometry, so they must be recomputed whenever the page scrolls.
-            val scrollTick = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-            val startAnchor = remember(sel, scrollTick) { paragraphGeometry.anchorFor(sel.start()) }
-            val endAnchor = remember(sel, scrollTick) { paragraphGeometry.anchorFor(sel.end()) }
+            // No remember here: the geometry index is non-observable, so caching anchors by scroll
+            // tick could keep a stale display offset for one frame during a fast drag.
+            val startAnchor = paragraphGeometry.anchorFor(sel.start(), SelectionEdge.START)
+            val endAnchor = paragraphGeometry.anchorFor(sel.end(), SelectionEdge.END)
             val safe = readerSafeArea.viewport
             val viewportLeft = readerHorizontalViewport.first
             val viewportRight = readerHorizontalViewport.second
@@ -1452,7 +1459,8 @@ internal fun ReaderScreen(
                     viewportRight = viewportRight,
                     viewportBottom = safe.bottom,
                     touchSizePx = selectionHandleTouchPx,
-                    headRadiusPx = selectionHandleRadiusPx
+                    headRadiusPx = selectionHandleRadiusPx,
+                    edgePaddingPx = handleEdgePaddingPx
                 )
                 SelectionHandle(
                     placement = placement,
@@ -1473,7 +1481,8 @@ internal fun ReaderScreen(
                     viewportRight = viewportRight,
                     viewportBottom = safe.bottom,
                     touchSizePx = selectionHandleTouchPx,
-                    headRadiusPx = selectionHandleRadiusPx
+                    headRadiusPx = selectionHandleRadiusPx,
+                    edgePaddingPx = handleEdgePaddingPx
                 )
                 SelectionHandle(
                     placement = placement,
@@ -2360,8 +2369,19 @@ private fun ParagraphItem(
         paragraphSentences.firstOrNull { it.first == activeSentenceIndex }
             ?.let { lines.displayRange(it.second.first, it.second.last + 1) }
     }
-    val selectionDisplayRange = remember(lines, selectionRange) {
-        selectionRange?.let { lines.displayRange(it.first, it.last + 1) }
+    // One resolved snapshot feeds both the purple SpanStyle and the handle anchors. The old
+    // code computed the display range here and re-derived handle offsets later from a separate
+    // geometry snapshot, which let the two disagree by a frame during a fast drag.
+    val resolvedSelection = remember(lines, selectionRange, index) {
+        selectionRange?.let { resolveParagraphSelection(index, it, lines) }
+    }
+    val selectionDisplayRange = resolvedSelection?.displayRange
+    // Plain holder, no Compose state: writing here cannot trigger recomposition, and doing it
+    // during composition guarantees the handle block below sees this frame's exact mapping.
+    if (resolvedSelection != null) {
+        geometry.putSelection(index, resolvedSelection)
+    } else {
+        geometry.removeSelection(index)
     }
     // Emphasis is translated from original paragraph offsets into the one-sentence-per-line view.
     // The characters themselves are never changed, so a highlight or quote still lands on the
@@ -3161,8 +3181,9 @@ private fun Modifier.excludeSelectionGesture(
  *
  * Dragging a selection handle means answering "which character is under this finger?" for text
  * that may be several paragraphs away from where the handle started. Compose only lays out
- * visible rows, so this index is rebuilt continuously by each [ParagraphItem] and is read only
- * inside pointer callbacks — never during composition, so it costs nothing per frame.
+ * visible rows, so this index is rebuilt continuously by each [ParagraphItem]. The exact
+ * selection snapshot used for the highlight is published here in the same composition pass, so
+ * the handle anchors cannot read a different mapping from the one the purple span just used.
  */
 @androidx.compose.runtime.Stable
 private class ParagraphGeometry {
@@ -3181,10 +3202,20 @@ private class ParagraphGeometry {
 
     private val entries = HashMap<Int, Entry>()
     private val imageBands = HashMap<String, ImageBand>()
+    private val selectionSnapshots = HashMap<Int, ResolvedParagraphSelection>()
 
     fun put(entry: Entry) { entries[entry.index] = entry }
 
-    fun remove(index: Int) { entries.remove(index) }
+    fun remove(index: Int) {
+        entries.remove(index)
+        selectionSnapshots.remove(index)
+    }
+
+    fun putSelection(index: Int, selection: ResolvedParagraphSelection) {
+        selectionSnapshots[index] = selection
+    }
+
+    fun removeSelection(index: Int) { selectionSnapshots.remove(index) }
 
     fun putImageBand(key: String, top: Float, bottom: Float) {
         imageBands[key] = ImageBand(top, bottom)
@@ -3230,10 +3261,21 @@ private class ParagraphGeometry {
         return TextPoint(entry.index, entry.lines.originalOffset(offset))
     }
 
-    /** Root-space anchor for one end of the selection, at the baseline band of its line. */
-    fun anchorFor(point: TextPoint): HandleAnchor? {
+    /**
+     * Root-space anchor for one selection edge.
+     *
+     * When this paragraph published a resolved snapshot in the current composition, the exact
+     * same display offset that produced the SpanStyle is used here. There is no second raw to
+     * display conversion that could lag a drag frame behind the highlight.
+     */
+    fun anchorFor(point: TextPoint, edge: SelectionEdge): HandleAnchor? {
         val entry = entries[point.para] ?: return null
-        val offset = entry.lines.displayOffset(point.offset).coerceIn(0, entry.lines.length)
+        val snapshot = selectionSnapshots[point.para]
+        val offset = if (snapshot != null && snapshot.point(edge) == point) {
+            snapshot.displayOffset(edge)
+        } else {
+            entry.lines.displayOffset(point.offset)
+        }.coerceIn(0, entry.lines.length)
         val line = entry.layout.getLineForOffset(offset)
         val x = entry.left + entry.layout.getHorizontalPosition(offset, usePrimaryDirection = true)
         return HandleAnchor(

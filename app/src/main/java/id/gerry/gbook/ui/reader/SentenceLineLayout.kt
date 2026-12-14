@@ -91,7 +91,12 @@ internal class SentenceLineLayout private constructor(
                     // The whitespace between two sentences becomes the line break. It has no
                     // display position of its own, so it maps to the end of the previous line.
                     for (offset in cursor until start) toDisplay[offset] = builder.length
-                    toOriginal.add(start)
+                    // Map the inserted newline back to the previous sentence's end offset so the
+                    // inverse round trips exactly. Mapping it to the next sentence's start made
+                    // displayOffset(originalOffset(newline)) land one character later, which gave
+                    // the highlight and a dragged handle two different display offsets at a line
+                    // boundary.
+                    toOriginal.add(cursor)
                     builder.append('\n')
                 }
 

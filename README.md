@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.5.apk](docs/assets/apk/G-Book-v1.3.5.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.3.6.apk](docs/assets/apk/G-Book-v1.3.6.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.5 (versionCode 67) |
+| Version | 1.3.6 (versionCode 68) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.1 MB |
-| SHA-256 | `7cb65e62ed0bf6dca30da247ca965249f3b67d9c18265d8675cf1de0fa1f73a3` |
+| SHA-256 | `fe3990c9162aa20ff838912f28dd206c76dfe123970eac7b3a9786c361ee930d` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.3.6**: Fixed the drag bug where the purple highlight stopped 5 lines above the end handle while the word count kept growing. The highlight and both handles now use one resolved display snapshot per paragraph, published to the geometry index in the same composition pass, so the SpanStyle range and the handle anchors cannot disagree by a frame. Default selection from a TTS sentence now snaps from the exact first character of its first word to the exact last character of its last word, keeping closing punctuation and dropping only surrounding whitespace. `SentenceLineLayout` now maps inserted sentence breaks back to a raw offset that round trips exactly, and handle placement keeps the whole teardrop inside the padded viewport at every width. Added 13 end-to-end JVM tests that run realistic multi-sentence and multi-paragraph chapters through TextSentences, SentenceLineLayout and SelectionMath. All 453 JVM tests pass, the signed APK carries CN=Gerry, and no library was added. The v1.3.4 TTS and cold-start work and the v1.3.5 quote-assembly work are unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real-device verification is still pending.
 
 **1.3.5**: Quote selection now has one source of truth. The highlighted span, live word count, Copy and Share all come from the same normalized selection range, so the sentence highlighted on entering quote mode is the exact text exported when you tap Copy or Share right away. The seeded selection uses the TTS index's exact offsets instead of searching for sentence text again. Highlighting uses one uniform colour across lines, sentences and paragraphs, and the TTS sentence wash no longer paints underneath while quote mode is active. Copied quotes join sentences with spaces, keep real paragraph breaks as blank lines, trim stray whitespace and skip scene breaks and illustration rows. Both teardrop handles now have 56dp touch targets, stay inside the viewport, keep clear of Android's edge-back gesture and cannot be hidden behind the bottom pill. The list reserves room for the action bar, nudges both handles into view when quote mode starts, and auto-scrolls smoothly while a handle is held near an edge. Dragging can cross handles, lines, paragraphs and illustrations without collapsing or corrupting offsets, and list scrolling is locked only while a handle is held. The selection maths and quote assembly are pure JVM code with 30 new tests. All 440 JVM tests pass, the signed APK carries CN=Gerry, and no library was added. The v1.3.4 TTS threading and cold-start work is unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real-device verification is still pending.
 

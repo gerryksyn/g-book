@@ -433,9 +433,9 @@
           with inline images you can zoom, free, offline, and it never asks for an account.
         </p>
         <div class="cta">
-          <a class="btn btn-primary" href="assets/apk/G-Book-v1.3.5.apk" download>
+          <a class="btn btn-primary" href="assets/apk/G-Book-v1.3.6.apk" download>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-            Download APK &middot; v1.3.5
+            Download APK &middot; v1.3.6
           </a>
           <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book" rel="noopener">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.1-1.47-1.1-1.47-.9-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.88 1.52 2.34 1.08 2.9.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.9-1.29 2.74-1.02 2.74-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
@@ -443,7 +443,7 @@
           </a>
         </div>
         <div class="meta">
-          <span class="chip"><b>v1.3.5</b> &middot; code 67</span>
+          <span class="chip"><b>v1.3.6</b> &middot; code 68</span>
           <span class="chip">Android <b>8.0+</b></span>
           <span class="chip"><b>12.1 MB</b> &middot; offline</span>
           <span class="chip">EPUB only</span>
@@ -670,13 +670,13 @@
           <h2>Install it in a minute</h2>
           <div class="ver">
             <span class="badge">Latest</span>
-            <b>v1.3.5</b>
-            <span style="color:var(--muted);font-size:.9em">versionCode 67</span>
+            <b>v1.3.6</b>
+            <span style="color:var(--muted);font-size:.9em">versionCode 68</span>
           </div>
           <div class="cta" style="margin-top:0">
-            <a class="btn btn-primary" href="assets/apk/G-Book-v1.3.5.apk" download>
+            <a class="btn btn-primary" href="assets/apk/G-Book-v1.3.6.apk" download>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19h16"/></svg>
-              Download G-Book-v1.3.5.apk
+              Download G-Book-v1.3.6.apk
             </a>
             <a class="btn btn-ghost" href="https://github.com/gerryksyn/g-book/releases/latest" rel="noopener">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 3.4H13L3.6 12.8a2 2 0 0 0 0 2.8l5.8 5.8a2 2 0 0 0 2.8 0l9.4-9.4V4.4a1 1 0 0 0-1-1Z"/><circle cx="16.4" cy="7.6" r="1.3"/></svg>
@@ -691,7 +691,7 @@
           </ul>
           <div class="sha">
             SHA-256
-            <code>7cb65e62ed0bf6dca30da247ca965249f3b67d9c18265d8675cf1de0fa1f73a3</code>
+            <code>fe3990c9162aa20ff838912f28dd206c76dfe123970eac7b3a9786c361ee930d</code>
           </div>
         </div>
         <div>
@@ -728,7 +728,12 @@
       </div>
       <div class="log">
         <div class="log-item reveal">
-          <h3>v1.3.5<small>latest</small></h3>
+          <h3>v1.3.6<small>latest</small></h3>
+          <p>Fixed the drag bug where the purple highlight stopped 5 lines above the end handle while the word count kept growing. The highlight and both handles now use one resolved display snapshot per paragraph, published to the geometry index in the same composition pass, so the SpanStyle range and the handle anchors cannot disagree by a frame. Default selection from a TTS sentence now snaps from the exact first character of its first word to the exact last character of its last word, keeping closing punctuation and dropping only surrounding whitespace. SentenceLineLayout now maps inserted sentence breaks back to a raw offset that round trips exactly, and handle placement keeps the whole teardrop inside the padded viewport at every width. Added 13 end-to-end JVM tests that run realistic multi-sentence and multi-paragraph chapters through TextSentences, SentenceLineLayout and SelectionMath. All 453 JVM tests pass, the signed APK carries CN=Gerry, and no library was added. The v1.3.4 TTS and cold-start work and the v1.3.5 quote-assembly work are unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real-device verification is still pending.</p>
+        </div>
+
+        <div class="log-item reveal">
+          <h3>v1.3.5</h3>
           <p>Quote selection now has one source of truth. The highlighted span, live word count, Copy and Share all come from the same normalized selection range, so the sentence highlighted on entering quote mode is the exact text exported when you tap Copy or Share right away. The seeded selection uses the TTS index's exact offsets instead of searching for sentence text again. Highlighting uses one uniform colour across lines, sentences and paragraphs, and the TTS sentence wash no longer paints underneath while quote mode is active. Copied quotes join sentences with spaces, keep real paragraph breaks as blank lines, trim stray whitespace and skip scene breaks and illustration rows. Both teardrop handles now have 56dp touch targets, stay inside the viewport, keep clear of Android's edge-back gesture and cannot be hidden behind the bottom pill. The list reserves room for the action bar, nudges both handles into view when quote mode starts, and auto-scrolls smoothly while a handle is held near an edge. Dragging can cross handles, lines, paragraphs and illustrations without collapsing or corrupting offsets, and list scrolling is locked only while a handle is held. The selection maths and quote assembly are pure JVM code with 30 new tests. All 440 JVM tests pass, the signed APK carries CN=Gerry, and no library was added. The v1.3.4 TTS threading and cold-start work is unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real-device verification is still pending.</p>
         </div>
 
