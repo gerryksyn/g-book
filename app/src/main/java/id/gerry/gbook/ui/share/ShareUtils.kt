@@ -438,11 +438,12 @@ private fun drawReviewCard(
     val body = layout.body
     if (slide != null && plan != null && body != null) {
         layout.page?.let { drawPageBadge(canvas, it, slide.badge, layout.pageSize) }
-        layout.reviewLabel?.let { drawReviewRailAndLabel(canvas, it) }
         // The inset matches the one planForBody subtracted, so measurement and drawing use the
         // same column. Nothing is re-wrapped here: these are the exact lines the preview shows.
         val column = StoryBox(body.left + ReviewBodyInset, body.top, body.right, body.bottom)
-        drawPlannedLines(canvas, column, slide.paragraphs, plan.typography, italic = true)
+        val textTop = drawPlannedLines(canvas, column, slide.blocks, plan.typography, italic = true)
+        val textBottom = textTop + shareSlideContentHeight(slide, plan.typography)
+        layout.reviewLabel?.let { drawReviewRailAndLabel(canvas, it, textBottom) }
     }
 }
 
@@ -468,10 +469,10 @@ private fun drawFinishedBadge(canvas: Canvas, box: StoryBox) {
     )
 }
 
-/** Accent rail and "MY REVIEW" caption above the review body. */
-private fun drawReviewRailAndLabel(canvas: Canvas, box: StoryBox) {
+/** Accent rail from the label down to the last line of the review, plus the caption. */
+private fun drawReviewRailAndLabel(canvas: Canvas, box: StoryBox, textBottom: Float) {
     canvas.drawRoundRect(
-        RectF(box.left, box.top + 4f, box.left + 6f, box.bottom + 26f),
+        RectF(box.left, box.top + 4f, box.left + 6f, textBottom),
         3f, 3f,
         Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
     )
@@ -516,25 +517,29 @@ private fun drawPageBadge(canvas: Canvas, box: StoryBox, text: String, size: Flo
 private fun drawPlannedLines(
     canvas: Canvas,
     box: StoryBox,
-    paragraphs: List<List<String>>,
+    blocks: List<ShareTextBlock>,
     typography: ShareTypography,
     italic: Boolean = false,
     color: Int = 0xFFF8F0FF.toInt()
-) {
+): Float {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
         textSize = typography.textSize
         typeface = Typeface.create(Typeface.SERIF, if (italic) Typeface.ITALIC else Typeface.NORMAL)
         textAlign = Paint.Align.LEFT
     }
-    var y = box.top + typography.textSize
-    paragraphs.forEachIndexed { index, lines ->
-        if (index > 0) y += typography.paragraphGap
-        lines.forEach { line ->
+    // Centre short entries in the box so the empty space is split top and bottom instead of
+    // collecting as a dead void under the last line.
+    val top = shareCenteredTop(box, shareBlocksHeight(blocks, typography))
+    var y = top + typography.textSize
+    blocks.forEachIndexed { index, block ->
+        if (index > 0 && block.gapBefore) y += typography.paragraphGap
+        block.lines.forEach { line ->
             canvas.drawText(line, box.left, y, paint)
             y += typography.lineHeight
         }
     }
+    return top
 }
 
 /**
@@ -685,7 +690,7 @@ private fun drawQuoteCard(
                 textAlign = Paint.Align.LEFT
             }
         )
-        drawPlannedLines(canvas, bodyBox, slide.paragraphs, plan.typography)
+        drawPlannedLines(canvas, bodyBox, slide.blocks, plan.typography)
     }
 
     drawStoryIdentity(canvas, book, layout)

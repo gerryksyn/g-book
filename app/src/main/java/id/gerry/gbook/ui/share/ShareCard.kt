@@ -211,31 +211,37 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 StoryIdentity(book, layout)
                 plan?.let { currentPlan ->
                     slide?.let { currentSlide ->
-                    layout.page?.let { StoryPageBadge(it, currentSlide.badge, layout.pageSize) }
-                    layout.reviewLabel?.let { label ->
-                        Box(
-                            Modifier
-                                .offset(x = p(label.left), y = p(label.top))
-                                .size(p(6f), p(label.height + 22f))
-                                .background(accent, RoundedCornerShape(p(3f)))
-                        )
-                        StoryText(
-                            box = label,
-                            text = StoryCopy.ReviewLabel,
-                            size = 28f,
-                            color = accent,
-                            weight = FontWeight.Bold,
-                            align = TextAlign.Start,
-                            insetStart = 30f
-                        )
-                    }
-                    layout.body?.let { body ->
-                        StoryPlannedLines(
-                            box = StoryBox(body.left + 30f, body.top, body.right, body.bottom),
-                            slide = currentSlide,
-                            typography = currentPlan.typography
-                        )
-                    }
+                        layout.page?.let { StoryPageBadge(it, currentSlide.badge, layout.pageSize) }
+                        val body = layout.body
+                        val textHeight = shareSlideContentHeight(currentSlide, currentPlan.typography)
+                        val textTop = if (body != null) shareCenteredTop(body, textHeight) else 0f
+                        layout.reviewLabel?.let { label ->
+                            // The rail runs from the label to the last line, not an arbitrary
+                            // two-line height. The PNG renderer uses the same two measurements.
+                            Box(
+                                Modifier
+                                    .offset(x = p(label.left), y = p(label.top))
+                                    .size(p(6f), p((textTop + textHeight - label.top).coerceAtLeast(label.height)))
+                                    .background(accent, RoundedCornerShape(p(3f)))
+                            )
+                            StoryText(
+                                box = label,
+                                text = StoryCopy.ReviewLabel,
+                                size = 28f,
+                                color = accent,
+                                weight = FontWeight.Bold,
+                                align = TextAlign.Start,
+                                insetStart = 30f
+                            )
+                        }
+                        body?.let { box ->
+                            StoryPlannedLines(
+                                box = StoryBox(box.left + 30f, box.top, box.right, box.bottom),
+                                blocks = currentSlide.blocks,
+                                typography = currentPlan.typography,
+                                top = textTop
+                            )
+                        }
                     }
                 }
             }
@@ -269,17 +275,22 @@ private fun StoryPageBadge(box: StoryBox, text: String, size: Float) {
  * line here, so the preview cannot accidentally invent a different paragraph break from the PNG.
  */
 @Composable
-private fun StoryPlannedLines(box: StoryBox, slide: ShareSlide, typography: ShareTypography) {
+private fun StoryPlannedLines(
+    box: StoryBox,
+    blocks: List<ShareTextBlock>,
+    typography: ShareTypography,
+    top: Float
+) {
     Box(
         Modifier
-            .offset(x = p(box.left), y = p(box.top))
-            .size(p(box.width), p(box.height))
+            .offset(x = p(box.left), y = p(top))
+            .size(p(box.width), p(box.bottom - top))
             .clipToBounds()
     ) {
         Column {
-            slide.paragraphs.forEachIndexed { index, lines ->
-                if (index > 0) Spacer(Modifier.height(p(typography.paragraphGap)))
-                lines.forEach { line ->
+            blocks.forEachIndexed { index, block ->
+                if (index > 0 && block.gapBefore) Spacer(Modifier.height(p(typography.paragraphGap)))
+                block.lines.forEach { line ->
                     Text(
                         text = line,
                         color = Color(0xFFF3EDF7),

@@ -189,6 +189,73 @@ class ShareCardLayoutMathTest {
     }
 
     @Test
+    fun onlyExplicitBlankLinesCreateParagraphBreaks() {
+        // A single newline, and even a whitespace-only line, are soft wraps inside one paragraph.
+        assertEquals("one two three", normalizeShareBody("one\ntwo\nthree"))
+        assertEquals("one two three", normalizeShareBody("one\n   \ntwo\nthree"))
+        assertEquals("one\n\ntwo three", normalizeShareBody("one\n\ntwo\nthree"))
+        assertEquals("one\n\ntwo", normalizeShareBody("one\n\n\n\ntwo"))
+    }
+
+    @Test
+    fun sentencesInsideOneParagraphNeverBecomeSeparateBlocks() {
+        val paragraph = "Day-to-day discrimination still happens, just in different forms. " +
+            "Reading about past movements made me happy. I recommend this book to anyone " +
+            "who wants to understand what the movement is actually about."
+        val plan = planForBody(StoryCardKind.Finished, paragraph)
+
+        assertTrue("the paragraph did not fit one card", plan.fitsOneCard)
+        assertEquals(1, plan.slides.first().blocks.size)
+        assertEquals(1, plan.slides.first().paragraphs.size)
+        assertEquals(paragraph, plan.normalizedText)
+    }
+
+    @Test
+    fun anOversizedParagraphKeepsContinuousSpacingWhenItSplits() {
+        val oneParagraph = textOf(400, 1)
+        val plan = planForBody(StoryCardKind.Finished, oneParagraph)
+
+        assertTrue(plan.isPaginated)
+        plan.slides.forEach { slide ->
+            slide.blocks.forEachIndexed { index, block ->
+                if (index > 0) assertFalse("a sentence split drew a paragraph gap", block.gapBefore)
+            }
+            assertFalse("a slide invented a blank line", slide.text.contains("\n\n"))
+        }
+    }
+
+    @Test
+    fun theAccentBarSpansTheWholeLabelAndTextBlock() {
+        val text = textOf(140, 3)
+        val plan = planForBody(StoryCardKind.Finished, text)
+        val layout = storyLayout(StoryCardKind.Finished, tier = plan.tier)
+        val body = requireNotNull(layout.body)
+        val label = requireNotNull(layout.reviewLabel)
+        val height = shareSlideContentHeight(plan.slides.first(), plan.typography)
+        val textTop = shareCenteredTop(body, height)
+        val textBottom = textTop + height
+
+        assertTrue("text overflowed the body", textBottom <= body.bottom + 0.01f)
+        assertTrue("text started above the body", textTop >= body.top - 0.01f)
+        assertTrue("rail would stop before the last line", textBottom > label.bottom)
+        assertTrue("rail did not cover the label and text", textBottom - label.top > label.height * 1.5f)
+    }
+
+    @Test
+    fun shortEntriesSitCentredWithEvenTopAndBottomMargins() {
+        val plan = planForBody(StoryCardKind.Finished, textOf(30))
+        val layout = storyLayout(StoryCardKind.Finished, tier = plan.tier)
+        val body = requireNotNull(layout.body)
+        val height = shareSlideContentHeight(plan.slides.first(), plan.typography)
+        val top = shareCenteredTop(body, height)
+        val topMargin = top - body.top
+        val bottomMargin = body.bottom - (top + height)
+
+        assertTrue("text did not move down from the top edge", topMargin > 0f)
+        assertEquals(topMargin, bottomMargin, 1f)
+    }
+
+    @Test
     fun everyTierKeepsTheLongestComfortableEntryOnOneCard() {
         ShareSlideTier.entries.forEach { tier ->
             val size = when (tier) {

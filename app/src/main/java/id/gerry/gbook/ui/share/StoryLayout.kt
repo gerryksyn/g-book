@@ -292,13 +292,9 @@ private const val ContentRight = ShareSafeZone.Right - ShareCardPad
 private const val ContentTop = ShareCardTop + ShareCardPad
 private const val ContentBottom = ShareCardBottom - ShareCardFootPad
 
-/** Cover sizes per template. Progress keeps the tallest cover, the finished card trades cover for review. */
+/** The progress card keeps its hero cover; review and quote covers come from their tier profile. */
 private const val ProgressCoverWidth = 320f
 private const val ProgressCoverHeight = 460f
-private const val FinishedCoverWidth = 300f
-private const val FinishedCoverHeight = 420f
-private const val QuoteCoverWidth = 260f
-private const val QuoteCoverHeight = 368f
 
 /** Type sizes. Named here so the preview and the PNG cannot disagree. */
 private const val ProgressPercentSize = 124f
@@ -325,15 +321,16 @@ private const val AuthorSize = 32f
  * blocks around it.
  */
 /**
- * Header spacing for the review card. Short is the original hero layout; longer entries trade
- * cover height and label gaps for reading room. Long moves the cover beside the identity block,
- * which is the only way a 200+ word review can stay legible on one 9:16 card.
+ * Header spacing for the review card. Every tier uses the same centred stack: cover, compact
+ * FINISHED pill, stars, title and author. Longer entries only scale the cover down and tighten
+ * the gaps, so the header never becomes a lopsided two-column layout.
  */
 private data class FinishedProfile(
     val coverWidth: Float,
     val coverHeight: Float,
-    val badgeGap: Float,
+    val badgeWidth: Float,
     val badgeHeight: Float,
+    val badgeGap: Float,
     val ratingGap: Float,
     val ratingHeight: Float,
     val ratedTitleGap: Float,
@@ -342,27 +339,31 @@ private data class FinishedProfile(
     val authorHeight: Float,
     val labelGap: Float,
     val labelHeight: Float,
-    val inlineCover: Boolean,
     val titleSize: Float,
     val authorSize: Float
 )
 
 private fun finishedProfile(tier: ShareSlideTier): FinishedProfile = when (tier) {
     ShareSlideTier.Short -> FinishedProfile(
-        300f, 420f, 28f, 56f, 18f, 48f, 102f, 36f, 120f, 38f, 38f, 38f, false, 46f, 32f
+        300f, 420f, 200f, 56f, 28f, 18f, 48f, 102f, 36f, 120f, 38f, 38f, 38f, 46f, 32f
     )
     ShareSlideTier.Medium -> FinishedProfile(
-        240f, 280f, 18f, 48f, 12f, 40f, 62f, 24f, 88f, 36f, 22f, 32f, false, 42f, 28f
+        220f, 300f, 190f, 48f, 18f, 12f, 40f, 82f, 28f, 88f, 36f, 22f, 32f, 42f, 28f
     )
     ShareSlideTier.Long -> FinishedProfile(
-        150f, 170f, 8f, 40f, 8f, 32f, 44f, 18f, 56f, 28f, 10f, 22f, true, 34f, 24f
+        140f, 190f, 180f, 40f, 8f, 8f, 32f, 44f, 18f, 50f, 26f, 6f, 20f, 34f, 24f
     )
 }
 
-/** Equivalent spacing profile for the quote card's editorial header. */
+/** Centred header for the quote card. The reading metadata follows the cover, not a side column. */
 private data class QuoteProfile(
     val coverWidth: Float,
     val coverHeight: Float,
+    val metaWidth: Float,
+    val percentHeight: Float,
+    val statusHeight: Float,
+    val barHeight: Float,
+    val metaGap: Float,
     val dividerGap: Float,
     val bodyGap: Float,
     val footerOffset: Float,
@@ -373,9 +374,15 @@ private data class QuoteProfile(
 )
 
 private fun quoteProfile(tier: ShareSlideTier): QuoteProfile = when (tier) {
-    ShareSlideTier.Short -> QuoteProfile(260f, 368f, 40f, 40f, 136f, 40f, 76f, 52f, 38f)
-    ShareSlideTier.Medium -> QuoteProfile(220f, 280f, 28f, 28f, 124f, 32f, 66f, 46f, 34f)
-    ShareSlideTier.Long -> QuoteProfile(150f, 200f, 20f, 20f, 112f, 24f, 58f, 42f, 30f)
+    ShareSlideTier.Short -> QuoteProfile(
+        240f, 190f, 420f, 118f, 40f, 30f, 20f, 20f, 24f, 136f, 40f, 76f, 52f, 38f
+    )
+    ShareSlideTier.Medium -> QuoteProfile(
+        220f, 150f, 380f, 100f, 36f, 28f, 16f, 16f, 20f, 124f, 32f, 66f, 46f, 34f
+    )
+    ShareSlideTier.Long -> QuoteProfile(
+        180f, 120f, 340f, 64f, 28f, 20f, 8f, 8f, 8f, 108f, 16f, 58f, 42f, 30f
+    )
 }
 
 /**
@@ -460,40 +467,39 @@ internal fun storyLayout(
 
         StoryCardKind.Finished -> {
             val p = finishedProfile(tier)
-            val coverLeft = if (p.inlineCover) ContentLeft else (ShareCanvasWidth - p.coverWidth) / 2f
+            val coverLeft = (ShareCanvasWidth - p.coverWidth) / 2f
             val cover = StoryBox(
                 left = coverLeft,
                 top = ContentTop,
                 right = coverLeft + p.coverWidth,
                 bottom = ContentTop + p.coverHeight
             )
-            // In the long layout the identity block sits beside the cover, exactly as it does on
-            // the quote card. Metadata stays full width on the shorter layouts.
-            val metaLeft = if (p.inlineCover) cover.right + 24f else ContentLeft
+            // The pill wraps only its own text. It is centred on the canvas, never stretched to
+            // the width of the card or of an invisible side column.
+            val badgeLeft = (ShareCanvasWidth - p.badgeWidth) / 2f
             val badge = StoryBox(
-                left = if (p.inlineCover) metaLeft else cover.left + 20f,
+                left = badgeLeft,
                 top = cover.bottom + p.badgeGap,
-                right = if (p.inlineCover) ContentRight else cover.right - 20f,
+                right = badgeLeft + p.badgeWidth,
                 bottom = cover.bottom + p.badgeGap + p.badgeHeight
             )
             val rating = if (rated) {
                 StoryBox(
-                    metaLeft,
+                    ContentLeft,
                     badge.bottom + p.ratingGap,
                     ContentRight,
                     badge.bottom + p.ratingGap + p.ratingHeight
                 )
             } else null
             val titleTop = badge.bottom + if (rated) p.ratedTitleGap else p.plainTitleGap
-            val title = StoryBox(metaLeft, titleTop, ContentRight, titleTop + p.titleHeight)
+            val title = StoryBox(ContentLeft, titleTop, ContentRight, titleTop + p.titleHeight)
             val author = StoryBox(
-                metaLeft,
+                ContentLeft,
                 title.bottom + 8f,
                 ContentRight,
                 title.bottom + 8f + p.authorHeight
             )
-            val headerBottom = maxOf(cover.bottom, author.bottom)
-            val labelTop = headerBottom + p.labelGap
+            val labelTop = author.bottom + p.labelGap
             val reviewLabel = StoryBox(ContentLeft, labelTop, ContentRight, labelTop + p.labelHeight)
             // The review owns every pixel left above the safe bottom.
             val body = StoryBox(ContentLeft, reviewLabel.bottom + 8f, ContentRight, ContentBottom)
@@ -527,26 +533,22 @@ internal fun storyLayout(
 
         StoryCardKind.Quote -> {
             val q = quoteProfile(tier)
+            val coverLeft = (ShareCanvasWidth - q.coverWidth) / 2f
             val cover = StoryBox(
-                left = ContentLeft,
+                left = coverLeft,
                 top = ContentTop,
-                right = ContentLeft + q.coverWidth,
+                right = coverLeft + q.coverWidth,
                 bottom = ContentTop + q.coverHeight
             )
-            val metaLeft = cover.right + 44f
-            val percentTop = cover.top + 34f
-            val percent = StoryBox(metaLeft, percentTop, ContentRight, percentTop + 118f)
-            val status = StoryBox(metaLeft, percent.bottom, ContentRight, percent.bottom + 40f)
-            val barTop = status.bottom + 26f
-            val bar = StoryBox(metaLeft, barTop, ContentRight, barTop + 30f)
+            val metaLeft = (ShareCanvasWidth - q.metaWidth) / 2f
+            val metaRight = metaLeft + q.metaWidth
+            val percentTop = cover.bottom + q.metaGap
+            val percent = StoryBox(metaLeft, percentTop, metaRight, percentTop + q.percentHeight)
+            val status = StoryBox(metaLeft, percent.bottom, metaRight, percent.bottom + q.statusHeight)
+            val barTop = status.bottom + 10f
+            val bar = StoryBox(metaLeft, barTop, metaRight, barTop + q.barHeight)
             val chapterBox = if (chapter) {
-                val top = bar.bottom + 12f
-                StoryBox(
-                    metaLeft,
-                    top,
-                    ContentRight,
-                    (top + ChapterBandHeight).coerceAtMost(cover.bottom - 4f)
-                )
+                StoryBox(metaLeft, bar.bottom + 12f, metaRight, bar.bottom + 12f + ChapterBandHeight)
             } else null
             val titleTop = ContentBottom - q.footerOffset
             val title = StoryBox(ContentLeft, titleTop, ContentRight, titleTop + q.titleHeight)
@@ -556,7 +558,8 @@ internal fun storyLayout(
                 ContentRight,
                 ContentBottom - q.authorOffset + q.authorHeight
             )
-            val dividerY = cover.bottom + q.dividerGap
+            val headerBottom = chapterBox?.bottom ?: bar.bottom
+            val dividerY = headerBottom + q.dividerGap
             val body = StoryBox(
                 ContentLeft,
                 dividerY + q.bodyGap,

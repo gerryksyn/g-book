@@ -46,39 +46,25 @@ internal data class ShareTypography(
 internal fun shareTypography(charCount: Int): ShareTypography = when {
     charCount <= 260 -> ShareTypography(ShareSlideTier.Short, 18f, 36f, 49f, 22f)
     charCount <= 650 -> ShareTypography(ShareSlideTier.Medium, 15.5f, 31f, 42f, 17f)
-    else -> ShareTypography(ShareSlideTier.Long, 13f, 26f, 34f, 8f)
+    else -> ShareTypography(ShareSlideTier.Long, 13f, 26f, 34f, 6f)
 }
 
 /**
  * Joins single line breaks inside a paragraph and keeps intentional paragraph breaks.
  *
  * A review typed into a phone keyboard and a quote copied out of the reader both arrive with
- * hard newlines. A single newline is a soft wrap in the source and must read as a space; a blank
- * line is a real paragraph break and is kept as exactly one `\n\n`. Carriage returns, stray
- * spaces on a line and runs of blank lines are normalized away.
+ * hard newlines. Only an explicit blank line in the source, written as `\n\n`, is a paragraph
+ * break. Every other newline is a soft wrap and reads as a space, including a line that contains
+ * only spaces. Carriage returns and stray spaces on a line are normalized away.
  */
-internal fun normalizeShareBody(raw: String): String {
-    val lines = raw.replace("\r\n", "\n").replace('\r', '\n')
-        .lines().map { it.trim() }
-    val paragraphs = mutableListOf<String>()
-    val current = StringBuilder()
-    fun flush() {
-        if (current.isNotBlank()) {
-            paragraphs += current.toString().trim()
-            current.clear()
+internal fun normalizeShareBody(raw: String): String =
+    raw.replace("\r\n", "\n").replace('\r', '\n')
+        .split("\n\n")
+        .map { chunk ->
+            chunk.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
         }
-    }
-    lines.forEach { line ->
-        if (line.isEmpty()) {
-            flush()
-        } else {
-            if (current.isNotEmpty()) current.append(' ')
-            current.append(line)
-        }
-    }
-    flush()
-    return paragraphs.joinToString("\n\n")
-}
+        .filter { it.isNotEmpty() }
+        .joinToString("\n\n")
 
 /**
  * Cleans author metadata for a card footer.
@@ -127,20 +113,54 @@ internal fun wrapShareParagraph(paragraph: String, textSize: Float, maxWidth: Fl
     return lines
 }
 
-/** One card of a paginated review or quote. [paragraphs] holds wrapped lines per paragraph. */
+/**
+ * A run of wrapped lines that belongs together.
+ *
+ * [gapBefore] is true only when the source text had an explicit `\n\n` before this block. A block
+ * split out of a long paragraph at a sentence boundary carries false, so the renderer never draws
+ * a paragraph gap in the middle of one the reader wrote as a single paragraph.
+ */
+internal data class ShareTextBlock(val lines: List<String>, val gapBefore: Boolean)
+
+/** One card of a paginated review or quote. */
 internal data class ShareSlide(
     val index: Int,
     val total: Int,
-    val paragraphs: List<List<String>>
+    val blocks: List<ShareTextBlock>
 ) {
-    val lineCount: Int get() = paragraphs.sumOf { it.size }
+    /** Wrapped lines per block, kept for tests and for callers that only need the text. */
+    val paragraphs: List<List<String>> get() = blocks.map { it.lines }
+    val lineCount: Int get() = blocks.sumOf { it.lines.size }
 
-    /** Flat text with one space between wrapped lines and a blank line between paragraphs. */
-    val text: String get() = paragraphs.joinToString("\n\n") { it.joinToString(" ") }
+    /** Flat text with a blank line only where the reader actually wrote one. */
+    val text: String get() = buildString {
+        blocks.forEachIndexed { index, block ->
+            if (index > 0) append(if (block.gapBefore) "\n\n" else " ")
+            append(block.lines.joinToString(" "))
+        }
+    }
 
     /** Page badge printed on cards that belong to a multi-slide set. */
     val badge: String get() = "$index / $total"
 }
+
+/** Exact ink height of a set of blocks, including only real paragraph gaps. */
+internal fun shareBlocksHeight(blocks: List<ShareTextBlock>, typography: ShareTypography): Float {
+    var height = 0f
+    blocks.forEachIndexed { index, block ->
+        if (index > 0 && block.gapBefore) height += typography.paragraphGap
+        height += block.lines.size * typography.lineHeight
+    }
+    return height
+}
+
+/** Exact ink height of a slide at its tier. */
+internal fun shareSlideContentHeight(slide: ShareSlide, typography: ShareTypography): Float =
+    shareBlocksHeight(slide.blocks, typography)
+
+/** Top of a short block inside a taller box, so short entries get even top and bottom margins. */
+internal fun shareCenteredTop(box: StoryBox, contentHeight: Float): Float =
+    box.top + ((box.height - contentHeight) / 2f).coerceAtLeast(0f)
 
 /** The complete pagination decision for one review or one quote. */
 internal data class ShareCardPlan(
@@ -180,48 +200,55 @@ internal fun planShareCards(
     val height = bodyHeight.coerceAtLeast(1f)
     val wordCount = body.split(Regex("\\s+")).count { it.isNotEmpty() }
 
-    // Each entry is the wrapped lines of one segment that is guaranteed to fit one card.
-    val segments = mutableListOf<List<String>>()
-    body.split("\n\n").filter { it.isNotBlank() }.forEach { paragraph ->
+    // Each segment is guaranteed to fit one card. Only the first piece of a real paragraph asks
+    // for a paragraph gap. Sentence-level pieces of an oversized paragraph read as continuous text.
+    val segments = mutableListOf<ShareTextBlock>()
+    body.split("\n\n").filter { it.isNotBlank() }.forEachIndexed { paragraphIndex, paragraph ->
+        val gapBefore = paragraphIndex > 0
         val whole = wrapShareParagraph(paragraph, typography.textSize, width)
         if (whole.size * typography.lineHeight <= height) {
-            segments += whole
+            segments += ShareTextBlock(whole, gapBefore)
         } else {
+            var firstPiece = true
             splitSentences(paragraph).forEach { sentence ->
                 val lines = wrapShareParagraph(sentence, typography.textSize, width)
-                if (lines.size * typography.lineHeight <= height) {
-                    segments += lines
+                val pieces = if (lines.size * typography.lineHeight <= height) {
+                    listOf(lines)
                 } else {
-                    chunkWords(sentence, typography, width, height).forEach { chunk ->
-                        segments += wrapShareParagraph(chunk, typography.textSize, width)
+                    chunkWords(sentence, typography, width, height).map {
+                        wrapShareParagraph(it, typography.textSize, width)
                     }
+                }
+                pieces.forEach { piece ->
+                    segments += ShareTextBlock(piece, gapBefore && firstPiece)
+                    firstPiece = false
                 }
             }
         }
     }
 
-    // Greedy packing with a paragraph gap between segments on the same slide.
-    val packed = mutableListOf<List<List<String>>>()
-    var current = mutableListOf<List<String>>()
+    // Greedy packing. A gap is charged only when the next block really is a new paragraph.
+    val packed = mutableListOf<List<ShareTextBlock>>()
+    var current = mutableListOf<ShareTextBlock>()
     var used = 0f
-    segments.forEach { lines ->
-        val segmentHeight = lines.size * typography.lineHeight
-        val gap = if (current.isEmpty()) 0f else typography.paragraphGap
+    segments.forEach { block ->
+        val segmentHeight = block.lines.size * typography.lineHeight
+        val gap = if (current.isNotEmpty() && block.gapBefore) typography.paragraphGap else 0f
         if (current.isNotEmpty() && used + gap + segmentHeight > height) {
             packed.add(current.toList())
             current = mutableListOf()
             used = 0f
         }
-        val actualGap = if (current.isEmpty()) 0f else typography.paragraphGap
-        current += lines
+        val actualGap = if (current.isNotEmpty() && block.gapBefore) typography.paragraphGap else 0f
+        current += block
         used += actualGap + segmentHeight
     }
     if (current.isNotEmpty()) packed.add(current.toList())
     if (packed.isEmpty()) packed.add(emptyList())
 
     val total = packed.size
-    val slides = packed.mapIndexed { i, paragraphs ->
-        ShareSlide(index = i + 1, total = total, paragraphs = paragraphs)
+    val slides = packed.mapIndexed { i, blocks ->
+        ShareSlide(index = i + 1, total = total, blocks = blocks)
     }
     return ShareCardPlan(
         tier = typography.tier,
