@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
@@ -120,6 +121,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
@@ -206,6 +208,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -426,6 +429,15 @@ internal fun ReaderScreen(
     // anywhere in another — it is never snapped to the TTS sentence. The old sentence-index
     // selection model is gone: it restricted the handles to whatever TTS had already spoken.
     var selection by remember(book.id) { mutableStateOf<TextSelection?>(null) }
+    // Bumped only when a new selection session starts. Handle drags must not restart the reveal
+    // effect on every frame, so the effect watches this rather than the selection object.
+    var selectionEpoch by remember(book.id) { mutableStateOf(0L) }
+    // True only while a teardrop is held. It locks list scrolling for that gesture alone; a drag
+    // anywhere else during quote mode still scrolls the book normally.
+    var draggingHandle by remember(book.id) { mutableStateOf(false) }
+    val dragController = remember(book.id) { SelectionDragController() }
+    val gestureExclusions = remember(book.id) { GestureExclusionRegistry() }
+
     // Non-observable map of laid-out paragraphs, used only inside pointer callbacks to translate
     // a touch position into a (paragraph, offset) pair. Keeping it out of Compose state avoids
     // recomposing the whole page on every layout pass.
@@ -458,12 +470,30 @@ internal fun ReaderScreen(
     val scope = rememberCoroutineScope()
     var scrollJob by remember { mutableStateOf<Job?>(null) }
     var readerViewport by remember { mutableStateOf(0f to 0f) }
+    var readerHorizontalViewport by remember(book.id) { mutableStateOf(0f to 0f) }
     // Measured chrome heights. The follower must never treat text under the top bar or behind the
     // floating player as readable space; those are exactly the places where the highlight used to
     // be clipped. The measurements change only when the chrome is shown or hidden, never per frame.
     var topChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
     var bottomChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
+    // The selection pill replaces the player bar. Measuring it separately matters: the old reader
+    // kept the player height and gave the selection pill no padding at all, so the bottom line
+    // and its end handle sat underneath the actions.
+    var selectionBarHeightPx by remember(book.id) { mutableStateOf(0f) }
     val density = LocalDensity.current
+    val selectionHandleTouchPx = with(density) { 56.dp.toPx() }
+    val selectionHandleRadiusPx = with(density) { 11.dp.toPx() }
+    val selectionGapPx = with(density) { 16.dp.toPx() }
+    val selectionEdgePx = with(density) { 96.dp.toPx() }
+    val selectionEdgeStepPx = with(density) { 18.dp.toPx() }
+    // While quote mode is active the bottom of the readable page is the top of the selection
+    // toolbar, not the old player bar. The extra clearance is one full handle plus a gap, so the
+    // last lines can be scrolled above the pill and the end teardrop stays reachable.
+    val activeBottomChromePx = if (selection != null) {
+        maxOf(selectionBarHeightPx, bottomChromeHeightPx) + selectionHandleTouchPx + selectionGapPx
+    } else {
+        bottomChromeHeightPx
+    }
     // The list's content padding and the follower's safe area come from ONE calculation. They used
     // to disagree: the list reserved 46dp at the top while the follower expected roughly 90dp. At
     // the start of a book there is no scrollable content above the first paragraph, so no amount of
@@ -471,7 +501,8 @@ internal fun ReaderScreen(
     val readerSafeArea = remember(
         readerViewport,
         topChromeHeightPx,
-        bottomChromeHeightPx,
+        activeBottomChromePx,
+        selection != null,
         chromeInsets,
         density
     ) {
@@ -480,7 +511,7 @@ internal fun ReaderScreen(
                 viewportTop = readerViewport.first,
                 viewportBottom = readerViewport.second,
                 topChromePx = topChromeHeightPx,
-                bottomChromePx = bottomChromeHeightPx,
+                bottomChromePx = activeBottomChromePx,
                 topFallbackPx = (chromeInsets.top + 80.dp).toPx(),
                 bottomFallbackPx = 96.dp.toPx(),
                 chromeGapPx = 16.dp.toPx(),
@@ -527,6 +558,8 @@ internal fun ReaderScreen(
         appContext.startService(intent)
         appContext.bindService(Intent(appContext, ReaderPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
         onDispose {
+            dragController.job?.cancel()
+            dragController.stepPx = 0f
             runCatching { service?.pause() }
             runCatching { appContext.unbindService(connection) }
             service = null
@@ -731,40 +764,54 @@ internal fun ReaderScreen(
         }
     }
 
-    // ---- Free-form quote selection (v0.7.5) ------------------------------------------
-    val selectionText: String = remember(selection, bookParagraphs) {
-        selection?.let { selectedText(it, bookParagraphs) }.orEmpty()
+    // ---- Free-form quote selection (v1.3.5) ------------------------------------------
+    // Scene breaks and empty paragraphs are real rows in the book but carry no words. Removing
+    // them here means a dragged quote reads as prose instead of a line of divider ornaments.
+    val quoteSkipParagraphs = remember(book.id, bookParagraphs.size, semantics) {
+        bookParagraphs.indices.filterTo(HashSet()) { para ->
+            semantics.styleAt(para) == ParagraphStyle.SCENE_BREAK || bookParagraphs[para].isBlank()
+        }
     }
+    // One string, one word count, one clipboard payload, one share payload. Nothing downstream
+    // re-slices the text, so the live count can never disagree with Copy or Share.
+    val selectionText: String = remember(selection, bookParagraphs, quoteSkipParagraphs) {
+        selection?.let { selectedText(it, bookParagraphs, quoteSkipParagraphs) }.orEmpty()
+    }
+    val selectionWordCount = remember(selectionText) { countWords(selectionText) }
 
     /** Long-press handler: select the sentence under the finger, then let handles refine it. */
     fun beginSelection(para: Int, charOffset: Int, paragraphSentences: List<IntRange>) {
         // A long-press is also an entry into quote mode, so it has to silence TTS for the same
-        // reason the Share button does — otherwise the highlight keeps moving the page.
+        // reason the Share button does, otherwise the highlight keeps moving the page.
         stopSpeechForQuote()
+        val paragraphLength = bookParagraphs.getOrNull(para)?.length ?: return
+        if (paragraphLength <= 0) return
         val range = paragraphSentences.firstOrNull { charOffset in it }
-            ?: paragraphSentences.minByOrNull {
-                kotlin.math.abs(it.first - charOffset)
-            }
-            ?: (0 until bookParagraphs[para].length.coerceAtLeast(1))
+            ?: paragraphSentences.minByOrNull { abs(it.first - charOffset) }
+            ?: (0 until paragraphLength)
         selection = TextSelection(
-            anchor = TextPoint(para, range.first),
-            focus = TextPoint(para, range.last + 1)
+            anchor = TextPoint(para, range.first.coerceIn(0, paragraphLength)),
+            focus = TextPoint(para, (range.last + 1).coerceIn(0, paragraphLength))
         )
+        selectionEpoch++
         haptics(HapticStyle.Handle)
     }
 
-    /** Seeds a selection from the sentence TTS is currently speaking, if any. */
+    /** Seeds a selection from the exact offsets of the sentence TTS is currently speaking. */
     fun seedSelectionFromTts(): Boolean {
         val active = playback.activeSentence.takeIf { playback.bookId == book.id && it >= 0 }
             ?: return false
         val sentence = sentenceIndex.sentences.getOrNull(active) ?: return false
         val text = bookParagraphs.getOrNull(sentence.paraIndex) ?: return false
-        val start = text.indexOf(sentence.text)
-        if (start < 0) return false
+        if (sentence.start < 0 || sentence.endExclusive <= sentence.start ||
+            sentence.endExclusive > text.length
+        ) return false
+        stopSpeechForQuote()
         selection = TextSelection(
-            anchor = TextPoint(sentence.paraIndex, start),
-            focus = TextPoint(sentence.paraIndex, start + sentence.text.length)
+            anchor = TextPoint(sentence.paraIndex, sentence.start),
+            focus = TextPoint(sentence.paraIndex, sentence.endExclusive)
         )
+        selectionEpoch++
         haptics(HapticStyle.Handle)
         return true
     }
@@ -776,16 +823,86 @@ internal fun ReaderScreen(
      */
     fun clearSelection() {
         selection = null
+        draggingHandle = false
+        dragController.stepPx = 0f
+        dragController.job?.cancel()
+        dragController.job = null
+    }
+
+    /**
+     * Bring both handles into the clear viewport with one bounded scroll. Called when quote mode
+     * starts and when a drag ends, never on every drag frame.
+     */
+    suspend fun revealSelectionHandles() {
+        val sel = selection ?: return
+        var start = paragraphGeometry.anchorFor(sel.start())
+        var end = paragraphGeometry.anchorFor(sel.end())
+        if (start == null || end == null) {
+            val missing = if (start == null) sel.start().para else sel.end().para
+            runCatching { listState.animateScrollToItem(readerRows.itemOfOrClamped(missing)) }
+            withFrameNanos {}
+            start = paragraphGeometry.anchorFor(sel.start())
+            end = paragraphGeometry.anchorFor(sel.end())
+        }
+        val first = start ?: return
+        val last = end ?: return
+        val touch = selectionHandleTouchPx
+        val delta = selectionRevealDelta(
+            start = handleBand(first.bottom, touch),
+            end = handleBand(last.bottom, touch),
+            safeTop = readerSafeArea.viewport.top,
+            safeBottom = readerSafeArea.viewport.bottom,
+            gapPx = selectionGapPx
+        )
+        if (delta != 0f) runCatching { listState.animateScrollBy(delta) }
+    }
+
+    LaunchedEffect(selectionEpoch) {
+        if (selectionEpoch == 0L || selection == null) return@LaunchedEffect
+        // Let the newly composed selection spans lay out before asking for their anchors.
+        withFrameNanos {}
+        revealSelectionHandles()
+    }
+
+    fun startHandleDrag() {
+        draggingHandle = true
+        dragController.stepPx = 0f
+    }
+
+    fun updateEdgeScroll(root: androidx.compose.ui.geometry.Offset) {
+        dragController.stepPx = selectionEdgeScrollStep(
+            fingerY = root.y,
+            safeTop = readerSafeArea.viewport.top,
+            safeBottom = readerSafeArea.viewport.bottom,
+            edgePx = selectionEdgePx,
+            maxStepPx = selectionEdgeStepPx
+        )
+        // One loop for the whole gesture. The old code launched a coroutine on every drag frame.
+        if (dragController.stepPx != 0f && dragController.job?.isActive != true) {
+            dragController.job = scope.launch {
+                while (isActive && dragController.stepPx != 0f) {
+                    runCatching { listState.scrollBy(dragController.stepPx) }
+                    delay(8L)
+                }
+            }
+        }
+    }
+
+    fun finishHandleDrag() {
+        dragController.stepPx = 0f
+        dragController.job?.cancel()
+        dragController.job = null
+        draggingHandle = false
+        scope.launch { revealSelectionHandles() }
     }
 
     fun shareSelectedQuote() {
-        val quote = selectionText.trim()
+        val quote = selectionText
         if (quote.isBlank()) return
         // Keep the last highlight with the book so a full archive can restore it. This is a
         // single string in the books JSON, not a second copy of the source text.
         store.saveQuote(book.id, quote)
-        val sel = selection ?: return
-        val start = sel.start()
+        val start = (selection ?: return).start()
         shareQuote(
             context = context,
             book = book,
@@ -802,32 +919,35 @@ internal fun ReaderScreen(
     }
 
     fun copySelectedQuote() {
-        val quote = selectionText.trim()
+        val quote = selectionText
         if (quote.isBlank()) return
         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
             as? android.content.ClipboardManager
-        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("G-Book quote", quote))
-        haptics(HapticStyle.Confirm)
-        Toast.makeText(context, "Quote copied", Toast.LENGTH_SHORT).show()
+        val copied = runCatching {
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("G-Book quote", quote))
+        }.isSuccess && clipboard != null
+        if (copied) {
+            haptics(HapticStyle.Confirm)
+            Toast.makeText(context, "Quote copied", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Could not copy quote", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Moves one endpoint of the selection to the text position under [root] in root space. */
     fun dragSelectionTo(isStartHandle: Boolean, root: androidx.compose.ui.geometry.Offset) {
+        // Edge scrolling continues over illustration rows even when no character can be resolved.
+        updateEdgeScroll(root)
         val hit = paragraphGeometry.textPointAt(root) ?: return
         val current = selection ?: return
-        val next = if (isStartHandle) current.copy(anchor = hit) else current.copy(focus = hit)
+        val next = current.moved(
+            handleIsStart = isStartHandle,
+            point = hit,
+            paragraphLength = { para -> bookParagraphs.getOrNull(para)?.length ?: 0 }
+        )
         if (next.start() != current.start() || next.end() != current.end()) {
             selection = next
         }
-        // Auto-scroll when the finger reaches the top or bottom edge, so a long passage can be
-        // selected in one continuous drag instead of fighting the viewport.
-        val edge = 96f
-        val delta = when {
-            root.y < readerViewport.first + edge -> -28f
-            root.y > readerViewport.second - edge -> 28f
-            else -> 0f
-        }
-        if (delta != 0f) scope.launch { runCatching { listState.scrollBy(delta) } }
     }
 
     fun gotoChapter(i: Int) {
@@ -1037,7 +1157,11 @@ internal fun ReaderScreen(
         )
     }
 
-    BackHandler(onBack = { exitToLibrary() })
+    // In quote mode Back leaves selection first, the same way X and Cancel do. It must not exit
+    // the book and discard the reader's position while they are adjusting a quote.
+    BackHandler(onBack = {
+        if (selection != null) clearSelection() else exitToLibrary()
+    })
 
     val latestPlayPause by rememberUpdatedState { playPause() }
     val latestNext by rememberUpdatedState { skipSentence(+1) }
@@ -1207,6 +1331,9 @@ internal fun ReaderScreen(
     Box(Modifier.fillMaxSize().background(paper)) {
         LazyColumn(
             state = listState,
+            // Locked only for the lifetime of a handle drag. Any other gesture in quote mode,
+            // including a fling to reposition the page, still scrolls the book freely.
+            userScrollEnabled = !draggingHandle,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -1217,6 +1344,7 @@ internal fun ReaderScreen(
                 .onGloballyPositioned { coordinates ->
                     val bounds = coordinates.boundsInRoot()
                     readerViewport = bounds.top to bounds.bottom
+                    readerHorizontalViewport = bounds.left to bounds.right
                 },
             contentPadding = readerContentPadding
         ) {
@@ -1231,7 +1359,11 @@ internal fun ReaderScreen(
                 contentType = { row -> if (row is ReaderRow.Text) "text" else "image" }
             ) { row ->
                 when (row) {
-                    is ReaderRow.Image -> InlineBookImage(row.image) { viewerImage = it }
+                    is ReaderRow.Image -> InlineBookImage(
+                        image = row.image,
+                        geometry = paragraphGeometry,
+                        rowKey = "image:${row.paragraph}:${row.ordinal}:${row.image.path}"
+                    ) { viewerImage = it }
                     is ReaderRow.Text -> {
                         val i = row.paragraph
                         val paraText = bookParagraphs.getOrNull(i).orEmpty()
@@ -1248,7 +1380,14 @@ internal fun ReaderScreen(
                             ink = ink,
                             captionInk = captionInk,
                             highlights = highlights,
-                            activeSentenceIndex = if (activePara == i) playback.activeSentence else -1,
+                            // Quote mode owns the highlight. Leaving the TTS range in place would
+                            // paint a second colour under the selection and make the visible span
+                            // disagree with the text that gets copied.
+                            activeSentenceIndex = if (selection == null && activePara == i) {
+                                playback.activeSentence
+                            } else {
+                                -1
+                            },
                             sentenceIndex = sentenceIndex,
                             paraLower = paragraphLower(i, sentenceIndex),
                             selectionRange = paragraphSelection,
@@ -1292,32 +1431,58 @@ internal fun ReaderScreen(
             }
         }
 
-        // Selection handles. They float above the text at the exact ends of the highlight and
-        // are the only way the user refines a selection, so they get a generous 56dp touch
-        // target even though the knob itself is small.
+        // Selection handles. They float at the exact ends of the highlight and get a 56dp touch
+        // target, but the whole target is clamped inside the clear viewport. A handle at offset
+        // zero is inset by its own head radius and never sits in the system back-swipe zone.
         selection?.let { sel ->
-            // Reading the scroll position here is deliberate: the anchors are computed from live
-            // layout geometry, so the handles must be recomputed whenever the page scrolls or
-            // they would be left behind at their old pixel positions.
+            // Reading the scroll position here is deliberate: the anchors come from live layout
+            // geometry, so they must be recomputed whenever the page scrolls.
             val scrollTick = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
             val startAnchor = remember(sel, scrollTick) { paragraphGeometry.anchorFor(sel.start()) }
             val endAnchor = remember(sel, scrollTick) { paragraphGeometry.anchorFor(sel.end()) }
+            val safe = readerSafeArea.viewport
+            val viewportLeft = readerHorizontalViewport.first
+            val viewportRight = readerHorizontalViewport.second
             if (startAnchor != null) {
-                SelectionHandle(
+                val placement = placeHandle(
                     anchorX = startAnchor.x,
                     anchorY = startAnchor.bottom,
-                    isStart = true,
+                    viewportLeft = viewportLeft,
+                    viewportTop = safe.top,
+                    viewportRight = viewportRight,
+                    viewportBottom = safe.bottom,
+                    touchSizePx = selectionHandleTouchPx,
+                    headRadiusPx = selectionHandleRadiusPx
+                )
+                SelectionHandle(
+                    placement = placement,
+                    exclusionKey = "quote-start",
+                    exclusions = gestureExclusions,
                     accent = accent,
-                    onDragTo = { root -> dragSelectionTo(true, root) }
+                    onDragStart = { startHandleDrag() },
+                    onDragTo = { root -> dragSelectionTo(true, root) },
+                    onDragEnd = { finishHandleDrag() }
                 )
             }
             if (endAnchor != null) {
-                SelectionHandle(
+                val placement = placeHandle(
                     anchorX = endAnchor.x,
                     anchorY = endAnchor.bottom,
-                    isStart = false,
+                    viewportLeft = viewportLeft,
+                    viewportTop = safe.top,
+                    viewportRight = viewportRight,
+                    viewportBottom = safe.bottom,
+                    touchSizePx = selectionHandleTouchPx,
+                    headRadiusPx = selectionHandleRadiusPx
+                )
+                SelectionHandle(
+                    placement = placement,
+                    exclusionKey = "quote-end",
+                    exclusions = gestureExclusions,
                     accent = accent,
-                    onDragTo = { root -> dragSelectionTo(false, root) }
+                    onDragStart = { startHandleDrag() },
+                    onDragTo = { root -> dragSelectionTo(false, root) },
+                    onDragEnd = { finishHandleDrag() }
                 )
             }
         }
@@ -1352,15 +1517,12 @@ internal fun ReaderScreen(
                 onExitQuote = { clearSelection() },
                 onShare = {
                     when {
-                        // A selection already exists — share exactly what is highlighted.
+                        // A selection already exists, so share exactly what is highlighted.
                         selection != null -> shareSelectedQuote()
                         // Otherwise pick up where TTS is, so the common case is one tap.
                         seedSelectionFromTts() -> {
-                            // Entering quote mode takes the screen over, so speech yields first.
-                            // Otherwise the highlight keeps advancing and auto-scrolling while the
-                            // reader is placing the handles, and the selection is dragged out from
-                            // under their finger.
-                            stopSpeechForQuote()
+                            // The seeding helper pauses speech itself, so every entry into quote
+                            // mode uses the same exact offsets and the same highlight.
                             Toast.makeText(
                                 context,
                                 "Drag the handles to adjust, then tap Share.",
@@ -1401,14 +1563,14 @@ internal fun ReaderScreen(
             visible = selection != null,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onGloballyPositioned { selectionBarHeightPx = it.size.height.toFloat() }
         ) {
             SelectionToolbar(
                 accent = accent,
                 chromeInsets = chromeInsets,
-                selectedWordCount = selectionText.trim()
-                    .split(Regex("\\s+"))
-                    .count { it.isNotBlank() },
+                selectedWordCount = selectionWordCount,
                 hasSelection = selectionText.isNotBlank(),
                 onShare = { shareSelectedQuote() },
                 onCopy = { copySelectedQuote() },
@@ -2406,7 +2568,12 @@ private val InlineImageMaxHeight = 460.dp
  * toggles the reader chrome.
  */
 @Composable
-private fun InlineBookImage(image: BookImage, onOpen: (BookImage) -> Unit) {
+private fun InlineBookImage(
+    image: BookImage,
+    geometry: ParagraphGeometry,
+    rowKey: String,
+    onOpen: (BookImage) -> Unit
+) {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val targetWidthPx = remember(configuration.screenWidthDp, density) {
@@ -2425,10 +2592,19 @@ private fun InlineBookImage(image: BookImage, onOpen: (BookImage) -> Unit) {
     // gets the warm wash, because dark line art would otherwise disappear into the black.
     val backdrop = IllustrationPalette.backdropArgb(image.hasTransparency)?.let { Color(it.toInt()) }
     val backdropModifier = if (backdrop != null) Modifier.background(backdrop) else Modifier
+    // A drag over an illustration must not be interpreted as a jump to the nearest text paragraph.
+    // Publishing the row band lets the geometry index hold the selection steady until text returns.
+    DisposableEffect(rowKey) {
+        onDispose { geometry.removeImageBand(rowKey) }
+    }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 10.dp)
+            .onGloballyPositioned { coordinates ->
+                val bounds = coordinates.boundsInRoot()
+                geometry.putImageBand(rowKey, bounds.top, bounds.bottom)
+            },
         contentAlignment = Alignment.Center
     ) {
         // One bounded calculation, shared with the JVM tests, so a lazy row never collapses to
@@ -2913,52 +3089,72 @@ private fun buildParagraphText(
     }
 }
 
-// ---- Free-form selection model ---------------------------------------------------
-
-/** A caret position in the book: which paragraph, and which character inside it. */
-private data class TextPoint(val para: Int, val offset: Int) : Comparable<TextPoint> {
-    override fun compareTo(other: TextPoint): Int =
-        if (para != other.para) para.compareTo(other.para) else offset.compareTo(other.offset)
-}
-
-/**
- * A free-form text selection.
- *
- * [anchor] is where the gesture started and stays put; [focus] is the end that moves when a
- * handle is dragged. Either may be the earlier one in the book, which is why [start] and [end]
- * exist rather than storing them directly — dragging a handle past the opposite one must keep
- * working instead of collapsing the selection.
- */
-private data class TextSelection(val anchor: TextPoint, val focus: TextPoint) {
-    fun start(): TextPoint = if (anchor <= focus) anchor else focus
-    fun end(): TextPoint = if (anchor <= focus) focus else anchor
-
-    /** The slice of this selection inside [para], or null when the selection misses it. */
-    fun rangeFor(para: Int, length: Int): IntRange? {
-        val first = start()
-        val last = end()
-        if (para < first.para || para > last.para) return null
-        val from = if (para == first.para) first.offset.coerceIn(0, length) else 0
-        val to = if (para == last.para) last.offset.coerceIn(0, length) else length
-        if (to <= from) return null
-        return from until to
-    }
-}
-
-/** Extracts the selected passage, joining paragraphs with a newline. */
-private fun selectedText(selection: TextSelection, paragraphs: List<String>): String {
-    val builder = StringBuilder()
-    for (para in selection.start().para..selection.end().para) {
-        val text = paragraphs.getOrNull(para) ?: continue
-        val range = selection.rangeFor(para, text.length) ?: continue
-        if (builder.isNotEmpty()) builder.append('\n')
-        builder.append(text.substring(range.first, range.last + 1))
-    }
-    return builder.toString()
-}
+// ---- Layout geometry for the free-form selection model ---------------------------
+// TextPoint, TextSelection and every pure selection helper live in SelectionMath.kt so the
+// gesture, the highlight, the word counter and Copy/Share can all be tested on the JVM.
 
 /** Root-space position of one end of a selection. */
 private data class HandleAnchor(val x: Float, val top: Float, val bottom: Float)
+
+/**
+ * Mutable state for one handle drag, deliberately kept out of Compose state.
+ *
+ * The edge step changes on pointer frames. Writing it to a MutableState would recompose the
+ * reader on every frame; a plain holder lets the single auto-scroll loop read the latest value.
+ */
+private class SelectionDragController {
+    var stepPx: Float = 0f
+    var job: Job? = null
+}
+
+/**
+ * System gesture exclusion rects for both handles.
+ *
+ * Compose 1.8 does not ship a Modifier.systemGestureExclusion in this build, so the same platform
+ * API is applied through the host View. Keeping both rects in one registry matters: writing the
+ * View property separately from each handle would let the second handle erase the first.
+ */
+private class GestureExclusionRegistry {
+    private val rects = LinkedHashMap<String, android.graphics.Rect>()
+
+    fun update(key: String, left: Int, top: Int, right: Int, bottom: Int, view: android.view.View) {
+        rects[key] = android.graphics.Rect(left, top, right, bottom)
+        apply(view)
+    }
+
+    fun remove(key: String, view: android.view.View) {
+        rects.remove(key)
+        apply(view)
+    }
+
+    private fun apply(view: android.view.View) {
+        if (Build.VERSION.SDK_INT < 29) return
+        view.systemGestureExclusionRects = rects.values.toList()
+    }
+}
+
+/** Publish one handle's touch target to the shared system gesture exclusion registry. */
+@Composable
+private fun Modifier.excludeSelectionGesture(
+    registry: GestureExclusionRegistry,
+    key: String
+): Modifier {
+    val view = LocalView.current
+    DisposableEffect(view, registry, key) {
+        onDispose { registry.remove(key, view) }
+    }
+    return this.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInRoot()
+        registry.update(
+            key = key,
+            left = bounds.left.roundToInt(),
+            top = bounds.top.roundToInt(),
+            right = bounds.right.roundToInt(),
+            bottom = bounds.bottom.roundToInt(),
+            view = view
+        )
+    }
+}
 
 /**
  * Live index of the paragraphs the LazyColumn currently has laid out.
@@ -2981,11 +3177,20 @@ private class ParagraphGeometry {
         val layout: TextLayoutResult
     )
 
+    private class ImageBand(val top: Float, val bottom: Float)
+
     private val entries = HashMap<Int, Entry>()
+    private val imageBands = HashMap<String, ImageBand>()
 
     fun put(entry: Entry) { entries[entry.index] = entry }
 
     fun remove(index: Int) { entries.remove(index) }
+
+    fun putImageBand(key: String, top: Float, bottom: Float) {
+        imageBands[key] = ImageBand(top, bottom)
+    }
+
+    fun removeImageBand(key: String) { imageBands.remove(key) }
 
     /**
      * Maps a root-space point to the nearest character. When the finger is between two rows, or
@@ -2994,19 +3199,27 @@ private class ParagraphGeometry {
      */
     fun textPointAt(root: androidx.compose.ui.geometry.Offset): TextPoint? {
         if (entries.isEmpty()) return null
-        // Prefer the paragraph whose vertical band actually contains the finger. Only when the
-        // finger is in the gutter between rows (or has left the text) do we fall back to the
-        // vertically closest one, so a handle dragged past the last line keeps moving instead of
-        // snapping back to whatever row happens to be tallest.
-        val containing = entries.values.filter {
-            root.y >= it.top - 2f && root.y <= it.top + it.height + 2f
+        // A drag across an illustration holds the last valid text point instead of jumping to a
+        // paragraph on the other side of the plate. No offsets are published for image rows.
+        for (band in imageBands.values) {
+            if (root.y >= band.top && root.y <= band.bottom) return null
         }
-        val entry = containing.minByOrNull { it.height }
-            ?: entries.values.minByOrNull { candidate ->
-                val clamped = root.y.coerceIn(candidate.top, candidate.top + candidate.height)
-                kotlin.math.abs(root.y - clamped)
+        // Prefer the shortest paragraph band containing the finger. Only in a gutter do we fall
+        // back to the vertically closest band. One loop, no per-frame collection allocations.
+        var containing: Entry? = null
+        var nearest: Entry? = null
+        var nearestDistance = Float.MAX_VALUE
+        for (entry in entries.values) {
+            val distance = abs(root.y - root.y.coerceIn(entry.top, entry.top + entry.height))
+            if (distance < nearestDistance) {
+                nearestDistance = distance
+                nearest = entry
             }
-            ?: return null
+            if (root.y >= entry.top - 2f && root.y <= entry.top + entry.height + 2f) {
+                if (containing == null || entry.height < containing.height) containing = entry
+            }
+        }
+        val entry = containing ?: nearest ?: return null
         val x = (root.x - entry.left).coerceIn(0f, entry.width)
         val y = (root.y - entry.top).coerceIn(0f, entry.height)
         val offset = entry.layout
@@ -3032,62 +3245,83 @@ private class ParagraphGeometry {
 }
 
 /**
- * One draggable selection handle.
+ * One draggable selection teardrop.
  *
- * The visible knob is small but the touch target is 56dp, because a handle that is hard to grab
- * is worse than no handle at all. Drag positions are accumulated as deltas from the point where
- * the drag started: the knob moves under the finger while dragging, so reading its live position
- * each frame would feed back into itself and make the handle jitter or run away.
+ * The touch target is 56dp and the visible head is deliberately small. [placement] has already
+ * clamped both into the clear viewport, so a handle at the left edge cannot be cut off or start
+ * Android's edge-back gesture. Drag positions accumulate from the gesture origin: reading the
+ * live handle position each frame would feed back into itself and make the handle run away.
+ *
+ * The Path is created once and rewound on each draw. No object is allocated per drag frame.
  */
 @Composable
 private fun SelectionHandle(
-    anchorX: Float,
-    anchorY: Float,
-    isStart: Boolean,
+    placement: HandlePlacement,
+    exclusionKey: String,
+    exclusions: GestureExclusionRegistry,
     accent: Color,
-    onDragTo: (androidx.compose.ui.geometry.Offset) -> Unit
+    onDragStart: () -> Unit,
+    onDragTo: (androidx.compose.ui.geometry.Offset) -> Unit,
+    onDragEnd: () -> Unit
 ) {
     val density = LocalDensity.current
     val haptics = rememberHaptics()
-    val touchSize = 56.dp
-    val touchPx = with(density) { touchSize.toPx() }
-    var boxOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    var dragOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    var dragTotal by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val topLeft = androidx.compose.ui.geometry.Offset(
-        anchorX - touchPx / 2f,
-        anchorY - touchPx / 4f
-    )
+    val touchSize = with(density) { placement.size.toDp() }
+    val outlineWidth = with(density) { 1.5.dp.toPx() }
+    val outline = Color.White.copy(alpha = 0.88f)
+    val path = remember { Path() }
+    val latestPlacement = rememberUpdatedState(placement)
+    val latestDragStart = rememberUpdatedState(onDragStart)
+    val latestDragTo = rememberUpdatedState(onDragTo)
+    val latestDragEnd = rememberUpdatedState(onDragEnd)
 
     Box(
         modifier = Modifier
-            .offset { androidx.compose.ui.unit.IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()) }
+            .offset { IntOffset(placement.left.roundToInt(), placement.top.roundToInt()) }
             .size(touchSize)
-            .onGloballyPositioned {
-                boxOrigin = it.boundsInRoot().topLeft
-            }
-            .pointerInput(isStart, accent) {
+            // API 29 and above keeps the system gesture away from the whole touch target. On
+            // older versions the helper is a no-op, but the clamp still keeps the handle clear.
+            .excludeSelectionGesture(exclusions, exclusionKey)
+            .pointerInput(Unit) {
+                var dragOrigin = Offset.Zero
+                var dragTotal = Offset.Zero
                 detectDragGestures(
                     onDragStart = { local ->
-                        dragOrigin = boxOrigin + local
-                        dragTotal = androidx.compose.ui.geometry.Offset.Zero
+                        val box = latestPlacement.value
+                        dragOrigin = Offset(box.left, box.top) + local
+                        dragTotal = Offset.Zero
                         haptics(HapticStyle.Handle)
+                        latestDragStart.value()
                     },
                     onDrag = { change, delta ->
                         change.consume()
                         dragTotal += delta
-                        onDragTo(dragOrigin + dragTotal)
-                    }
+                        latestDragTo.value(dragOrigin + dragTotal)
+                    },
+                    onDragEnd = { latestDragEnd.value() },
+                    onDragCancel = { latestDragEnd.value() }
                 )
-            },
-        contentAlignment = Alignment.Center
+            }
     ) {
-        Box(
-            Modifier
-                .size(26.dp)
-                .background(accent, CircleShape)
-                .border(2.dp, Color.White.copy(alpha = 0.9f), CircleShape)
-        )
+        Canvas(Modifier.matchParentSize()) {
+            val radius = placement.headRadius
+            val tailHalf = radius * 0.42f
+            path.rewind()
+            path.addOval(
+                Rect(
+                    left = placement.centerX - radius,
+                    top = placement.centerY - radius,
+                    right = placement.centerX + radius,
+                    bottom = placement.centerY + radius
+                )
+            )
+            path.moveTo(placement.centerX - tailHalf, placement.centerY + radius * 0.62f)
+            path.lineTo(placement.tipX, placement.tipY)
+            path.lineTo(placement.centerX + tailHalf, placement.centerY + radius * 0.62f)
+            path.close()
+            drawPath(path, accent)
+            drawPath(path, outline, style = Stroke(outlineWidth))
+        }
     }
 }
 
