@@ -39,6 +39,7 @@ import id.gerry.gbook.Book
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.rememberLightHapticAction
+import id.gerry.gbook.ui.share.AndroidTextMeasurer
 import id.gerry.gbook.ui.share.StoryCardKind
 import id.gerry.gbook.ui.share.planForBody
 import id.gerry.gbook.ui.share.reviewFooterAction
@@ -66,11 +67,20 @@ internal fun ReviewSheet(
     var rating by remember { mutableStateOf(book.rating) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val footer = reviewFooterAction(rating != null, reviewText.isNotBlank())
-    val fitLabel = remember(reviewText, rating) {
+    val fitLabel = remember(reviewText, rating, book.title, book.author) {
         if (reviewText.isBlank()) {
             ""
         } else {
-            planForBody(StoryCardKind.Finished, reviewText, rating != null).statusLabel
+            // The exact Paint-backed planner the exporter uses: same title/author header height,
+            // same measured line wraps, same card count.
+            planForBody(
+                kind = StoryCardKind.Finished,
+                text = reviewText,
+                rated = rating != null,
+                title = book.title,
+                author = book.author,
+                measurer = AndroidTextMeasurer
+            ).statusLabel
         }
     }
 

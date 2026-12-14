@@ -192,6 +192,7 @@ import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHaptics
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.model.TtsSettings
+import id.gerry.gbook.ui.share.AndroidTextMeasurer
 import id.gerry.gbook.ui.share.StoryCardKind
 import id.gerry.gbook.ui.share.planForBody
 import id.gerry.gbook.ui.share.shareQuote
@@ -784,8 +785,19 @@ internal fun ReaderScreen(
     val selectionWordCount = remember(selectionText) { countWords(selectionText) }
     // The same planner the exporter uses decides whether this selection needs more than one card.
     // Pure JVM math, so it adds no work to the rendering pipeline while the handles move.
-    val selectionFitLabel = remember(selectionText) {
-        if (selectionText.isBlank()) "" else planForBody(StoryCardKind.Quote, selectionText).statusLabel
+    val selectionFitLabel = remember(selectionText, book.title, book.author) {
+        if (selectionText.isBlank()) {
+            ""
+        } else {
+            // Same Paint-backed planner as the quote exporter, including the header height.
+            planForBody(
+                kind = StoryCardKind.Quote,
+                text = selectionText,
+                title = book.title,
+                author = book.author,
+                measurer = AndroidTextMeasurer
+            ).statusLabel
+        }
     }
 
     /** Long-press handler: select the sentence under the finger, then let handles refine it. */

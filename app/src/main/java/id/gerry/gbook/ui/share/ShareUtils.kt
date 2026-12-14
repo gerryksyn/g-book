@@ -16,6 +16,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.text.TextPaint
 import androidx.core.content.FileProvider
 import id.gerry.gbook.Book
 import id.gerry.gbook.CoverImageLoader
@@ -53,13 +54,48 @@ private const val HEIGHT = ShareCanvasHeight
  * Resolution the cover is decoded at.
  *
  * The cover is used twice on the card: once as the full-bleed background wash, cropped and drawn
- * behind a heavy scrim, and once as the hero artwork at 300 to 320px wide. 900px covers the hero
- * case crisply without decoding the original (often 1600x2400, about 15 MB) on the share path.
+ * behind a heavy scrim, and once as the hero artwork at 210x315. 900px covers the hero case
+ * crisply without decoding the original (often 1600x2400, about 15 MB) on the share path.
  */
 private const val HERO_COVER_TARGET_PX = 900
 
-/** Inset for the review's accent rail, subtracted from the measured body width. */
-private const val ReviewBodyInset = 30f
+/** The preview draws at full story resolution so it is the same bitmap the export produces. */
+private const val PREVIEW_COVER_TARGET_PX = 900
+
+/**
+ * The one measurer the app uses for card layout.
+ *
+ * It measures with the same `TextPaint` the renderer draws with: serif, the same weight and
+ * slant, the same size. Every card string is serif so one measurer covers the whole card. The
+ * four faces are cached and the paint is only retargeted when the size actually changes, which
+ * keeps a full plan down to a few hundred cheap `measureText` calls.
+ *
+ * Synchronised because the exporter plans off the main thread while the live fit label in the
+ * review sheet and the quote toolbar plans on it.
+ */
+internal object AndroidTextMeasurer : TextWidthMeasurer {
+    private val paints = arrayOfNulls<TextPaint>(4)
+
+    @Synchronized
+    override fun measure(text: String, textSizePx: Float, bold: Boolean, italic: Boolean): Float {
+        val index = (if (bold) 2 else 0) + (if (italic) 1 else 0)
+        var paint = paints[index]
+        if (paint == null) {
+            val style = when {
+                bold && italic -> Typeface.BOLD_ITALIC
+                bold -> Typeface.BOLD
+                italic -> Typeface.ITALIC
+                else -> Typeface.NORMAL
+            }
+            paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(Typeface.SERIF, style)
+            }
+            paints[index] = paint
+        }
+        if (paint.textSize != textSizePx) paint.textSize = textSizePx
+        return paint.measureText(text)
+    }
+}
 
 /**
  * Renders a review as one or more numbered story cards.
@@ -81,7 +117,14 @@ internal fun renderReviewCards(context: Context, book: Book, review: String? = n
             renderStoryCard(context, book, StoryCardKind.Finished, progress)
         )
     }
-    val plan = planForBody(StoryCardKind.Finished, text, finishedStoryRating(book) != null)
+    val plan = planForBody(
+        kind = StoryCardKind.Finished,
+        text = text,
+        rated = finishedStoryRating(book) != null,
+        title = book.title,
+        author = book.author,
+        measurer = AndroidTextMeasurer
+    )
     return plan.slides.mapNotNull { slide ->
         renderStoryCard(context, book, StoryCardKind.Finished, progress, plan to slide)
     }
@@ -91,36 +134,54 @@ internal fun renderReviewCards(context: Context, book: Book, review: String? = n
  * Builds the pagination plan against the *real* body box of the chosen tier.
  *
  * [storyLayout] owns the geometry and [planShareCards] owns the text; neither can invent a line
- * count the other disagrees with. The Compose preview calls this same helper, which is why what
- * the reader sees is the exact set of lines the exported PNG draws.
+ * count the other disagrees with. The Compose preview and the live fit labels call this same
+ * helper, which is why what the reader sees is the exact set of lines the exported PNG draws.
  *
- * Each tier is judged against its own card. A tier with a bigger cover offers a shorter body, so
- * testing a step against another tier's box would pick a size that then overflows the card it is
- * actually drawn on.
+ * Each tier is judged against its own card. The card's header height depends on the wrapped
+ * title and author, so those strings and the [measurer] are part of the geometry: a long title
+ * can push the body box down and make a tier that looked fine with a short title overflow.
+ *
+ * v1.4.0 measures every candidate wrap with [measurer] (the real Paint in the app) and subtracts
+ * [shareSafetyMargin] from the column, so a line accepted here cannot overhang the card's right
+ * edge when drawn. Reviews are italic serif; quotes are upright.
  */
 internal fun planForBody(
     kind: StoryCardKind,
     text: String,
     rated: Boolean = false,
-    chapter: Boolean = false
+    chapter: Boolean = false,
+    title: String = "Untitled",
+    author: String = "Unknown author",
+    measurer: TextWidthMeasurer = MetricTextMeasurer
 ): ShareCardPlan {
     val body = normalizeShareBody(text)
-    val inset = if (kind == StoryCardKind.Finished) ReviewBodyInset else 0f
+    val italic = kind == StoryCardKind.Finished
+    val box = shareBodyBox(kind, rated, chapter, title, author, measurer)
     val tier = ShareSlideTier.entries.firstOrNull { candidate ->
-        val box = shareBodyBox(kind, rated, chapter, candidate)
         val typography = shareTypography(candidate)
-        shareBlocksHeight(wrapShareBody(body, typography, box.width - inset), typography) <= box.height
+        val width = box.width - shareSafetyMargin(typography.textSize, italic)
+        shareBlocksHeight(wrapShareBody(body, typography, width, measurer, italic = italic), typography) <= box.height
     } ?: ShareSlideTier.Long
-    val box = shareBodyBox(kind, rated, chapter, tier)
-    return planShareCards(text, box.width - inset, box.height, tier)
+    val typography = shareTypography(tier)
+    val width = box.width - shareSafetyMargin(typography.textSize, italic)
+    return planShareCards(
+        rawText = text,
+        bodyWidth = width,
+        bodyHeight = box.height,
+        measurer = measurer,
+        tier = tier,
+        italic = italic
+    )
 }
 
 /**
  * The layout for one card, built from the book, the progress and the slide being drawn.
  *
- * v1.3.9 routes the exporter and the preview through this single function so neither can build a
+ * The exporter and the preview both route through this single function so neither can build a
  * card whose height disagrees with the text it holds. When [plan] and [slide] are present the
- * card hugs their measured height; otherwise it reports the tallest box available.
+ * card hugs their measured height; otherwise it reports the tallest box available. A finished
+ * card with no review has no body at all, which is what collapses the divider, the MY REVIEW
+ * label and the accent rail instead of leaving them floating over an empty section.
  */
 internal fun storyLayoutFor(
     kind: StoryCardKind,
@@ -129,27 +190,37 @@ internal fun storyLayoutFor(
     plan: ShareCardPlan? = null,
     slide: ShareSlide? = null
 ): StoryLayout {
-    val contentHeight = if (plan != null && slide != null) {
-        shareSlideContentHeight(slide, plan.typography)
-    } else null
+    val hasSlide = plan != null && slide != null
+    val contentHeight = if (hasSlide) shareSlideContentHeight(slide!!, plan!!.typography) else null
+    val title = book.title.ifBlank { "Untitled" }
+    val author = book.author
     return when (kind) {
         StoryCardKind.Progress -> storyLayout(
             kind = kind,
-            chapter = storyChapterTitle(book, progress) != null
+            chapter = storyChapterTitle(book, progress) != null,
+            title = title,
+            author = author,
+            measurer = AndroidTextMeasurer
         )
         StoryCardKind.Finished -> storyLayout(
             kind = kind,
             rated = finishedStoryRating(book) != null,
-            tier = plan?.tier ?: ShareSlideTier.Short,
             paginated = plan?.isPaginated ?: false,
-            contentHeight = contentHeight
+            contentHeight = contentHeight,
+            hasBody = hasSlide,
+            title = title,
+            author = author,
+            measurer = AndroidTextMeasurer
         )
         StoryCardKind.Quote -> storyLayout(
             kind = kind,
             chapter = storyChapterTitle(book, progress) != null,
-            tier = plan?.tier ?: ShareSlideTier.Short,
             paginated = plan?.isPaginated ?: false,
-            contentHeight = contentHeight
+            contentHeight = contentHeight,
+            hasBody = hasSlide,
+            title = title,
+            author = author,
+            measurer = AndroidTextMeasurer
         )
     }
 }
@@ -172,23 +243,79 @@ private fun renderStoryCard(
     val cover = CoverImageLoader.load(book.coverPath, HERO_COVER_TARGET_PX)
     val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     try {
-        val canvas = Canvas(bitmap)
-        drawBackdrop(canvas, cover)
-        // The layout is resolved before anything is drawn: the card height depends on the
-        // measured text, and the lockup position depends on the card height.
-        val layout = storyLayoutFor(kind, book, progress, plan, slide)
-        drawBrandHeader(context, canvas, layout.brand)
-        when (kind) {
-            StoryCardKind.Progress -> drawProgressPanel(canvas, cover, book, progress, layout)
-            StoryCardKind.Finished -> drawReviewCard(canvas, cover, book, layout, plan, slide)
-            StoryCardKind.Quote -> drawQuoteCard(canvas, book, cover, progress, layout, plan, slide)
-        }
+        drawStoryCanvas(context, Canvas(bitmap), book, kind, progress, plan, slide, cover)
         file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
     } finally {
         // At most one 1080x1920 bitmap is live at a time, even for a long paginated review.
         bitmap.recycle()
     }
     file
+}.getOrNull()
+
+/**
+ * Draws one complete story card onto [canvas].
+ *
+ * The exporter and the in-app preview both call this function with the same arguments, so the
+ * preview is the exported 1080x1920 composition scaled down rather than a parallel implementation
+ * that could drift. Everything is drawn from [storyLayoutFor], the single source of geometry.
+ */
+private fun drawStoryCanvas(
+    context: Context,
+    canvas: Canvas,
+    book: Book,
+    kind: StoryCardKind,
+    progress: ReadingProgress,
+    plan: ShareCardPlan?,
+    slide: ShareSlide?,
+    cover: Bitmap?
+) {
+    drawBackdrop(canvas, cover)
+    // The layout is resolved before anything is drawn: the card height depends on the measured
+    // text, and the lockup position depends on the card height.
+    val layout = storyLayoutFor(kind, book, progress, plan, slide)
+    drawBrandHeader(context, canvas, layout.brand)
+    // Secondary safety belt only: every line is already wrapped to fit the inner box, so this
+    // clip should never trim a glyph. It exists so a future geometry bug cannot paint text
+    // outside the card shell.
+    canvas.save()
+    canvas.clipRect(layout.card.left, layout.card.top, layout.card.right, layout.card.bottom)
+    when (kind) {
+        StoryCardKind.Progress -> drawProgressPanel(canvas, cover, book, progress, layout)
+        StoryCardKind.Finished -> drawReviewCard(canvas, cover, book, layout, plan, slide)
+        StoryCardKind.Quote -> drawQuoteCard(canvas, book, cover, progress, layout, plan, slide)
+    }
+    canvas.restore()
+}
+
+/**
+ * Renders the same composition as the exported PNG at a preview resolution.
+ *
+ * Returns a fresh bitmap the caller owns, or null if the device could not allocate it. The full
+ * 1080x1920 frame is allocated, drawn and recycled inside this call, so only the scaled preview
+ * survives.
+ */
+internal fun renderStoryPreviewBitmap(
+    context: Context,
+    book: Book,
+    progress: ReadingProgress,
+    plan: ShareCardPlan? = null,
+    slide: ShareSlide? = null,
+    scale: Float = 0.5f
+): Bitmap? = runCatching {
+    val kind = when {
+        !bookIsComplete(book, progress) -> StoryCardKind.Progress
+        else -> StoryCardKind.Finished
+    }
+    val cover = CoverImageLoader.load(book.coverPath, HERO_COVER_TARGET_PX)
+    val full = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+    try {
+        drawStoryCanvas(context, Canvas(full), book, kind, progress, plan, slide, cover)
+        val targetW = (WIDTH * scale).toInt().coerceAtLeast(1)
+        val targetH = (HEIGHT * scale).toInt().coerceAtLeast(1)
+        Bitmap.createScaledBitmap(full, targetW, targetH, true)
+    } finally {
+        full.recycle()
+    }
 }.getOrNull()
 
 internal fun shareProgress(context: Context, book: Book, review: String? = null) {
@@ -261,7 +388,14 @@ internal fun renderQuoteCards(
         paragraphCount = paragraphCount,
         finished = book.finished
     )
-    val plan = planForBody(StoryCardKind.Quote, clean, chapter = storyChapterTitle(book, progress) != null)
+    val plan = planForBody(
+        kind = StoryCardKind.Quote,
+        text = clean,
+        chapter = storyChapterTitle(book, progress) != null,
+        title = book.title,
+        author = book.author,
+        measurer = AndroidTextMeasurer
+    )
     return plan.slides.mapNotNull { slide ->
         renderStoryCard(context, book, StoryCardKind.Quote, progress, plan to slide)
     }
@@ -465,10 +599,10 @@ private fun drawProgressPanel(
     layout.chapter?.let { box ->
         drawChapterTitle(canvas, chapterTitle.orEmpty(), box, layout.chapterSize)
     }
-    drawStoryIdentity(canvas, book, layout)
+    drawStoryIdentity(canvas, layout)
 }
 
-/** The finished card: cover, completion badge, optional rating, identity and planned review. */
+/** The finished card: cover, header, divider, optional rating, identity and planned review. */
 private fun drawReviewCard(
     canvas: Canvas,
     cover: Bitmap?,
@@ -477,46 +611,68 @@ private fun drawReviewCard(
     plan: ShareCardPlan?,
     slide: ShareSlide?
 ) {
-    // The rating must be decided before the layout is built. Passing the default `rated = false`
-    // here is exactly what made v1.1.9 export a gap with no stars even though the preview showed
-    // them. finishedStoryRating() is shared with the preview so the two cannot drift apart.
+    // The rating must be decided before the layout is built. finishedStoryRating() is shared
+    // with the preview and the exporter so the two cannot drift apart.
     val rating = finishedStoryRating(book)
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
-    layout.badge?.let { drawFinishedBadge(canvas, it) }
+    layout.badge?.let { drawStoryPill(canvas, it, layout.badgeText.orEmpty(), layout.badgeSize) }
+    drawStoryIdentity(canvas, layout)
     layout.rating?.let { drawStoryRating(canvas, it, rating) }
-    drawStoryIdentity(canvas, book, layout)
 
     val body = layout.body
     if (slide != null && plan != null && body != null) {
         layout.page?.let { drawPageBadge(canvas, it, slide.badge, layout.pageSize) }
-        // The inset matches the one planForBody subtracted, so measurement and drawing use the
-        // same column. Nothing is re-wrapped here: these are the exact lines the preview shows.
-        val column = StoryBox(body.left + ReviewBodyInset, body.top, body.right, body.bottom)
-        drawPlannedLines(canvas, column, slide.blocks, plan.typography, italic = true)
+        drawStoryDivider(canvas, layout.dividerY)
+        // These are the exact lines the planner measured against this same column: the body box
+        // already starts at ShareBodyStartX, so the rail is accounted for and nothing is re-wrapped.
+        drawPlannedLines(canvas, body, slide.blocks, plan.typography, italic = true)
         layout.reviewLabel?.let { drawReviewRailAndLabel(canvas, it, body.bottom) }
     }
 }
 
-/** Shared completion pill. Its band comes from the layout so every tier keeps it inside the card. */
-private fun drawFinishedBadge(canvas: Canvas, box: StoryBox) {
+/** Shared capsule for FINISHED / QUOTE. Width comes from the layout's wrap-content measurement. */
+private fun drawStoryPill(canvas: Canvas, box: StoryBox, text: String, size: Float) {
     val rect = box.toRectF()
-    canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val radius = rect.height() / 2f
+    canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x2ECDB7FF
     })
-    canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    canvas.drawRoundRect(rect, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
         color = 0x80CDB7FF.toInt()
     })
     drawCenteredText(
         canvas = canvas,
-        text = StoryCopy.FinishedBadge,
+        text = text,
         color = ACCENT,
-        size = 28f,
-        baselineY = box.centerY + 10f,
+        size = size,
+        baselineY = box.centerY + size * 0.35f,
         style = Typeface.BOLD,
         centerX = box.centerX
+    )
+}
+
+/** The 1.5px rule between the horizontal header and the body text. */
+private fun drawStoryDivider(canvas: Canvas, y: Float) {
+    if (y <= 0f) return
+    canvas.drawLine(
+        ShareInnerLeft, y, ShareInnerRight, y,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x33CDB7FF
+            strokeWidth = ShareDividerThickness
+        }
+    )
+}
+
+/** The 4px accent rail in the left gutter. */
+private fun drawAccentRail(canvas: Canvas, top: Float, bottom: Float) {
+    if (bottom <= top) return
+    canvas.drawRoundRect(
+        RectF(ShareInnerLeft, top, ShareInnerLeft + ShareRailWidth, bottom),
+        ShareRailWidth / 2f, ShareRailWidth / 2f,
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
     )
 }
 
@@ -525,20 +681,17 @@ private fun drawFinishedBadge(canvas: Canvas, box: StoryBox) {
  *
  * [textBottom] is the bottom of the measured text block. Because the card is sized from that same
  * measurement, the rail always ends exactly where the prose ends: it cannot stop after two lines,
- * and it cannot run into the card's bottom padding.
+ * and it cannot run into the card's bottom padding. The label sits flush at [ShareBodyStartX],
+ * 14px above the first body line, so the eyebrow and the prose read as one block.
  */
 private fun drawReviewRailAndLabel(canvas: Canvas, box: StoryBox, textBottom: Float) {
-    canvas.drawRoundRect(
-        RectF(box.left, box.top + 4f, box.left + 6f, textBottom),
-        3f, 3f,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ACCENT }
-    )
+    drawAccentRail(canvas, box.top, textBottom)
     val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ACCENT
-        textSize = 28f
+        textSize = 26f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    canvas.drawText(StoryCopy.ReviewLabel, box.left + 30f, box.bottom - 8f, labelPaint)
+    canvas.drawText(StoryCopy.ReviewLabel, ShareBodyStartX, box.bottom - 5f, labelPaint)
 }
 
 /** "1 / 2" badge on a paginated card, drawn in the quiet strip above the cover. */
@@ -568,8 +721,8 @@ private fun drawPageBadge(canvas: Canvas, box: StoryBox, text: String, size: Flo
  *
  * There is no Paint-only size search and no ellipsis here. The tier chose the size, the planner
  * chose the wraps and the slide boundaries, and this function only puts ink on the canvas. The
- * Compose preview calls the same function with Compose primitives, which is what guarantees that
- * the preview and the exported PNG contain the same words on the same lines.
+ * in-app preview renders this same canvas pipeline, which is what guarantees that the preview
+ * and the exported PNG contain the same words on the same lines.
  *
  * v1.3.9 top-aligns the block instead of centring it: the card is now sized from this same
  * measurement, so the body box has no slack to distribute and the first line sits exactly
@@ -600,26 +753,24 @@ private fun drawPlannedLines(
 }
 
 /**
- * Five crisp stars plus the score, centred in the band under the badge.
+ * Five crisp stars plus the score, left-aligned in the metadata column.
  *
  * Half stars are drawn by clipping a filled star to half its width, which keeps the outline and
- * the fill on exactly the same path. The whole row is built around the layout box, so it cannot
- * reach into the identity block below or the safe-zone chrome above.
+ * the fill on exactly the same path. The row starts at the column's left edge, in line with the
+ * pill, title and author above it.
  */
 private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
     val rating = snapRating(value) ?: return
-    val starSize = 46f
+    val starSize = 52f
     val gap = 12f
     val score = ratingCardScore(rating).orEmpty()
     val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = RatingStarGoldArgb
-        textSize = 42f
+        textSize = 46f
         typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     }
-    val scoreWidth = scorePaint.measureText(score)
-    val starsWidth = starSize * 5f + gap * 4f
     val scoreGap = 20f
-    var x = box.centerX - (starsWidth + scoreGap + scoreWidth) / 2f
+    var x = box.left
     for (index in 0 until 5) {
         drawStoryStar(
             canvas = canvas,
@@ -631,7 +782,7 @@ private fun drawStoryRating(canvas: Canvas, box: StoryBox, value: Float?) {
         x += starSize + gap
     }
     scorePaint.textAlign = Paint.Align.LEFT
-    canvas.drawText(score, x + scoreGap, box.centerY + 14f, scorePaint)
+    canvas.drawText(score, x + scoreGap, box.centerY + 16f, scorePaint)
 }
 
 /** One outlined star with its left [fill] fraction painted in the accent colour. */
@@ -670,8 +821,8 @@ private fun storyStarPath(centerX: Float, centerY: Float, radius: Float): Path =
 
 /**
  * The quote card. It reads the same [ShareCardPlan] as the review card, so the two templates
- * step down in size and paginate at exactly the same boundaries. The only differences are the
- * editorial header and the decorative opening mark; the text renderer is identical.
+ * step down in size and paginate at exactly the same boundaries. The header is the same
+ * horizontal editorial block with a QUOTE pill; the body gets the same accent rail and divider.
  */
 private fun drawQuoteCard(
     canvas: Canvas,
@@ -685,108 +836,85 @@ private fun drawQuoteCard(
     val chapterTitle = storyChapterTitle(book, progress)
     drawCardShell(canvas, layout.card)
     drawHeroCover(canvas, cover, layout.cover, layout.coverRadius)
-
-    val finished = bookIsComplete(book, progress)
-    layout.percent?.let { box ->
-        drawCenteredText(
-            canvas = canvas,
-            text = if (finished) "100%" else "${progress.percent}%",
-            color = ACCENT,
-            size = layout.percentSize,
-            baselineY = box.bottom - 18f,
-            style = Typeface.NORMAL,
-            centerX = box.centerX
-        )
-    }
-    layout.status?.let { box ->
-        drawCenteredText(
-            canvas = canvas,
-            text = storyStatusLabel(finished),
-            color = 0xFFE9DCFF.toInt(),
-            size = layout.statusSize,
-            baselineY = box.bottom - 6f,
-            style = Typeface.BOLD,
-            centerX = box.centerX
-        )
-    }
-    layout.bar?.let { box ->
-        drawStoryProgressBar(
-            canvas = canvas,
-            box = box,
-            fraction = if (finished) 1f else progress.fraction,
-            showBookmark = !finished
-        )
-    }
+    layout.badge?.let { drawStoryPill(canvas, it, layout.badgeText.orEmpty(), layout.badgeSize) }
+    drawStoryIdentity(canvas, layout)
     layout.chapter?.let { box ->
         drawChapterTitle(canvas, chapterTitle.orEmpty(), box, layout.chapterSize)
     }
 
-    val dividerY = quoteDividerY(layout)
-    canvas.drawLine(
-        layout.card.left + 42f, dividerY, layout.card.right - 42f, dividerY,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33CDB7FF; strokeWidth = 2f }
-    )
-
-    layout.body?.let { bodyBox ->
-        if (slide == null || plan == null) return@let
+    val bodyBox = layout.body
+    if (bodyBox != null && slide != null && plan != null) {
         layout.page?.let { drawPageBadge(canvas, it, slide.badge, layout.pageSize) }
-        // Decorative opening mark, tucked into the card margin so it never touches the text.
-        canvas.drawText(
-            "\u201C",
-            bodyBox.left - 34f,
-            bodyBox.top + plan.typography.textSize * 0.9f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = ACCENT
-                textSize = plan.typography.textSize * 1.25f
-                typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                textAlign = Paint.Align.LEFT
-            }
-        )
+        drawStoryDivider(canvas, quoteDividerY(layout))
         drawPlannedLines(canvas, bodyBox, slide.blocks, plan.typography)
+        // The quote card has no MY REVIEW eyebrow, so its rail spans the quote lines themselves.
+        drawAccentRail(canvas, bodyBox.top, bodyBox.bottom)
     }
-
-    drawStoryIdentity(canvas, book, layout)
 }
 
 /**
- * Book title and author, wrapped inside their layout boxes.
+ * Book title and author, drawn verbatim from the lines [storyLayout] already wrapped.
  *
- * All three cards draw the identity block through this one function, so a long title wraps to a
- * second line and shrinks to fit its box instead of running past the card edge or being cut. The
- * quote card's footer attribution is the same block, one type size down.
+ * The review and quote cards left-align their metadata column beside the cover. The progress
+ * card keeps its own centred showcase, so its lines are centred and vertically centred in the
+ * fixed identity boxes. Nothing is re-wrapped or re-fitted here: the height the card was sized
+ * from is the height these lines occupy.
  */
-private fun drawStoryIdentity(canvas: Canvas, book: Book, layout: StoryLayout) {
-    drawFittedParagraph(
+private fun drawStoryIdentity(canvas: Canvas, layout: StoryLayout) {
+    val centered = layout.kind == StoryCardKind.Progress
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = layout.titleSize
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        textAlign = if (centered) Paint.Align.CENTER else Paint.Align.LEFT
+    }
+    val authorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCCCDB7FF.toInt()
+        textSize = layout.authorSize
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+        textAlign = if (centered) Paint.Align.CENTER else Paint.Align.LEFT
+    }
+    drawIdentityLines(
         canvas = canvas,
-        text = book.title.ifBlank { "Untitled" },
-        paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt()
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        },
+        lines = layout.titleLines,
+        paint = titlePaint,
         box = layout.title,
-        maxSize = layout.titleSize,
-        minSize = 22f,
-        maxLines = 2,
-        align = Paint.Align.CENTER,
-        centerVertically = true
+        size = layout.titleSize,
+        lineHeight = layout.titleLineHeight,
+        centered = centered
     )
-    drawFittedParagraph(
+    drawIdentityLines(
         canvas = canvas,
-        text = cleanShareAuthor(book.author).ifBlank { "Unknown author" },
-        paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCCCDB7FF.toInt()
-            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        },
+        lines = layout.authorLines,
+        paint = authorPaint,
         box = layout.author,
-        maxSize = layout.authorSize,
-        minSize = 18f,
-        maxLines = 2,
-        align = Paint.Align.CENTER,
-        centerVertically = true
+        size = layout.authorSize,
+        lineHeight = layout.authorLineHeight,
+        centered = centered
     )
 }
 
-// ---- text fitting ---------------------------------------------------------------------
+private fun drawIdentityLines(
+    canvas: Canvas,
+    lines: List<String>,
+    paint: Paint,
+    box: StoryBox,
+    size: Float,
+    lineHeight: Float,
+    centered: Boolean
+) {
+    if (lines.isEmpty()) return
+    val blockHeight = lines.size * lineHeight
+    val top = if (centered) box.top + (box.height - blockHeight) / 2f else box.top
+    val x = if (centered) box.centerX else box.left
+    var baseline = top + size
+    lines.forEach { line ->
+        canvas.drawText(line, x, baseline, paint)
+        baseline += lineHeight
+    }
+}
+
+// ---- chapter fitting ------------------------------------------------------------------
 
 /** A wrapped block plus the type size and line height it was measured at. */
 private data class FittedParagraph(
@@ -798,53 +926,11 @@ private data class FittedParagraph(
 }
 
 /**
- * Wraps [text] to [maxWidth] and steps the type size down until the block fits [maxHeight].
- *
- * Returns the wrapped lines and the size they were measured at; the caller draws with the same
- * [Paint] it passed in, which still carries that size. If even [minSize] does not fit, the block
- * is capped at the lines that do fit and the last one is ellipsized, so text always ends inside
- * the box instead of running past it.
- */
-private fun fitParagraph(
-    text: String,
-    paint: Paint,
-    maxWidth: Float,
-    maxHeight: Float,
-    maxSize: Float,
-    minSize: Float,
-    maxLines: Int,
-    lineFactor: Float = 1.36f
-): FittedParagraph {
-    var size = maxSize
-    while (size >= minSize) {
-        paint.textSize = size
-        val wrapped = wrapText(text, paint, maxWidth)
-        if (wrapped.size <= maxLines && wrapped.size * size * lineFactor <= maxHeight) {
-            return FittedParagraph(wrapped, size, size * lineFactor)
-        }
-        size -= 2f
-    }
-    paint.textSize = minSize
-    val wrapped = wrapText(text, paint, maxWidth)
-    val fitting = (maxHeight / (minSize * lineFactor)).toInt().coerceAtLeast(1)
-    val keep = minOf(maxLines, fitting, wrapped.size)
-    val lines = if (wrapped.size <= keep) {
-        wrapped
-    } else {
-        val kept = wrapped.take(keep).toMutableList()
-        kept[kept.lastIndex] = ellipsizeForPaint(kept.last() + "…", paint, maxWidth)
-        kept
-    }
-    return FittedParagraph(lines, minSize, minSize * lineFactor)
-}
-
-/**
  * Draws an authored chapter title inside [box] without ever cutting it.
  *
- * [drawFittedParagraph] ellipsizes when even its minimum size does not fit, which is acceptable
- * for a book title but not for a chapter title: the requirement is zero truncation. This keeps
- * wrapping and steps the type down until every line fits, so the last line is never replaced by
- * an ellipsis. The floor is deliberately low because a publisher can name a chapter anything.
+ * A chapter title must never be truncated: this keeps wrapping and steps the type down until
+ * every line fits, so the last line is never replaced by an ellipsis. The floor is deliberately
+ * low because a publisher can name a chapter anything.
  */
 private fun drawChapterTitle(canvas: Canvas, text: String, box: StoryBox, maxSize: Float) {
     val clean = normaliseStoryText(text)
@@ -888,51 +974,6 @@ private fun fitChapterParagraph(
     paint.textSize = 10f
     val wrapped = wrapText(text, paint, maxWidth)
     return FittedParagraph(wrapped, 10f, 10f * 1.36f)
-}
-
-/**
- * Draws [text] inside [box] at the largest size that fits, optionally centred vertically.
- *
- * Used for the review body, which is the other place where the source text has no length limit:
- * the reader can write a paragraph. It shrinks to fit before it is ever cut.
- */
-private fun drawFittedParagraph(
-    canvas: Canvas,
-    text: String,
-    paint: Paint,
-    box: StoryBox,
-    maxSize: Float,
-    minSize: Float,
-    maxLines: Int,
-    align: Paint.Align,
-    centerVertically: Boolean
-) {
-    val clean = normaliseStoryText(text).ifEmpty { " " }
-    val fitted = fitParagraph(
-        text = clean,
-        paint = paint,
-        maxWidth = box.width,
-        maxHeight = box.height,
-        maxSize = maxSize,
-        minSize = minSize,
-        maxLines = maxLines
-    )
-    paint.textAlign = align
-    val x = when (align) {
-        Paint.Align.CENTER -> box.centerX
-        Paint.Align.RIGHT -> box.right
-        else -> box.left
-    }
-    val top = if (centerVertically) {
-        box.top + (box.height - fitted.blockHeight) / 2f
-    } else {
-        box.top
-    }
-    var baseline = top + fitted.size
-    fitted.lines.forEach { line ->
-        canvas.drawText(line, x, baseline, paint)
-        baseline += fitted.lineHeight
-    }
 }
 
 /** Slim rounded progress bar with an optional bookmark tab at the far end. */
@@ -1102,14 +1143,6 @@ private fun drawNoCover(canvas: Canvas, rect: RectF, radius: Float) {
     }
     canvas.drawRoundRect(rect, radius, radius, paint)
     drawCenteredText(canvas, "G", ACCENT, 118f, rect.centerY() + 38f, Typeface.BOLD, rect.centerX())
-}
-
-private fun ellipsizeForPaint(text: String, paint: Paint, maxWidth: Float): String {
-    if (paint.measureText(text) <= maxWidth) return text
-    val ellipsis = "…"
-    var end = text.length
-    while (end > 1 && paint.measureText(text.substring(0, end).trimEnd() + ellipsis) > maxWidth) end--
-    return text.substring(0, end).trimEnd() + ellipsis
 }
 
 private fun drawCenteredText(

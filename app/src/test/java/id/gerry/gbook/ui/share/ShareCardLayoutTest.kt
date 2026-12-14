@@ -18,36 +18,100 @@ import org.junit.Test
  * the app: on a real phone, Instagram draws its own chrome over the top and bottom of the story.
  * Content that lands there is invisible to the reader even though it renders perfectly in the
  * preview. Every rectangle the renderer draws is asserted to sit inside [ShareSafeZone].
+ *
+ * v1.4.0 replaced the stacked header with one horizontal editorial header shared by the review
+ * and quote cards: a fixed 210x315 cover on the left and a left-aligned metadata column beside
+ * it. These tests pin the fixed cover, the column bounds, the wrap budgets and the dynamic card
+ * height that keeps the whole assembly centred in the safe zone.
  */
 class ShareCardLayoutTest {
 
     private val kinds = StoryCardKind.entries.toList()
+    private val measurer: TextWidthMeasurer = MetricTextMeasurer
+
+    private fun assertNoOverlaps(label: String, blocks: List<StoryBox>) {
+        blocks.forEachIndexed { i, a ->
+            blocks.drop(i + 1).forEach { b ->
+                assertFalse("$label blocks $a and $b overlap", a.overlaps(b))
+            }
+        }
+    }
+
+    private fun assertHeaderInsideColumn(label: String, layout: StoryLayout) {
+        val boxes = listOfNotNull(layout.badge, layout.title, layout.author, layout.rating)
+        boxes.forEach { box ->
+            assertTrue("$label $box started left of the metadata column", box.left >= ShareMetaLeft)
+            assertTrue("$label $box ended past the inner right edge", box.right <= ShareInnerRight + 0.01f)
+            assertTrue("$label $box touched the cover", box.left >= layout.cover.right)
+            assertTrue("$label $box left the safe zone", box.insideSafeZone())
+        }
+        layout.badge?.let { badge ->
+            assertEquals("$label pill did not start at the column edge", ShareMetaLeft, badge.left, 0.01f)
+            val expected = sharePillWidth(layout.badgeText.orEmpty(), measurer)
+            assertEquals("$label pill was not wrap-content", expected, badge.width, 0.01f)
+            assertEquals("$label pill height", SharePillHeight, badge.height, 0.01f)
+        }
+        val title = layout.title
+        assertTrue("$label title had no lines", layout.titleLines.isNotEmpty())
+        assertTrue(
+            "$label title size ${layout.titleSize} was outside the ladder",
+            layout.titleSize >= ShareTitleMinSize && layout.titleSize <= ShareTitleSizes.first()
+        )
+        layout.titleLines.forEach { line ->
+            assertFalse("$label title was ellipsized: $line", line.endsWith("\u2026"))
+            val measured = measurer.measure(line, layout.titleSize, bold = true, italic = false)
+            val safety = shareSafetyMargin(layout.titleSize, italic = false)
+            assertTrue(
+                "$label title line \"$line\" measured $measured in ${ShareMetaWidth}px",
+                ShareMetaLeft + measured + safety <= ShareInnerRight + 0.01f
+            )
+        }
+        assertEquals(layout.titleLines.size * layout.titleLineHeight, title.height, 0.01f)
+
+        val author = layout.author
+        assertTrue("$label author had ${layout.authorLines.size} lines", layout.authorLines.size <= ShareAuthorMaxLines)
+        assertTrue("$label author had no lines", layout.authorLines.isNotEmpty())
+        layout.authorLines.forEach { line ->
+            val measured = measurer.measure(line, layout.authorSize, bold = false, italic = false)
+            val safety = shareSafetyMargin(layout.authorSize, italic = false)
+            assertTrue(
+                "$label author line \"$line\" measured $measured in ${ShareMetaWidth}px",
+                ShareMetaLeft + measured + safety <= ShareInnerRight + 0.01f
+            )
+        }
+        assertEquals(layout.authorLines.size * ShareAuthorLineHeight, author.height, 0.01f)
+    }
 
     @Test
     fun theSafeZoneMatchesInstagramStoryProportions() {
-        // v1.3.9 reserves 220px at the top and 210px at the bottom of a 1920px canvas. That is
-        // the tightest band that still clears the profile row and the reply bar, and the extra
-        // 120px over v1.3.8 is what pays for the larger cover and the larger type.
+        // 220px reserved at the top and 210px at the bottom of a 1920px canvas.
         val topReserve = ShareSafeZone.Top
         val bottomReserve = ShareCanvasHeight - ShareSafeZone.Bottom
 
         assertTrue("top reserve was $topReserve", topReserve >= 200f)
         assertTrue("bottom reserve was $bottomReserve", bottomReserve >= 190f)
         assertEquals(1490f, ShareSafeZone.Height, 0f)
+        // v1.4.0 narrows the outer side margins to 60 so the card spans x = 60..1020.
+        assertEquals(60f, ShareSafeZone.Left, 0f)
+        assertEquals(1020f, ShareSafeZone.Right, 0f)
+        assertEquals(856f, ShareInnerWidth, 0f)
+        assertEquals(112f, ShareInnerLeft, 0f)
+        assertEquals(968f, ShareInnerRight, 0f)
     }
 
     @Test
     fun everyCardKeepsAllContentInsideTheInstagramSafeZone() {
         kinds.forEach { kind ->
-            val layout = storyLayout(kind)
-            layout.blocks.forEach { block ->
-                assertTrue(
-                    "$kind block $block left the safe zone",
-                    block.insideSafeZone()
-                )
-                assertTrue("$kind block $block has no area", block.width > 0f && block.height > 0f)
+            listOf(false, true).forEach { rated ->
+                listOf(false, true).forEach { paginated ->
+                    val layout = storyLayout(kind, rated = rated, paginated = paginated)
+                    layout.blocks.forEach { block ->
+                        assertTrue("$kind block $block left the safe zone", block.insideSafeZone())
+                        assertTrue("$kind block $block has no area", block.width > 0f && block.height > 0f)
+                    }
+                    assertTrue("$kind content left the safe zone", layout.contentInsideSafeZone())
+                }
             }
-            assertTrue("$kind content left the safe zone", layout.contentInsideSafeZone())
         }
     }
 
@@ -56,14 +120,8 @@ class ShareCardLayoutTest {
         kinds.forEach { kind ->
             val layout = storyLayout(kind)
             layout.blocks.forEach { block ->
-                assertTrue(
-                    "$kind block $block reached into the top band",
-                    block.top >= ShareSafeZone.Top
-                )
-                assertTrue(
-                    "$kind block $block reached into the bottom band",
-                    block.bottom <= ShareSafeZone.Bottom
-                )
+                assertTrue("$kind block $block reached into the top band", block.top >= ShareSafeZone.Top)
+                assertTrue("$kind block $block reached into the bottom band", block.bottom <= ShareSafeZone.Bottom)
             }
         }
     }
@@ -78,32 +136,19 @@ class ShareCardLayoutTest {
     }
 
     @Test
-    fun theWholeAssemblySitsInsideTheStorySafeZone() {
-        // The lockup and the card are laid out as one unit and centred, so the assembly can be
-        // checked as a single vertical run rather than box by box.
+    fun theWholeAssemblySitsInsideTheStorySafeZoneAndIsCentred() {
         listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
-            ShareSlideTier.entries.forEach { tier ->
-                listOf(1, 8, 26).forEach { lines ->
-                    val layout = storyLayout(kind, rated = true, tier = tier, contentHeight = lines * 53f)
+            listOf(0f, 120f, 400f, 845f).forEach { height ->
+                listOf(false, true).forEach { rated ->
+                    val layout = storyLayout(kind, rated = rated, contentHeight = height)
                     val top = layout.brand.top
                     val bottom = layout.card.bottom
-                    assertTrue("$kind $tier $lines lines started at $top", top >= 200f)
-                    assertTrue("$kind $tier $lines lines ended at $bottom", bottom <= 1720f)
-                    assertTrue("$kind $tier $lines lines left the safe zone", top >= ShareSafeZone.Top)
-                    assertTrue("$kind $tier $lines lines left the safe zone", bottom <= ShareSafeZone.Bottom)
+                    assertTrue("$kind $height lines started at $top", top >= ShareSafeZone.Top)
+                    assertTrue("$kind $height lines ended at $bottom", bottom <= ShareSafeZone.Bottom)
+                    val topGap = top - ShareSafeZone.Top
+                    val bottomGap = ShareSafeZone.Bottom - bottom
+                    assertEquals("$kind $height rated=$rated was not centred", topGap, bottomGap, 0.5f)
                 }
-            }
-        }
-    }
-
-    @Test
-    fun theAssemblyIsCentredBetweenTheTopAndBottomChrome() {
-        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
-            ShareSlideTier.entries.forEach { tier ->
-                val layout = storyLayout(kind, rated = true, tier = tier, contentHeight = 120f)
-                val topGap = layout.brand.top - ShareSafeZone.Top
-                val bottomGap = ShareSafeZone.Bottom - layout.card.bottom
-                assertEquals("$kind $tier was not centred", topGap, bottomGap, 0.5f)
             }
         }
     }
@@ -111,30 +156,233 @@ class ShareCardLayoutTest {
     @Test
     fun theBlocksDoNotOverlapEachOther() {
         kinds.forEach { kind ->
-            val blocks = storyLayout(kind).blocks
-            blocks.forEachIndexed { i, a ->
-                blocks.drop(i + 1).forEach { b ->
-                    assertFalse("$kind blocks $a and $b overlap", a.overlaps(b))
+            listOf(false, true).forEach { rated ->
+                listOf(false, true).forEach { chapter ->
+                    listOf(false, true).forEach { paginated ->
+                        val layout = storyLayout(kind, rated = rated, chapter = chapter, paginated = paginated)
+                        assertNoOverlaps("$kind rated=$rated chapter=$chapter paginated=$paginated", layout.blocks)
+                    }
                 }
             }
         }
     }
 
     @Test
-    fun everyTierKeepsTheCoverProminent() {
-        // v1.3.8 dropped the long tier's cover to 190px, which read as a thumbnail on a 1080
-        // wide canvas. 220 is the hard floor on every tier of every card.
+    fun theCoverIsTheSameProminentTwoByThreeArtworkOnEveryCard() {
+        // v1.4.0 fixes the cover at 210x315 on the left of every review and quote card. It never
+        // shrinks with the text length and never depends on the type tier.
         listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
-            ShareSlideTier.entries.forEach { tier ->
-                val cover = storyLayout(kind, tier = tier).cover
-                assertTrue("$kind $tier cover was only ${cover.height} tall", cover.height >= 220f)
-                assertTrue("$kind $tier cover was only ${cover.width} wide", cover.width >= 150f)
-                // Every template centres its cover. v1.3.8 removed the quote card's old side column.
-                assertEquals(ShareCanvasWidth / 2f, cover.centerX, 0.01f)
+            listOf(0f, 120f, 500f, 845f).forEach { height ->
+                listOf(false, true).forEach { rated ->
+                    val layout = storyLayout(kind, rated = rated, contentHeight = height)
+                    val cover = layout.cover
+                    assertEquals("$kind $height cover width", 210f, cover.width, 0f)
+                    assertEquals("$kind $height cover height", 315f, cover.height, 0f)
+                    assertEquals("$kind $height cover left", ShareInnerLeft, cover.left, 0f)
+                    assertEquals("$kind $height cover top", layout.card.top + ShareCardPad, cover.top, 0.01f)
+                    assertEquals(18f, layout.coverRadius, 0f)
+                    assertTrue("$kind $height cover was 2:3", cover.width / cover.height == 2f / 3f)
+                }
             }
         }
-        // And the short tier is the hero it always was.
-        assertTrue(storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Short).cover.height >= 280f)
+    }
+
+    @Test
+    fun theHorizontalHeaderKeepsEveryColumnBlockInsideItsBounds() {
+        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
+            listOf(false, true).forEach { rated ->
+                listOf(false, true).forEach { chapter ->
+                    val layout = storyLayout(
+                        kind,
+                        rated = rated,
+                        chapter = chapter,
+                        title = "A Long Enough Title To Wrap Across Two Lines Of The Column",
+                        author = "An Author With A Long Name That May Need A Second Line To Fit"
+                    )
+                    assertHeaderInsideColumn("$kind rated=$rated chapter=$chapter", layout)
+                    val cover = layout.cover
+                    assertEquals("$kind meta column gap", ShareMetaGap, ShareMetaLeft - cover.right, 0.01f)
+                    assertEquals("$kind meta column width", ShareMetaWidth, ShareInnerRight - ShareMetaLeft, 0.01f)
+                    // Pill, title, author, optional stars stack top to bottom in that order.
+                    val badge = requireNotNull(layout.badge)
+                    assertTrue(badge.bottom <= layout.title.top)
+                    assertTrue(layout.title.bottom <= layout.author.top)
+                    layout.rating?.let { rating ->
+                        assertTrue("$kind stars overlapped the author", rating.top >= layout.author.bottom)
+                        assertTrue("$kind stars overlapped the title", rating.top > layout.title.bottom)
+                    }
+                    // The header never reaches the divider.
+                    val headerBottom = listOfNotNull(
+                        cover.bottom,
+                        badge.bottom,
+                        layout.title.bottom,
+                        layout.author.bottom,
+                        layout.rating?.bottom
+                    ).max()
+                    assertTrue(
+                        "$kind header bottom $headerBottom reached divider ${layout.dividerY}",
+                        headerBottom + ShareDividerGap <= layout.dividerY + 0.01f
+                    )
+                    assertTrue("$kind header left the card", headerBottom <= layout.card.bottom - ShareCardPad)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aShortTitleTakesTheLargestStepAndLeavesTheHeaderAtCoverHeight() {
+        // A one-word title fills the metadata column at the 56px step and keeps the header at
+        // exactly 315px, so the body box is untouched.
+        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
+            val layout = storyLayout(kind, title = "Dune", author = "Frank Herbert")
+            assertTrue(
+                "$kind short title picked ${layout.titleSize}",
+                layout.titleSize >= 52f && layout.titleSize == ShareTitleSizes.first()
+            )
+            assertEquals("$kind title took more than one line", 1, layout.titleLines.size)
+            assertTrue("$kind metadata stack left the cover band", layout.author.bottom <= layout.cover.bottom)
+            assertEquals(
+                "$kind header height changed for a short title",
+                ShareCoverHeight,
+                maxOf(layout.cover.bottom, layout.author.bottom, layout.title.bottom) - layout.cover.top,
+                0.01f
+            )
+            // Same card height as the default title: short titles take zero body space.
+            assertEquals(
+                "$kind short title changed the card height",
+                storyLayout(kind).card.height,
+                layout.card.height,
+                0.01f
+            )
+            assertHeaderInsideColumn("$kind short title", layout)
+        }
+    }
+
+    @Test
+    fun aLongTitleWithSubtitleStepsDownWithZeroTruncationOnReviewsAndQuotes() {
+        val title = "The Cartographer's Daughter: A Novel of Maps, Memory, and the Long Road " +
+            "Home Through Distant Cities"
+        val author = "Alexandra Montgomery-Sinclair"
+        assertTrue(title.split(Regex("\\s+")).size in 15..20)
+        val words = title.split(Regex("\\s+"))
+
+        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
+            listOf(false, true).forEach { rated ->
+                val layout = storyLayout(
+                    kind,
+                    rated = rated,
+                    title = title,
+                    author = author,
+                    contentHeight = 212f
+                )
+                // The whole title survives, word for word, with no ellipsis anywhere.
+                val shown = layout.titleLines.joinToString(" ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+                assertEquals("$kind rated=$rated title lost words", words, shown)
+                layout.titleLines.forEach { line ->
+                    assertFalse("$kind rated=$rated title was ellipsized: $line", line.contains("\u2026"))
+                    val measured = measurer.measure(line, layout.titleSize, bold = true, italic = false)
+                    val safety = shareSafetyMargin(layout.titleSize, italic = false)
+                    assertTrue(
+                        "$kind rated=$rated line \"$line\" overflowed the column",
+                        ShareMetaLeft + measured + safety <= ShareInnerRight + 0.01f
+                    )
+                }
+                // It stepped down from the largest step, and the stack still fits the cover.
+                assertTrue(
+                    "$kind rated=$rated title did not step down: ${layout.titleSize}",
+                    layout.titleSize < ShareTitleSizes.first()
+                )
+                val stackBottom = layout.rating?.bottom ?: layout.author.bottom
+                assertTrue("$kind rated=$rated title grew past the cover", stackBottom <= layout.cover.bottom + 0.01f)
+                val headerBottom = listOfNotNull(
+                    layout.cover.bottom, layout.title.bottom, layout.author.bottom, layout.rating?.bottom
+                ).max()
+                assertTrue(
+                    "$kind rated=$rated header overlapped the divider",
+                    headerBottom + ShareDividerGap <= layout.dividerY + 0.01f
+                )
+                assertTrue("$kind rated=$rated title overlapped the cover", layout.title.left >= layout.cover.right)
+                assertTrue("$kind rated=$rated left the safe zone", layout.contentInsideSafeZone())
+                assertNoOverlaps("$kind rated=$rated long title", layout.blocks)
+            }
+        }
+    }
+
+    @Test
+    fun anExtremelyLongTitleGrowsTheHeaderInsteadOfTruncatingOrOverflowing() {
+        val title = List(30) { "Extraordinary" }.joinToString(" ")
+        val author = "Alexandra Montgomery-Sinclair"
+        val words = title.split(Regex("\\s+"))
+        val plainBox = shareBodyBox(StoryCardKind.Finished, rated = true, measurer = measurer)
+        val tallBox = shareBodyBox(
+            kind = StoryCardKind.Finished,
+            rated = true,
+            title = title,
+            author = author,
+            measurer = measurer
+        )
+        // Even the smallest step overflows the cover, so the header grows and the body shrinks.
+        assertTrue("body box did not shrink: ${tallBox.height} vs ${plainBox.height}", tallBox.height < plainBox.height)
+
+        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
+            val layout = storyLayout(
+                kind,
+                rated = true,
+                title = title,
+                author = author,
+                contentHeight = 212f
+            )
+            assertEquals("$kind long title did not stay at the smallest step", ShareTitleMinSize, layout.titleSize, 0f)
+            val shown = layout.titleLines.joinToString(" ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+            assertEquals("$kind long title lost words", words, shown)
+            layout.titleLines.forEach { line ->
+                assertFalse("$kind long title was ellipsized: $line", line.contains("\u2026"))
+                val measured = measurer.measure(line, layout.titleSize, bold = true, italic = false)
+                val safety = shareSafetyMargin(layout.titleSize, italic = false)
+                assertTrue(
+                    "$kind long title line overflowed the column",
+                    ShareMetaLeft + measured + safety <= ShareInnerRight + 0.01f
+                )
+            }
+            // The metadata column is taller than the cover and the header followed it.
+            assertTrue("$kind header did not grow", layout.author.bottom > layout.cover.bottom)
+            val headerBottom = listOfNotNull(
+                layout.cover.bottom, layout.title.bottom, layout.author.bottom, layout.rating?.bottom
+            ).max()
+            assertEquals(
+                "$kind header bottom did not match the stack",
+                layout.rating?.bottom ?: layout.author.bottom,
+                headerBottom,
+                0.01f
+            )
+            assertTrue(
+                "$kind grown header overlapped the divider",
+                headerBottom + ShareDividerGap <= layout.dividerY + 0.01f
+            )
+            assertTrue("$kind grown header left the safe zone", layout.contentInsideSafeZone())
+            assertNoOverlaps("$kind extremely long title", layout.blocks)
+            assertTrue("$kind card exceeded max height", layout.card.height <= ShareCardMaxHeight)
+            assertEquals("$kind body was not clipped to the remaining height", 212f, requireNotNull(layout.body).height, 0.01f)
+        }
+    }
+
+    @Test
+    fun thePillIsWrapContentAndNamesTheTemplate() {
+        val finished = storyLayout(StoryCardKind.Finished)
+        val quote = storyLayout(StoryCardKind.Quote)
+        assertEquals(StoryCopy.FinishedBadge, finished.badgeText)
+        assertEquals(StoryCopy.QuoteBadge, quote.badgeText)
+        assertEquals("QUOTE", quote.badgeText)
+        listOf(finished, quote).forEach { layout ->
+            val badge = requireNotNull(layout.badge)
+            assertEquals(ShareMetaLeft, badge.left, 0f)
+            assertTrue("pill was ${badge.width} wide", badge.width <= 220f)
+            assertEquals(sharePillWidth(layout.badgeText.orEmpty(), measurer), badge.width, 0.01f)
+            assertEquals(SharePillHeight, badge.height, 0f)
+        }
+        // The progress card has no pill; its own showcase is unchanged.
+        assertNull(storyLayout(StoryCardKind.Progress).badge)
+        assertNull(storyLayout(StoryCardKind.Progress).badgeText)
     }
 
     @Test
@@ -142,10 +390,7 @@ class ShareCardLayoutTest {
         kinds.forEach { kind ->
             listOf(false, true).forEach { finished ->
                 storyCardCopy(kind, finished).forEach { copy ->
-                    assertFalse(
-                        "$kind copy contained a number: $copy",
-                        copy.any { it.isDigit() }
-                    )
+                    assertFalse("$kind copy contained a number: $copy", copy.any { it.isDigit() })
                     assertFalse(
                         "$kind copy mentioned a count: $copy",
                         copy.contains("chapter", ignoreCase = true) ||
@@ -154,7 +399,6 @@ class ShareCardLayoutTest {
                 }
             }
         }
-        // v1.1.9: the finished card no longer repeats "Finished reading" under the badge.
         assertFalse(
             storyCardCopy(StoryCardKind.Finished, true).any {
                 it.contains("finished reading", ignoreCase = true)
@@ -167,22 +411,17 @@ class ShareCardLayoutTest {
         val unrated = storyLayout(StoryCardKind.Finished)
         val rated = storyLayout(StoryCardKind.Finished, rated = true)
 
-        assertEquals(null, unrated.rating)
-        assertFalse(unrated.blocks.any { it === rated.rating })
-
+        assertNull(unrated.rating)
         val stars = requireNotNull(rated.rating)
         assertTrue("rating left the safe zone", stars.insideSafeZone())
-        assertTrue("rating was not under the badge", stars.top > requireNotNull(unrated.badge).bottom)
-        assertTrue("rating touched the identity block", stars.bottom < rated.title.top)
-        // v1.2.0: the empty band collapses instead of leaving a dead gap under the pill.
-        assertTrue(rated.title.top > unrated.title.top)
-        assertTrue("the stars were not between the pill and the title", rated.title.top - unrated.title.top >= 36f)
+        assertTrue("rating was not under the author", stars.top > rated.author.bottom)
+        assertTrue("rating left the metadata column", stars.left >= ShareMetaLeft)
+        assertEquals("rating is left-aligned with the column", ShareMetaLeft, stars.left, 0f)
         assertEquals(
-            "body bottom: unrated=${requireNotNull(unrated.body).bottom} rated=${requireNotNull(rated.body).bottom} " +
-                "unratedCard=${unrated.card} ratedCard=${rated.card}",
-            requireNotNull(unrated.body).bottom,
-            requireNotNull(rated.body).bottom,
-            0f
+            "the header keeps the same height with or without stars",
+            unrated.card.height,
+            rated.card.height,
+            0.01f
         )
         assertTrue(unrated.contentInsideSafeZone())
         assertTrue(rated.contentInsideSafeZone())
@@ -195,10 +434,7 @@ class ShareCardLayoutTest {
             textPath = "/text.txt", coverPath = null, rating = rating
         )
 
-        // This is the exact handoff the Canvas exporter and the Compose preview both use. The
-        // v1.1.9 exporter called storyLayout() without it and exported an empty gap.
-        val rated = book(4.5f)
-        val ratedValue = finishedStoryRating(rated)
+        val ratedValue = finishedStoryRating(book(4.5f))
         assertEquals(4.5f, ratedValue ?: -1f, 0f)
         val ratedLayout = storyLayout(StoryCardKind.Finished, rated = ratedValue != null)
         assertNotNull(ratedLayout.rating)
@@ -206,9 +442,9 @@ class ShareCardLayoutTest {
         assertTrue(ratedLayout.contentInsideSafeZone())
 
         val unratedValue = finishedStoryRating(book(null))
-        assertEquals(null, unratedValue)
+        assertNull(unratedValue)
         val unratedLayout = storyLayout(StoryCardKind.Finished, rated = unratedValue != null)
-        assertEquals(null, unratedLayout.rating)
+        assertNull(unratedLayout.rating)
         assertTrue(unratedLayout.contentInsideSafeZone())
 
         // A corrupt stored value still renders as a valid half-star card.
@@ -220,13 +456,60 @@ class ShareCardLayoutTest {
     @Test
     fun ratedAndUnratedFinishedCardsNeverOverlapTheirBlocks() {
         listOf(false, true).forEach { rated ->
-            val blocks = storyLayout(StoryCardKind.Finished, rated = rated).blocks
-            blocks.forEachIndexed { i, a ->
-                blocks.drop(i + 1).forEach { b ->
-                    assertFalse("rated=$rated blocks $a and $b overlap", a.overlaps(b))
-                }
-            }
+            val layout = storyLayout(StoryCardKind.Finished, rated = rated)
+            assertNoOverlaps("rated=$rated", layout.blocks)
         }
+    }
+
+    @Test
+    fun aRatingOnlyReviewCardOmitsTheDividerLabelAndRail() {
+        val ratingOnly = storyLayout(StoryCardKind.Finished, rated = true, hasBody = false)
+
+        assertNull("a rating-only card had a body box", ratingOnly.body)
+        assertNull("a rating-only card kept MY REVIEW", ratingOnly.reviewLabel)
+        assertEquals("a rating-only card drew a divider", 0f, ratingOnly.dividerY, 0f)
+        assertNotNull("a rating-only card lost its stars", ratingOnly.rating)
+        assertTrue(ratingOnly.contentInsideSafeZone())
+        assertNoOverlaps("rating-only", ratingOnly.blocks)
+        // The card hugs the header instead of keeping an empty body section.
+        val full = storyLayout(StoryCardKind.Finished, rated = true)
+        assertTrue("rating-only card was ${ratingOnly.card.height}", ratingOnly.card.height < full.card.height)
+        assertEquals(
+            "rating-only card did not use equal padding",
+            ShareCardPad,
+            ratingOnly.card.bottom - ratingOnly.cover.bottom,
+            0.01f
+        )
+    }
+
+    @Test
+    fun aFinishedCardWithABodyDrawsTheDividerLabelAndRail() {
+        val layout = storyLayout(StoryCardKind.Finished, hasBody = true, contentHeight = 212f)
+        val body = requireNotNull(layout.body)
+        val label = requireNotNull(layout.reviewLabel)
+
+        assertTrue("divider was not drawn", layout.dividerY > 0f)
+        assertTrue("divider sat above the header", layout.dividerY >= layout.cover.bottom)
+        assertEquals("label did not sit a gap under the divider", ShareDividerGap, label.top - layout.dividerY, 0.01f)
+        assertEquals("label was not a fixed gap above the body", ShareLabelBodyGap, body.top - label.bottom, 0.01f)
+        assertEquals(ShareBodyStartX, body.left, 0f)
+        assertEquals(ShareInnerRight, body.right, 0f)
+        assertEquals(ShareLabelHeight, label.height, 0f)
+        assertEquals(212f, body.height, 0.01f)
+        assertEquals(ShareCardPad, layout.card.bottom - body.bottom, 0.01f)
+    }
+
+    @Test
+    fun aQuoteCardDrawsTheDividerAndRailButNoReviewLabel() {
+        val layout = storyLayout(StoryCardKind.Quote, chapter = false, hasBody = true, contentHeight = 212f)
+        val body = requireNotNull(layout.body)
+
+        assertNull("a quote card grew a MY REVIEW label", layout.reviewLabel)
+        assertNull("a quote card had a star row", layout.rating)
+        assertTrue("quote divider was not drawn", layout.dividerY > 0f)
+        assertEquals("quote body did not sit a gap under the divider", ShareDividerGap, body.top - layout.dividerY, 0.01f)
+        assertEquals(ShareBodyStartX, body.left, 0f)
+        assertEquals(212f, body.height, 0.01f)
     }
 
     @Test
@@ -250,7 +533,6 @@ class ShareCardLayoutTest {
         assertTrue(chapter.insideSafeZone())
         assertFalse(chapter.overlaps(layout.title))
         assertFalse(chapter.overlaps(bar))
-        // The identity block does not move: the chapter uses the band that was already there.
         assertEquals(
             storyLayout(StoryCardKind.Progress, chapter = false).title.top,
             layout.title.top,
@@ -274,9 +556,10 @@ class ShareCardLayoutTest {
         val chapter = requireNotNull(layout.chapter)
         assertTrue(chapter.insideSafeZone())
         assertFalse(chapter.overlaps(layout.cover))
-        // v1.3.8 stacks the header: the chapter band sits below the centred cover, not beside it.
-        assertTrue("chapter did not start below the cover", chapter.top > layout.cover.bottom)
-        assertTrue("chapter band was not centred", chapter.centerX == ShareCanvasWidth / 2f)
+        assertTrue("chapter did not start below the header", chapter.top > layout.cover.bottom)
+        assertTrue("chapter did not sit below the metadata column", chapter.top > layout.author.bottom)
+        assertEquals("chapter band was not centred", ShareCanvasWidth / 2f, chapter.centerX, 0.01f)
+        assertTrue(chapter.width == ShareInnerWidth)
     }
 
     @Test
@@ -307,7 +590,6 @@ class ShareCardLayoutTest {
         )
         assertNull(storyChapterTitle(noChapters, readingProgress(noChapters)))
 
-        // The catalog invents "Chapter 1" and "Beginning" for those books; the card must not.
         val layout = storyLayout(StoryCardKind.Quote, chapter = false)
         assertNull(layout.chapter)
         assertTrue(layout.contentInsideSafeZone())
@@ -368,15 +650,10 @@ class ShareCardLayoutTest {
 
     @Test
     fun theQuoteCardGivesTheQuoteTheMostRoom() {
-        ShareSlideTier.entries.forEach { tier ->
-            val layout = storyLayout(StoryCardKind.Quote, tier = tier)
-            val body = requireNotNull(layout.body)
-            assertTrue("$tier quote area was only ${body.height}", body.height >= 400f)
-            assertTrue("$tier quote did not beat the cover", body.height > layout.cover.height)
-        }
-        // The attribution follows the quote, a pad above the card's bottom edge.
         val layout = storyLayout(StoryCardKind.Quote)
-        assertEquals(layout.card.bottom - ShareCardPad, layout.author.bottom, 0f)
+        val body = requireNotNull(layout.body)
+        assertTrue("quote area was only ${body.height}", body.height >= 700f)
+        assertTrue("quote body did not beat the cover", body.height > layout.cover.height)
     }
 
     @Test
@@ -389,11 +666,7 @@ class ShareCardLayoutTest {
             tight.card.height < full.card.height
         )
         assertEquals("the body box did not match the measured text", 120f, requireNotNull(tight.body).height, 0.01f)
-        assertEquals(
-            ShareCardPad,
-            tight.card.bottom - requireNotNull(tight.body).bottom,
-            0.01f
-        )
+        assertEquals(ShareCardPad, tight.card.bottom - requireNotNull(tight.body).bottom, 0.01f)
         // The tallest card still stops exactly on the safe bottom.
         assertEquals(ShareSafeZone.Bottom, full.card.bottom, 0.01f)
     }
@@ -413,88 +686,47 @@ class ShareCardLayoutTest {
     }
 
     @Test
-    fun everyTierKeepsEveryBlockInsideTheSafeZoneAndOutOfOverlap() {
-        ShareSlideTier.entries.forEach { tier ->
+    fun paginatedCardsKeepThePageBadgeClearOfEveryOtherBlock() {
+        listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
             listOf(false, true).forEach { rated ->
-                val layout = storyLayout(StoryCardKind.Finished, rated = rated, tier = tier, paginated = true)
-                assertTrue("$tier rated=$rated left the safe zone", layout.contentInsideSafeZone())
-                val blocks = layout.blocks
-                blocks.forEachIndexed { i, a ->
-                    blocks.drop(i + 1).forEach { b ->
-                        assertFalse("$tier rated=$rated blocks $a and $b overlap", a.overlaps(b))
-                    }
-                }
-                assertNotNull("$tier had no page badge", layout.page)
-                assertTrue("$tier page badge left the safe zone", requireNotNull(layout.page).insideSafeZone())
+                val layout = storyLayout(kind, rated = rated, paginated = true, contentHeight = 300f)
+                val page = requireNotNull(layout.page)
+                assertTrue("$kind page badge left the safe zone", page.insideSafeZone())
+                assertEquals("$kind page badge did not end at the inner right edge", ShareInnerRight, page.right, 0f)
+                assertTrue("$kind page badge reached into the header", page.bottom <= layout.cover.top)
+                assertNoOverlaps("$kind paginated", layout.blocks)
             }
         }
     }
 
     @Test
-    fun longerTiersGiveTheReviewMoreRoomAndStepTheTypeDown() {
-        val short = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Short)
-        val medium = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Medium)
-        val long = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Long)
+    fun aLongerBodyGrowsTheCardDownwardsWithEqualPadding() {
+        val short = storyLayout(StoryCardKind.Finished, contentHeight = 120f)
+        val medium = storyLayout(StoryCardKind.Finished, contentHeight = 400f)
+        val long = storyLayout(StoryCardKind.Finished, contentHeight = 845f)
 
-        val shortBody = requireNotNull(short.body).height
-        val mediumBody = requireNotNull(medium.body).height
-        val longBody = requireNotNull(long.body).height
-        assertTrue("medium body $mediumBody did not beat $shortBody", mediumBody > shortBody)
-        assertTrue("long body $longBody did not beat $mediumBody", longBody > mediumBody)
-
-        assertTrue(
-            shareTypography(ShareSlideTier.Short).textSize > shareTypography(ShareSlideTier.Medium).textSize
-        )
-        assertTrue(
-            shareTypography(ShareSlideTier.Medium).textSize > shareTypography(ShareSlideTier.Long).textSize
-        )
-
-        val quoteShort = requireNotNull(storyLayout(StoryCardKind.Quote, tier = ShareSlideTier.Short).body).height
-        val quoteLong = requireNotNull(storyLayout(StoryCardKind.Quote, tier = ShareSlideTier.Long).body).height
-        assertTrue("long quote body $quoteLong did not beat $quoteShort", quoteLong > quoteShort)
-    }
-
-    @Test
-    fun everyTierKeepsTheHeaderCentredOnTheCanvas() {
-        ShareSlideTier.entries.forEach { tier ->
-            listOf(StoryCardKind.Finished, StoryCardKind.Quote).forEach { kind ->
-                val layout = storyLayout(kind, rated = true, tier = tier)
-                assertEquals("$kind $tier cover drifted", ShareCanvasWidth / 2f, layout.cover.centerX, 0.01f)
-                assertEquals("$kind $tier title drifted", ShareCanvasWidth / 2f, layout.title.centerX, 0.01f)
-                assertEquals("$kind $tier author drifted", ShareCanvasWidth / 2f, layout.author.centerX, 0.01f)
-                layout.badge?.let {
-                    assertEquals("$kind $tier pill drifted", ShareCanvasWidth / 2f, it.centerX, 0.01f)
-                }
-                layout.rating?.let {
-                    assertEquals("$kind $tier stars drifted", ShareCanvasWidth / 2f, it.centerX, 0.01f)
-                }
-                // The whole header reads top to bottom with no sideways column.
-                assertTrue(
-                    "$kind $tier pill was not under the cover",
-                    requireNotNull(layout.badge ?: layout.percent).top >= layout.cover.bottom
-                )
-            }
-        }
-    }
-
-    @Test
-    fun theFinishedPillWrapsItsTextInsteadOfStretchingAcrossTheCard() {
-        ShareSlideTier.entries.forEach { tier ->
-            val layout = storyLayout(StoryCardKind.Finished, rated = true, tier = tier)
-            val badge = requireNotNull(layout.badge)
-            assertTrue("$tier pill was ${badge.width} wide", badge.width <= 220f)
-            assertTrue(
-                "$tier pill was ${badge.width / layout.card.width} of the card",
-                badge.width <= layout.card.width * 0.25f
+        assertTrue(short.card.height < medium.card.height)
+        assertTrue(medium.card.height < long.card.height)
+        listOf(short, medium, long).forEach { layout ->
+            assertEquals(
+                "top and bottom padding disagreed",
+                ShareCardPad,
+                layout.card.bottom - requireNotNull(layout.body).bottom,
+                0.01f
             )
-            assertTrue("$tier pill touched the card edge", badge.left > layout.card.left && badge.right < layout.card.right)
+            assertTrue("card grew past the max height", layout.card.height <= ShareCardMaxHeight)
         }
     }
 
     @Test
-    fun theLabelAndBodyAreOneBlockWithNoGapInsideTheRail() {
+    fun everyTierKeepsTheLabelAndBodyAsOneBlock() {
         ShareSlideTier.entries.forEach { tier ->
-            val layout = storyLayout(StoryCardKind.Finished, rated = true, tier = tier, contentHeight = 106f)
+            val typography = shareTypography(tier)
+            val layout = storyLayout(
+                StoryCardKind.Finished,
+                rated = true,
+                contentHeight = typography.lineHeight * 3
+            )
             val label = requireNotNull(layout.reviewLabel)
             val body = requireNotNull(layout.body)
             val gap = body.top - label.bottom

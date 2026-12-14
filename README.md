@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.9.apk](docs/assets/apk/G-Book-v1.3.9.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.4.0.apk](docs/assets/apk/G-Book-v1.4.0.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.9 (versionCode 71) |
+| Version | 1.4.0 (versionCode 72) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.2 MB |
-| SHA-256 | `a7125d72bb4d4a9a4a1a5676a4c3dff5bf0ee8268709e52860f53d42b082df45` |
+| Size | 12.1 MB |
+| SHA-256 | `52ec9d2f84c613aacda36ea5d3b224fa16d1cdadb053c4117e54e623cea6f348` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.0**: Review, rating-only and quote share cards now share one editorial horizontal header. The card spans x = 60 to 1020 with 52px of padding on every side, a fixed 210×315 cover sits on the left, and a left-aligned metadata column 610px wide sits beside it with a wrap-content FINISHED or QUOTE pill, an adaptive bold title, a 33px author line and a 52px star row. Titles are never truncated: the title walks a 56, 48, 42, 36 and 32px ladder and takes the largest step whose full wrapped stack fits beside the cover, and if even 32px overflows the header grows past 315px and the body and pagination adjust. Every wrapped line is measured with the same TextPaint the renderer draws with, with a right-side overhang margin of 12px for italic and 8px for upright text, and a long unbroken token breaks at character boundaries. A 1.5px divider separates the header from the body, MY REVIEW sits 14px above the first line, and the 4px accent rail runs from the label top to the last line; a rating-only card omits the divider, label and rail. Body type steps through 38, 34 and 31px with 22px between real paragraphs, and longer text splits onto numbered 1 / 2 slides with no ellipsis. Card height is computed from the measured content with equal 52px padding and the assembly is centred in the Story safe zone. The in-app preview renders the same bitmap pipeline as the exported PNG and the live word and card count uses the same Paint-backed planner. All 487 JVM tests pass, the signed APK carries CN=Gerry, versionCode 72, and is not debuggable. No library was added. The v1.3.4 TTS and cold start work, the v1.3.5 and v1.3.6 quote selection fixes and the v1.3.7 to v1.3.9 card work are unchanged. This release was tested on a real phone before publishing.
 
 **1.3.9**: Share cards now size themselves to their content. The card border is computed from the measured height of the cover, the header and the review or quote, with equal 54px padding on every side, and the G-Book wordmark plus card assembly is centred inside the Story safe zone, so there is no hollow band at the bottom of the card and the wordmark no longer sits under Instagram's top chrome. The cover stays prominent on every tier: 420px tall for short entries, 340 for medium and 232 for the longest, where v1.3.8 had shrunk it to 190. MY REVIEW and the body text are now one block with a fixed 14px gap, and the purple accent rail runs from the label to the last line without a hole in it. Body type is larger, 38, 33 and 30px with line heights around 1.4x and 20 to 22px between paragraphs, and the size step is chosen by measuring the real wrapped height rather than counting characters. Wrapping uses a per-character advance table for the serif face instead of assuming every character is 52% of the type size. One consequence worth knowing: 140 words in four paragraphs fits one card with or without stars, while a 200 word review now splits cleanly onto 1 / 2 and 2 / 2 instead of squeezing into smaller type. Seven new JVM tests cover the cover floor, the tight label gap, the dynamic card height, safe zone centring and the measurement driven type step, and all 479 JVM tests pass. The signed APK carries CN=Gerry, versionCode 71, and is not debuggable. No library was added. The v1.3.4 TTS and cold start work and the v1.3.5 to v1.3.8 quote and card work are unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real device verification is still pending.
 

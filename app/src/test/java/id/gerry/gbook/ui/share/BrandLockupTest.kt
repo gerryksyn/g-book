@@ -64,7 +64,7 @@ class BrandLockupTest {
 
         assertTrue(shift > 0f)
         assertEquals(10.8f, shift, 0.01f)
-        assertEquals(brandIconVerticalShift(), shift, 0.01f)
+        assertEquals((iconSize - brandCapHeight()) / 2f, shift, 0.01f)
     }
 
     @Test

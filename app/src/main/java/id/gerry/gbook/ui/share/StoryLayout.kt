@@ -6,20 +6,20 @@ import id.gerry.gbook.ReadingProgress
 import id.gerry.gbook.chapterProgress
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.snapRating
+import kotlin.math.max
 
 /**
  * Geometry for the three Instagram Story cards, in canvas pixels on a 1080x1920 canvas.
  *
  * The whole point of this file is that the layout is *data*, not drawing code. The canvas
- * renderer in [ShareUtils] and the Compose preview in [ShareCard] both read the same boxes, so
- * the preview cannot promise something the exported PNG does not do. The JVM tests then assert
- * the property that matters and cannot be checked by eye: every box sits inside the Instagram
- * Story safe zone, on both the top and the bottom edge.
+ * renderer in [ShareUtils] and the in-app preview both read the same boxes and the same
+ * pre-wrapped lines, so the preview cannot promise something the exported PNG does not do.
  *
- * v1.3.9 made the card height a function of the measured content instead of a fixed 1248px
- * block. A short review now gets a short card and a long one gets a tall card, and the whole
- * lockup plus card assembly is centred inside the safe zone, so the bottom of the card is never
- * a hollow band and the wordmark is never jammed against Instagram's top chrome.
+ * v1.4.0 replaced the vertically stacked header with one editorial horizontal header shared by
+ * the review and quote cards: a fixed 210x315 cover on the left, and a left-aligned metadata
+ * column (pill, title, author, optional stars) beside it. The cover never shrinks, whatever the
+ * length of the text, and every text column is wrapped against the exact right edge it will be
+ * drawn into.
  */
 
 /** The 9:16 canvas every card is rasterised at. */
@@ -29,32 +29,27 @@ internal const val ShareCanvasHeight = 1920
 /**
  * The band of the canvas Instagram actually leaves visible.
  *
- * The Story viewer draws its own chrome over the image. Across the top it puts the profile
- * picture, the username and the close button; across the bottom it puts the reply bar, the heart
- * and the share icons. v1.3.9 set the reserve to the tightest values that still clear that
- * chrome, which buys 120px of extra card height compared with v1.3.8 and is what lets a 140 word
- * review sit on one card at 30px instead of 26px.
- *
- * The card keeps 54px of its own padding below the last line, so the text itself ends at 1656
- * and the reply bar only ever covers the card's bottom border, never a glyph.
+ * The Story viewer draws its own chrome over the image: the profile row and close button across
+ * the top, the reply bar and action icons across the bottom. The card keeps 52px of its own
+ * padding below the last line, so the text ends 52px above the reserve and the reply bar only
+ * ever covers the card's bottom border, never a glyph.
  *
  * The *background* still bleeds across the full canvas: the gradient and the cover wash run edge
- * to edge, and only the content is confined to this box. That is what makes the card feel full
- * screen while staying readable.
+ * to edge, and only the content is confined to this box.
  */
 internal object ShareSafeZone {
-    /** 220px: 11.5% of 1920, reserved for the profile row and close button. */
+    /** 220px: reserved for the profile row and close button. */
     const val Top = 220f
 
-    /** 1710px: 1920 minus 210px (10.9%), reserved for the reply bar and the action icons. */
+    /** 1710px: reserved for the reply bar and the action icons. */
     const val Bottom = 1710f
 
     /** Usable height, 1490px. */
     const val Height = Bottom - Top
 
-    /** Side margin of every card, wide enough to read as a framed card rather than a bleed. */
-    const val Left = 56f
-    const val Right = ShareCanvasWidth - 56f
+    /** Outer side margin of every card. v1.4.0 narrowed this to 60 to widen the content box. */
+    const val Left = 60f
+    const val Right = ShareCanvasWidth - 60f
     const val Width = Right - Left
 }
 
@@ -90,10 +85,10 @@ internal data class StoryBox(
 /** Which of the three story templates a layout describes. */
 internal enum class StoryCardKind { Quote, Progress, Finished }
 
-/** Inner padding of the card shell. Equal on all four sides in v1.3.9. */
-internal const val ShareCardPad = 54f
+/** Inner padding of the card shell. Equal on all four sides. */
+internal const val ShareCardPad = 52f
 
-/** Wordmark and icon sizes, shared by the canvas renderer and the Compose preview. */
+/** Wordmark and icon sizes, shared by the canvas renderer and the in-app preview. */
 internal const val BrandWordmarkSize = 72f
 internal const val BrandIconSize = 72f
 
@@ -112,19 +107,70 @@ internal const val ShareBrandGap = 48f
 /**
  * Tallest card that still fits the safe zone with the lockup above it.
  *
- * 1490 - 72 - 48 = 1370. Every template clamps its content-measured height to this, and the
- * progress card uses it outright because it has no variable-length body.
+ * 1490 - 72 - 48 = 1370. Every card clamps its content-measured height to this.
  */
 internal const val ShareCardMaxHeight = ShareSafeZone.Height - BrandIconSize - ShareBrandGap
 
-/**
- * Gap between the MY REVIEW label and the first body line.
- *
- * The label and the body are one block: the accent rail runs from the label's top to the last
- * line's bottom, so any slack here would show as a floating bar with a hole in it. 14px is
- * enough to separate the eyebrow from the prose without opening that hole.
- */
+/** Inner content box: the card minus its padding. x = 112..968, width 856. */
+internal const val ShareInnerLeft = ShareSafeZone.Left + ShareCardPad
+internal const val ShareInnerRight = ShareSafeZone.Right - ShareCardPad
+internal const val ShareInnerWidth = ShareInnerRight - ShareInnerLeft
+
+/** The fixed cover: 210x315, a 2:3 book ratio, identical on every card and every tier. */
+internal const val ShareCoverWidth = 210f
+internal const val ShareCoverHeight = 315f
+internal const val ShareCoverRadius = 18f
+
+/** Gap between the cover and the metadata column. */
+internal const val ShareMetaGap = 36f
+
+/** Left edge of the metadata column: 112 + 210 + 36 = 358. */
+internal const val ShareMetaLeft = ShareInnerLeft + ShareCoverWidth + ShareMetaGap
+
+/** Width of the metadata column: 968 - 358 = 610. */
+internal const val ShareMetaWidth = ShareInnerRight - ShareMetaLeft
+
+/** The 4px accent rail and the 24px gap that together push the body text to x = 140. */
+internal const val ShareRailWidth = 4f
+internal const val ShareRailGap = 24f
+internal const val ShareBodyStartX = ShareInnerLeft + ShareRailWidth + ShareRailGap
+
+/** Gap between the MY REVIEW label and the first body line. */
 internal const val ShareLabelBodyGap = 14f
+
+/** Height of the MY REVIEW eyebrow box. */
+internal const val ShareLabelHeight = 28f
+
+/** Vertical breathing room above and below the divider. */
+internal const val ShareDividerGap = 32f
+
+/** Thickness of the divider rule. */
+internal const val ShareDividerThickness = 1.5f
+
+/** Pill metrics: a wrap-content capsule, measured from its own text. */
+internal const val SharePillHeight = 50f
+internal const val SharePillTextSize = 30f
+internal const val SharePillPadX = 28f
+
+/**
+ * Header type.
+ *
+ * v1.4.0 polish scales the metadata column up so it balances the 210x315 cover. The title has no
+ * line cap and is never ellipsized: [fitShareTitle] walks this ladder from largest to smallest
+ * and keeps the first step whose wrapped lines still let the whole stack fit beside the cover.
+ * If even the smallest step is taller than the cover, the header simply grows past 315px and
+ * every line is kept.
+ */
+internal val ShareTitleSizes = floatArrayOf(56f, 48f, 42f, 36f, 32f)
+internal const val ShareTitleMinSize = 32f
+internal const val ShareTitleLineFactor = 1.24f
+internal const val ShareAuthorSize = 33f
+internal const val ShareAuthorLineHeight = 41f
+internal const val ShareAuthorMaxLines = 2
+internal const val ShareRatingHeight = 52f
+private const val SharePillGap = 18f
+private const val ShareTitleAuthorGap = 12f
+private const val ShareRatingGap = 14f
 
 /** Baseline the brand lockup is drawn on when the assembly fills the safe zone. */
 internal const val brandBaseline = ShareSafeZone.Top + (BrandCapHeightRatio * BrandWordmarkSize + BrandIconSize) / 2f
@@ -147,24 +193,15 @@ internal fun brandIconTop(
 /**
  * Baseline for a lockup whose icon top is [iconTop].
  *
- * The inverse of [brandIconTop]. v1.3.9 places the lockup from the layout instead of a constant,
- * so the renderer derives its baseline from the box the layout produced.
+ * The inverse of [brandIconTop]. The renderer derives its baseline from the box the layout
+ * produced, so the lockup can follow the card as the card's height changes.
  */
 internal fun brandBaselineAt(iconTop: Float, iconSize: Float = BrandIconSize, capHeight: Float = brandCapHeight()): Float =
     iconTop + (capHeight + iconSize) / 2f
 
 /**
- * Downward shift of the icon in the Compose preview.
- *
- * The preview uses a centred Row, so it cannot position against a text baseline. Applying this
- * same delta to the badge gives the preview the alignment the exported PNG actually has.
+ * Left edge of the icon frame once the whole lockup is centred on [canvasWidth].
  */
-internal fun brandIconVerticalShift(
-    iconSize: Float = BrandIconSize,
-    capHeight: Float = brandCapHeight()
-): Float = (iconSize - capHeight) / 2f
-
-/** Left edge of the icon frame once the whole lockup is centred on [canvasWidth]. */
 internal fun brandHeaderStartX(iconSize: Float, wordWidth: Float, canvasWidth: Int): Float =
     (canvasWidth - (iconSize + brandLockupGap + wordWidth)) / 2f
 
@@ -183,41 +220,33 @@ internal const val brandLockupGap = 0f
 /**
  * Every line of app-generated copy on a story card.
  *
- * The canvas renderer and the Compose preview both draw from these constants, so a card cannot
+ * The canvas renderer and the in-app preview both draw from these constants, so a card cannot
  * show a chapter count in the exported PNG while the preview shows something else. None of them
- * carries a chapter number, a page number or any other count: the only numbers on a card are the
- * reading percentage and the progress bar, both of which the reader asked to keep.
+ * carries a chapter number, a page number or any other count.
  */
 internal object StoryCopy {
     const val Reading = "READ"
     const val Complete = "COMPLETE"
     const val FinishedBadge = "FINISHED"
+    const val QuoteBadge = "QUOTE"
     const val ReviewLabel = "MY REVIEW"
 }
 
 /**
  * The one rating value the finished card renders.
  *
- * Both the Canvas exporter and the Compose preview call this before they ask for [storyLayout], so
- * a selected rating can never be dropped by a default `rated = false` argument. It also snaps the
- * stored value one last time, which keeps an old or hand-edited book from producing a star that is
- * neither full nor half.
+ * Both the Canvas exporter and the preview call this before they ask for [storyLayout], so a
+ * selected rating can never be dropped by a default `rated = false` argument. It also snaps the
+ * stored value one last time, which keeps an old or hand-edited book from producing a star that
+ * is neither full nor half.
  */
 internal fun finishedStoryRating(book: Book): Float? = snapRating(book.rating)
 
 /**
  * The authored chapter title for the reader's current position, or null when the book has none.
  *
- * This deliberately does not use [ReadingProgress.chapterTitle] on its own. The chapter catalog
- * fills a missing label with "Chapter N", and a book with no table of contents becomes a single
- * chapter called "Beginning". Both are useful in the chapter picker, where something has to be
- * listed, but on a share card they would be invented text. The card only prints a title the
- * publisher actually wrote; anything blank or placeholder returns null so the chapter band
- * collapses instead of showing a made-up label.
- *
- * The raw chapter is found by the catalog's navigation id first and by its start paragraph
- * second, so filtering and merging in the catalog cannot make this point at a different chapter
- * than the one [readingProgress] reports.
+ * The card only prints a title the publisher actually wrote; anything blank or placeholder
+ * returns null so the chapter band collapses instead of showing a made-up label.
  */
 internal fun storyChapterTitle(
     book: Book,
@@ -247,7 +276,7 @@ private val ChapterTotal = Regex("^(chapter\\s+\\d+)\\s+of\\s+\\d+\\b", RegexOpt
 /** "Page 12" and "p. 12 of 300" are positions, not chapter names. */
 private val PageLabel = Regex("^(?:page|pg|p)\\.?\\s*\\d+(?:\\s+of\\s+\\d+)?$", RegexOption.IGNORE_CASE)
 
-/** Status line for the progress and quote cards. */
+/** Status line for the progress card. */
 internal fun storyStatusLabel(finished: Boolean): String =
     if (finished) StoryCopy.Complete else StoryCopy.Reading
 
@@ -257,45 +286,55 @@ internal fun storyStatusLabel(finished: Boolean): String =
  */
 internal fun storyCardCopy(kind: StoryCardKind, finished: Boolean): List<String> = listOfNotNull(
     StoryCopy.FinishedBadge.takeIf { kind == StoryCardKind.Finished },
-    storyStatusLabel(finished).takeIf { kind != StoryCardKind.Finished },
+    StoryCopy.QuoteBadge.takeIf { kind == StoryCardKind.Quote },
+    storyStatusLabel(finished).takeIf { kind == StoryCardKind.Progress },
     StoryCopy.ReviewLabel
 )
 
 /**
- * One card's full layout: every rectangle the renderer and the preview need, plus the type sizes
- * that belong to those rectangles.
- *
- * Blocks are nullable because the three templates genuinely differ: only the progress card has a
- * percentage headline, only the finished card has a badge, only the quote card has an attribution
- * footer.
+ * One card's full layout: every rectangle the renderer needs, the pre-wrapped header lines, and
+ * the type sizes that belong to those rectangles.
  */
 internal data class StoryLayout(
     val kind: StoryCardKind,
     val brand: StoryBox,
     val card: StoryBox,
     val cover: StoryBox,
+    /** Reading percentage. Progress card only. */
     val percent: StoryBox?,
+    /** READ / COMPLETE caption. Progress card only. */
     val status: StoryBox?,
+    /** Progress bar. Progress card only. */
     val bar: StoryBox?,
     /** Authored chapter title. Null when the book has no usable chapter metadata. */
     val chapter: StoryBox?,
+    /** Wrap-content pill: FINISHED on reviews, QUOTE on quotes. Null on the progress card. */
     val badge: StoryBox?,
-    /** Star row directly under the FINISHED badge. Null on an unrated finished book. */
+    /** Star row under the metadata column. Null on an unrated review or a quote. */
     val rating: StoryBox?,
     /** Page badge ("1 / 2") on a paginated card. Null on a single-card share. */
     val page: StoryBox?,
-    /** Rule under the quote card's header. Zero on the other templates. */
+    /** Rule between the header and the body. Zero when there is no body. */
     val dividerY: Float,
     val title: StoryBox,
     val author: StoryBox,
     val reviewLabel: StoryBox?,
-    /** Quote text for a quote card, review text for a finished card. Null for the progress card. */
+    /** Body text column. Left edge is [ShareBodyStartX], so the rail never eats a wrapped line. */
     val body: StoryBox?,
+    /** Text inside the pill, or null on the progress card. */
+    val badgeText: String?,
+    /** Title wrapped at its chosen size, drawn verbatim; never truncated. */
+    val titleLines: List<String>,
+    /** Author already wrapped to its two-line budget, drawn verbatim. */
+    val authorLines: List<String>,
     val percentSize: Float,
     val statusSize: Float,
     val chapterSize: Float,
     val titleSize: Float,
+    val titleLineHeight: Float,
     val authorSize: Float,
+    val authorLineHeight: Float,
+    val badgeSize: Float,
     val pageSize: Float,
     val coverRadius: Float
 ) {
@@ -318,134 +357,18 @@ internal data class StoryLayout(
     fun contentInsideSafeZone(): Boolean = blocks.all { it.insideSafeZone() }
 }
 
-/** The progress card keeps its hero cover; review and quote covers come from their tier profile. */
+/** The progress card keeps its own vertical showcase; it is not a review or a quote card. */
 private const val ProgressCoverWidth = 320f
 private const val ProgressCoverHeight = 460f
-
-/** Type sizes. Named here so the preview and the PNG cannot disagree. */
 private const val ProgressPercentSize = 124f
-private const val QuotePercentSize = 104f
 private const val StatusSize = 30f
 private const val ChapterSize = 30f
-private const val TitleSize = 46f
-
-/**
- * Height of the chapter band. Two comfortable lines at [ChapterSize], or three smaller lines
- * after the renderer fits a long title. Both cards use the same band so a title wraps the same
- * way on each.
- */
+private const val ProgressTitleSize = 46f
+private const val ProgressAuthorSize = 32f
 private const val ChapterBandHeight = 104f
-private const val AuthorSize = 32f
 
-/** Vertical breathing room under the quote card's divider, before the first line. */
-private const val QuoteBodyGap = 14f
-
-/**
- * Header spacing for the review card. Every tier uses the same centred stack: cover, compact
- * FINISHED pill, stars, title and author.
- *
- * v1.3.9 keeps the cover between 236 and 420 tall on every tier. v1.3.8 dropped the long tier to
- * 190, which read as a thumbnail on a 1080 wide canvas; the extra card height bought by the
- * tighter safe zone pays for the larger cover without shrinking the type.
- */
-private data class FinishedProfile(
-    val coverWidth: Float,
-    val coverHeight: Float,
-    val badgeWidth: Float,
-    val badgeHeight: Float,
-    val badgeGap: Float,
-    val ratingGap: Float,
-    val ratingHeight: Float,
-    val ratedTitleGap: Float,
-    val plainTitleGap: Float,
-    val titleHeight: Float,
-    val authorGap: Float,
-    val authorHeight: Float,
-    val labelGap: Float,
-    val labelHeight: Float,
-    val titleSize: Float,
-    val authorSize: Float
-)
-
-private fun finishedProfile(tier: ShareSlideTier): FinishedProfile = when (tier) {
-    ShareSlideTier.Short -> FinishedProfile(
-        300f, 420f, 200f, 56f, 28f, 18f, 48f, 100f, 36f, 120f, 8f, 38f, 38f, 38f, 46f, 32f
-    )
-    ShareSlideTier.Medium -> FinishedProfile(
-        243f, 340f, 190f, 52f, 24f, 16f, 44f, 76f, 28f, 108f, 8f, 36f, 32f, 34f, 42f, 28f
-    )
-    ShareSlideTier.Long -> FinishedProfile(
-        176f, 232f, 180f, 44f, 16f, 10f, 34f, 56f, 22f, 88f, 4f, 32f, 16f, 26f, 38f, 26f
-    )
-}
-
-/**
- * Height of the cover-to-label stack, from the top of the cover to the bottom of the label.
- *
- * The star row is *not* added separately: [FinishedProfile.ratedTitleGap] is measured from the
- * pill's bottom and already spans the stars, so adding their height again would inflate the
- * header by 66px and leave a hole under the review.
- */
-private fun finishedHeaderHeight(p: FinishedProfile, rated: Boolean): Float =
-    p.coverHeight + p.badgeGap + p.badgeHeight +
-        (if (rated) p.ratedTitleGap else p.plainTitleGap) +
-        p.titleHeight + p.authorGap + p.authorHeight + p.labelGap + p.labelHeight
-
-/** Everything in a review card that is not the body text. */
-private fun finishedFixedHeight(p: FinishedProfile, rated: Boolean): Float =
-    ShareCardPad * 2f + finishedHeaderHeight(p, rated) + ShareLabelBodyGap
-
-/**
- * Body height for a review card: the measured text, clamped to the space the tallest card leaves.
- *
- * [contentHeight] is null when the caller only wants the maximum box, which is what the
- * pagination probe and the Compose preview use before a slide exists.
- */
-private fun finishedBodyHeight(p: FinishedProfile, rated: Boolean, contentHeight: Float?): Float {
-    val available = (ShareCardMaxHeight - finishedFixedHeight(p, rated)).coerceAtLeast(1f)
-    return (contentHeight ?: available).coerceIn(1f, available)
-}
-
-/** Centred header for the quote card. The reading metadata follows the cover, not a side column. */
-private data class QuoteProfile(
-    val coverWidth: Float,
-    val coverHeight: Float,
-    val metaWidth: Float,
-    val metaGap: Float,
-    val percentHeight: Float,
-    val statusHeight: Float,
-    val barGap: Float,
-    val barHeight: Float,
-    val chapterGap: Float,
-    val dividerGap: Float,
-    val footerBodyGap: Float,
-    val titleHeight: Float,
-    val authorGap: Float,
-    val authorHeight: Float
-)
-
-private fun quoteProfile(tier: ShareSlideTier): QuoteProfile = when (tier) {
-    ShareSlideTier.Short -> QuoteProfile(
-        300f, 420f, 420f, 20f, 118f, 40f, 10f, 30f, 12f, 24f, 24f, 76f, 10f, 38f
-    )
-    ShareSlideTier.Medium -> QuoteProfile(
-        243f, 340f, 380f, 16f, 100f, 36f, 8f, 28f, 10f, 20f, 20f, 66f, 8f, 34f
-    )
-    ShareSlideTier.Long -> QuoteProfile(
-        176f, 232f, 340f, 12f, 64f, 28f, 8f, 20f, 8f, 16f, 16f, 58f, 6f, 30f
-    )
-}
-
-/** Everything in a quote card that is not the quote itself. */
-private fun quoteFixedHeight(q: QuoteProfile, chapter: Boolean): Float =
-    ShareCardPad * 2f + q.coverHeight + q.metaGap + q.percentHeight + q.statusHeight +
-        q.barGap + q.barHeight + (if (chapter) q.chapterGap + ChapterBandHeight else 0f) +
-        q.dividerGap + QuoteBodyGap + q.footerBodyGap + q.titleHeight + q.authorGap + q.authorHeight
-
-private fun quoteBodyHeight(q: QuoteProfile, chapter: Boolean, contentHeight: Float?): Float {
-    val available = (ShareCardMaxHeight - quoteFixedHeight(q, chapter)).coerceAtLeast(1f)
-    return (contentHeight ?: available).coerceIn(1f, available)
-}
+/** Right-side allowance for header text, which is always upright. */
+private fun headerSafety(textSize: Float): Float = shareSafetyMargin(textSize, italic = false)
 
 /**
  * Top of the lockup + card assembly when the card is [cardHeight] tall.
@@ -462,33 +385,142 @@ internal fun shareAssemblyTop(cardHeight: Float): Float =
 internal fun shareCardTop(cardHeight: Float): Float =
     shareAssemblyTop(cardHeight) + BrandIconSize + ShareBrandGap
 
+/** The pill label a template prints. */
+internal fun storyPillText(kind: StoryCardKind): String? = when (kind) {
+    StoryCardKind.Finished -> StoryCopy.FinishedBadge
+    StoryCardKind.Quote -> StoryCopy.QuoteBadge
+    StoryCardKind.Progress -> null
+}
+
+/** Wrap-content pill width: its own measured text plus a fixed horizontal padding. */
+internal fun sharePillWidth(text: String, measurer: TextWidthMeasurer): Float =
+    measurer.measure(text, SharePillTextSize, bold = true, italic = false) + SharePillPadX * 2f
+
+/** Measured height of the metadata column beside the cover. */
+private fun metaStackHeight(
+    pillHeight: Float,
+    titleHeight: Float,
+    authorHeight: Float,
+    ratingHeight: Float
+): Float {
+    var height = 0f
+    if (pillHeight > 0f) height += pillHeight + SharePillGap
+    height += titleHeight + ShareTitleAuthorGap + authorHeight
+    if (ratingHeight > 0f) height += ShareRatingGap + ratingHeight
+    return height
+}
+
+/** The title at one ladder step: the size, its line box, and every wrapped line. */
+internal data class ShareTitleFit(
+    val size: Float,
+    val lineHeight: Float,
+    val lines: List<String>
+) {
+    val height: Float get() = max(1, lines.size) * lineHeight
+}
+
 /**
- * Builds the layout for [kind] and [tier].
+ * Picks the largest bold title step whose full stack still fits beside the 315px cover.
+ *
+ * Every step wraps with the real [measurer] against `metaMaxWidth - rightSafetyMargin`, and no
+ * line is ever dropped or ellipsized. When even the smallest step overflows, that step is
+ * returned with all its lines intact so the caller can grow the header instead of cutting text.
+ */
+internal fun fitShareTitle(
+    title: String,
+    measurer: TextWidthMeasurer,
+    pillHeight: Float = SharePillHeight,
+    authorHeight: Float = ShareAuthorLineHeight,
+    ratingHeight: Float = 0f
+): ShareTitleFit {
+    val limit = ShareMetaWidth - shareSafetyMargin(ShareTitleMinSize, italic = false)
+    var last: ShareTitleFit? = null
+    ShareTitleSizes.forEach { size ->
+        val lineHeight = size * ShareTitleLineFactor
+        val lines = wrapShareParagraph(title, size, limit, measurer, bold = true, italic = false)
+        val fit = ShareTitleFit(size, lineHeight, lines)
+        last = fit
+        val stack = metaStackHeight(pillHeight, fit.height, authorHeight, ratingHeight)
+        if (stack <= ShareCoverHeight) return fit
+    }
+    return last ?: ShareTitleFit(ShareTitleMinSize, ShareTitleMinSize * ShareTitleLineFactor, emptyList())
+}
+
+/**
+ * Builds the layout for [kind].
  *
  * [contentHeight] is the measured ink height of the body text for the slide being drawn. It is
  * what makes the card hug its content: pass the real height and the card grows to exactly that,
- * pass null and the layout reports the tallest box the card can offer, which is what pagination
+ * pass null and the layout reports the tallest body the card can offer, which is what pagination
  * measures against.
+ *
+ * [hasBody] is false for a rating-only review card, where the divider, the MY REVIEW label and
+ * the accent rail are omitted entirely instead of being left dangling over an empty section.
+ *
+ * [title] and [author] are the raw book strings. They are wrapped here with [measurer] so the
+ * header height the card is built from is the height the renderer actually draws.
  */
 internal fun storyLayout(
     kind: StoryCardKind,
     rated: Boolean = false,
     chapter: Boolean = false,
-    tier: ShareSlideTier = ShareSlideTier.Short,
     paginated: Boolean = false,
-    contentHeight: Float? = null
+    contentHeight: Float? = null,
+    hasBody: Boolean = true,
+    title: String = "Untitled",
+    author: String = "Unknown author",
+    measurer: TextWidthMeasurer = MetricTextMeasurer
 ): StoryLayout {
-    val cardHeight = when (kind) {
-        StoryCardKind.Progress -> ShareCardMaxHeight
-        StoryCardKind.Finished -> {
-            val p = finishedProfile(tier)
-            finishedFixedHeight(p, rated) + finishedBodyHeight(p, rated, contentHeight)
-        }
-        StoryCardKind.Quote -> {
-            val q = quoteProfile(tier)
-            quoteFixedHeight(q, chapter) + quoteBodyHeight(q, chapter, contentHeight)
-        }
+    val pillText = storyPillText(kind)
+    val pillWidth = pillText?.let {
+        sharePillWidth(it, measurer).coerceAtMost(ShareMetaWidth - headerSafety(SharePillTextSize))
     }
+
+    val titleText = title.ifBlank { "Untitled" }
+    val authorText = cleanShareAuthor(author).ifBlank { "Unknown author" }
+    val authorLimit = ShareMetaWidth - headerSafety(ShareAuthorSize)
+    val authorLines = wrapShareLimited(
+        authorText, ShareAuthorSize, authorLimit, ShareAuthorMaxLines, measurer
+    )
+    val authorHeight = max(1, authorLines.size) * ShareAuthorLineHeight
+    val ratingHeight = if (kind == StoryCardKind.Finished && rated) ShareRatingHeight else 0f
+    val pillHeight = if (pillText != null) SharePillHeight else 0f
+    // The title walks the size ladder until the full stack fits beside the cover. It is never
+    // capped or ellipsized: if even the smallest step overflows, every line is kept and the
+    // header grows past 315px below.
+    val titleFit = fitShareTitle(
+        title = titleText,
+        measurer = measurer,
+        pillHeight = pillHeight,
+        authorHeight = authorHeight,
+        ratingHeight = ratingHeight
+    )
+    val titleLines = titleFit.lines
+    val titleHeight = titleFit.height
+    val stackHeight = metaStackHeight(
+        pillHeight = pillHeight,
+        titleHeight = titleHeight,
+        authorHeight = authorHeight,
+        ratingHeight = ratingHeight
+    )
+
+    val headerHeight = max(ShareCoverHeight, stackHeight)
+    val chapterBand = if (kind == StoryCardKind.Quote && chapter) 16f + ChapterBandHeight else 0f
+    val sectionHeight = when {
+        kind == StoryCardKind.Progress -> 0f
+        !hasBody -> 0f
+        kind == StoryCardKind.Finished -> ShareDividerGap * 2f + ShareLabelHeight + ShareLabelBodyGap
+        else -> ShareDividerGap * 2f
+    }
+    val fixedHeight = ShareCardPad * 2f + headerHeight + chapterBand + sectionHeight
+    val available = (ShareCardMaxHeight - fixedHeight).coerceAtLeast(1f)
+    val bodyHeight = when {
+        kind == StoryCardKind.Progress -> 0f
+        !hasBody -> 0f
+        else -> (contentHeight ?: available).coerceIn(1f, available)
+    }
+    val cardHeight = if (kind == StoryCardKind.Progress) ShareCardMaxHeight else fixedHeight + bodyHeight
+
     val cardTop = shareCardTop(cardHeight)
     val card = StoryBox(ShareSafeZone.Left, cardTop, ShareSafeZone.Right, cardTop + cardHeight)
     val brandTop = shareAssemblyTop(cardHeight)
@@ -498,219 +530,187 @@ internal fun storyLayout(
         right = ShareSafeZone.Right,
         bottom = brandTop + BrandIconSize
     )
-    val contentLeft = card.left + ShareCardPad
-    val contentRight = card.right - ShareCardPad
-    val contentTop = card.top + ShareCardPad
-    val contentBottom = card.bottom - ShareCardPad
-    // Page badge sits in the quiet strip inside the card's top edge, clear of the centred cover.
+    val innerTop = card.top + ShareCardPad
+    val innerBottom = card.bottom - ShareCardPad
+
+    // Page pill sits in the card's top padding band, clear of the header, the metadata column
+    // and the body, so it can never collide with any of them.
     val page = if (paginated) {
-        StoryBox(contentRight - 132f, card.top + 18f, contentRight, card.top + 58f)
+        StoryBox(ShareInnerRight - 96f, card.top + 10f, ShareInnerRight, card.top + 46f)
     } else null
 
-    return when (kind) {
-        StoryCardKind.Progress -> {
-            val cover = StoryBox(
-                left = (ShareCanvasWidth - ProgressCoverWidth) / 2f,
-                top = contentTop,
-                right = (ShareCanvasWidth + ProgressCoverWidth) / 2f,
-                bottom = contentTop + ProgressCoverHeight
-            )
-            val percentTop = cover.bottom + 56f
-            val percent = StoryBox(contentLeft, percentTop, contentRight, percentTop + 160f)
-            val status = StoryBox(contentLeft, percent.bottom, contentRight, percent.bottom + 44f)
-            val barTop = status.bottom + 34f
-            val bar = StoryBox(contentLeft, barTop, contentRight, barTop + 32f)
-            val chapterBox = if (chapter) {
-                StoryBox(
-                    contentLeft,
-                    bar.bottom + 34f,
-                    contentRight,
-                    bar.bottom + 34f + ChapterBandHeight
-                )
-            } else null
-            val title = StoryBox(contentLeft, bar.bottom + 160f, contentRight, contentBottom - 54f)
-            val author = StoryBox(contentLeft, title.bottom + 8f, contentRight, contentBottom)
+    if (kind == StoryCardKind.Progress) {
+        // The progress card keeps its own centred showcase and its own larger identity type, so
+        // its lines are wrapped against the full inner width at the sizes it actually draws.
+        val progressTitleLines = wrapShareLimited(
+            title.ifBlank { "Untitled" },
+            ProgressTitleSize,
+            ShareInnerWidth - headerSafety(ProgressTitleSize),
+            2,
+            measurer,
+            bold = true
+        )
+        val progressAuthorLines = wrapShareLimited(
+            cleanShareAuthor(author).ifBlank { "Unknown author" },
+            ProgressAuthorSize,
+            ShareInnerWidth - headerSafety(ProgressAuthorSize),
+            2,
+            measurer
+        )
+        val cover = StoryBox(
+            left = (ShareCanvasWidth - ProgressCoverWidth) / 2f,
+            top = innerTop,
+            right = (ShareCanvasWidth + ProgressCoverWidth) / 2f,
+            bottom = innerTop + ProgressCoverHeight
+        )
+        val percentTop = cover.bottom + 56f
+        val percent = StoryBox(ShareInnerLeft, percentTop, ShareInnerRight, percentTop + 160f)
+        val status = StoryBox(ShareInnerLeft, percent.bottom, ShareInnerRight, percent.bottom + 44f)
+        val barTop = status.bottom + 34f
+        val bar = StoryBox(ShareInnerLeft, barTop, ShareInnerRight, barTop + 32f)
+        val chapterBox = if (chapter) {
+            StoryBox(ShareInnerLeft, bar.bottom + 34f, ShareInnerRight, bar.bottom + 34f + ChapterBandHeight)
+        } else null
+        val titleBox = StoryBox(ShareInnerLeft, bar.bottom + 160f, ShareInnerRight, innerBottom - 54f)
+        val authorBox = StoryBox(ShareInnerLeft, titleBox.bottom + 8f, ShareInnerRight, innerBottom)
+        return StoryLayout(
+            kind = kind,
+            brand = brand,
+            card = card,
+            cover = cover,
+            percent = percent,
+            status = status,
+            bar = bar,
+            chapter = chapterBox,
+            badge = null,
+            rating = null,
+            page = null,
+            dividerY = 0f,
+            title = titleBox,
+            author = authorBox,
+            reviewLabel = null,
+            body = null,
+            badgeText = null,
+            titleLines = progressTitleLines,
+            authorLines = progressAuthorLines,
+            percentSize = ProgressPercentSize,
+            statusSize = StatusSize,
+            chapterSize = ChapterSize,
+            titleSize = ProgressTitleSize,
+            titleLineHeight = ProgressTitleSize * 1.36f,
+            authorSize = ProgressAuthorSize,
+            authorLineHeight = ProgressAuthorSize * 1.36f,
+            badgeSize = SharePillTextSize,
+            pageSize = 24f,
+            coverRadius = 26f
+        )
+    }
 
-            StoryLayout(
-                kind = kind,
-                brand = brand,
-                card = card,
-                cover = cover,
-                percent = percent,
-                status = status,
-                bar = bar,
-                chapter = chapterBox,
-                badge = null,
-                rating = null,
-                page = null,
-                dividerY = 0f,
-                title = title,
-                author = author,
-                reviewLabel = null,
-                body = null,
-                percentSize = ProgressPercentSize,
-                statusSize = StatusSize,
-                chapterSize = ChapterSize,
-                titleSize = TitleSize,
-                authorSize = AuthorSize,
-                pageSize = 26f,
-                coverRadius = 26f
-            )
-        }
-
-        StoryCardKind.Finished -> {
-            val p = finishedProfile(tier)
-            val coverLeft = (ShareCanvasWidth - p.coverWidth) / 2f
-            val cover = StoryBox(
-                left = coverLeft,
-                top = contentTop,
-                right = coverLeft + p.coverWidth,
-                bottom = contentTop + p.coverHeight
-            )
-            // The pill wraps only its own text. It is centred on the canvas, never stretched to
-            // the width of the card or of an invisible side column.
-            val badgeLeft = (ShareCanvasWidth - p.badgeWidth) / 2f
-            val badge = StoryBox(
-                left = badgeLeft,
-                top = cover.bottom + p.badgeGap,
-                right = badgeLeft + p.badgeWidth,
-                bottom = cover.bottom + p.badgeGap + p.badgeHeight
-            )
-            val rating = if (rated) {
-                StoryBox(
-                    contentLeft,
-                    badge.bottom + p.ratingGap,
-                    contentRight,
-                    badge.bottom + p.ratingGap + p.ratingHeight
-                )
-            } else null
-            val titleTop = badge.bottom + if (rated) p.ratedTitleGap else p.plainTitleGap
-            val title = StoryBox(contentLeft, titleTop, contentRight, titleTop + p.titleHeight)
-            val author = StoryBox(
-                contentLeft,
-                title.bottom + p.authorGap,
-                contentRight,
-                title.bottom + p.authorGap + p.authorHeight
-            )
-            val labelTop = author.bottom + p.labelGap
-            val reviewLabel = StoryBox(contentLeft, labelTop, contentRight, labelTop + p.labelHeight)
-            // Label and body are one block: the first line starts a fixed 14px under the label
-            // and the card ends a pad under the last line, so the rail never spans a hole.
-            val bodyTop = reviewLabel.bottom + ShareLabelBodyGap
-            val body = StoryBox(
-                contentLeft,
-                bodyTop,
-                contentRight,
-                bodyTop + finishedBodyHeight(p, rated, contentHeight)
-            )
-
-            StoryLayout(
-                kind = kind,
-                brand = brand,
-                card = card,
-                cover = cover,
-                percent = null,
-                status = null,
-                bar = null,
-                chapter = null,
-                badge = badge,
-                rating = rating,
-                page = page,
-                dividerY = 0f,
-                title = title,
-                author = author,
-                reviewLabel = reviewLabel,
-                body = body,
-                percentSize = ProgressPercentSize,
-                statusSize = StatusSize,
-                chapterSize = ChapterSize,
-                titleSize = p.titleSize,
-                authorSize = p.authorSize,
-                pageSize = 26f,
-                coverRadius = 26f
-            )
-        }
-
-        StoryCardKind.Quote -> {
-            val q = quoteProfile(tier)
-            val coverLeft = (ShareCanvasWidth - q.coverWidth) / 2f
-            val cover = StoryBox(
-                left = coverLeft,
-                top = contentTop,
-                right = coverLeft + q.coverWidth,
-                bottom = contentTop + q.coverHeight
-            )
-            val metaLeft = (ShareCanvasWidth - q.metaWidth) / 2f
-            val metaRight = metaLeft + q.metaWidth
-            val percentTop = cover.bottom + q.metaGap
-            val percent = StoryBox(metaLeft, percentTop, metaRight, percentTop + q.percentHeight)
-            val status = StoryBox(metaLeft, percent.bottom, metaRight, percent.bottom + q.statusHeight)
-            val barTop = status.bottom + q.barGap
-            val bar = StoryBox(metaLeft, barTop, metaRight, barTop + q.barHeight)
-            val chapterBox = if (chapter) {
-                StoryBox(
-                    metaLeft,
-                    bar.bottom + q.chapterGap,
-                    metaRight,
-                    bar.bottom + q.chapterGap + ChapterBandHeight
-                )
-            } else null
-            val headerBottom = chapterBox?.bottom ?: bar.bottom
-            val dividerY = headerBottom + q.dividerGap
-            val bodyTop = dividerY + QuoteBodyGap
-            val body = StoryBox(
-                contentLeft,
-                bodyTop,
-                contentRight,
-                bodyTop + quoteBodyHeight(q, chapter, contentHeight)
-            )
-            val titleTop = body.bottom + q.footerBodyGap
-            val title = StoryBox(contentLeft, titleTop, contentRight, titleTop + q.titleHeight)
-            val authorTop = title.bottom + q.authorGap
-            val author = StoryBox(contentLeft, authorTop, contentRight, authorTop + q.authorHeight)
-
-            StoryLayout(
-                kind = kind,
-                brand = brand,
-                card = card,
-                cover = cover,
-                percent = percent,
-                status = status,
-                bar = bar,
-                chapter = chapterBox,
-                badge = null,
-                rating = null,
-                page = page,
-                dividerY = dividerY,
-                title = title,
-                author = author,
-                reviewLabel = null,
-                body = body,
-                percentSize = QuotePercentSize,
-                statusSize = StatusSize,
-                chapterSize = ChapterSize,
-                titleSize = 36f,
-                authorSize = 30f,
-                pageSize = 26f,
-                coverRadius = 22f
-            )
+    val cover = StoryBox(
+        left = ShareInnerLeft,
+        top = innerTop,
+        right = ShareInnerLeft + ShareCoverWidth,
+        bottom = innerTop + ShareCoverHeight
+    )
+    // The metadata stack is centred against the cover, so a short title sits level with the
+    // middle of the artwork instead of clinging to its top edge.
+    var cursor = innerTop + (headerHeight - stackHeight) / 2f
+    val badge = pillText?.let { text ->
+        StoryBox(ShareMetaLeft, cursor, ShareMetaLeft + pillWidth!!, cursor + SharePillHeight).also {
+            cursor = it.bottom + SharePillGap
         }
     }
+    val titleBox = StoryBox(ShareMetaLeft, cursor, ShareInnerRight, cursor + titleHeight)
+    cursor = titleBox.bottom + ShareTitleAuthorGap
+    val authorBox = StoryBox(ShareMetaLeft, cursor, ShareInnerRight, cursor + authorHeight)
+    cursor = authorBox.bottom
+    val rating = if (ratingHeight > 0f) {
+        StoryBox(ShareMetaLeft, cursor + ShareRatingGap, ShareInnerRight, cursor + ShareRatingGap + ratingHeight)
+    } else null
+
+    val headerBottom = innerTop + headerHeight
+    val chapterBox = if (kind == StoryCardKind.Quote && chapter) {
+        StoryBox(
+            ShareInnerLeft,
+            headerBottom + 16f,
+            ShareInnerRight,
+            headerBottom + 16f + ChapterBandHeight
+        )
+    } else null
+    val dividerY = if (hasBody) (chapterBox?.bottom ?: headerBottom) + ShareDividerGap else 0f
+    val reviewLabel: StoryBox?
+    val body: StoryBox?
+    if (!hasBody) {
+        reviewLabel = null
+        body = null
+    } else if (kind == StoryCardKind.Finished) {
+        val labelTop = dividerY + ShareDividerGap
+        reviewLabel = StoryBox(ShareInnerLeft, labelTop, ShareInnerRight, labelTop + ShareLabelHeight)
+        val bodyTop = reviewLabel.bottom + ShareLabelBodyGap
+        body = StoryBox(ShareBodyStartX, bodyTop, ShareInnerRight, bodyTop + bodyHeight)
+    } else {
+        reviewLabel = null
+        val bodyTop = dividerY + ShareDividerGap
+        body = StoryBox(ShareBodyStartX, bodyTop, ShareInnerRight, bodyTop + bodyHeight)
+    }
+
+    return StoryLayout(
+        kind = kind,
+        brand = brand,
+        card = card,
+        cover = cover,
+        percent = null,
+        status = null,
+        bar = null,
+        chapter = chapterBox,
+        badge = badge,
+        rating = rating,
+        page = page,
+        dividerY = dividerY,
+        title = titleBox,
+        author = authorBox,
+        reviewLabel = reviewLabel,
+        body = body,
+        badgeText = pillText,
+        titleLines = titleLines,
+        authorLines = authorLines,
+        percentSize = ProgressPercentSize,
+        statusSize = StatusSize,
+        chapterSize = ChapterSize,
+        titleSize = titleFit.size,
+        titleLineHeight = titleFit.lineHeight,
+        authorSize = ShareAuthorSize,
+        authorLineHeight = ShareAuthorLineHeight,
+        badgeSize = SharePillTextSize,
+        pageSize = 24f,
+        coverRadius = ShareCoverRadius
+    )
 }
 
 /**
- * The body box a tier offers before any content is measured.
+ * The body box a card offers before any content is measured.
  *
  * This is the box pagination measures against, and it is the only place that decides how much
- * text one card can hold. Keeping it in this file means the planner cannot invent a body size
- * that the renderer does not draw.
+ * text one card can hold. The left edge is [ShareBodyStartX], so the accent rail is already
+ * accounted for and no wrapped line can ever run under it.
  */
 internal fun shareBodyBox(
     kind: StoryCardKind,
     rated: Boolean = false,
     chapter: Boolean = false,
-    tier: ShareSlideTier = ShareSlideTier.Short
-): StoryBox = requireNotNull(storyLayout(kind, rated = rated, chapter = chapter, tier = tier).body)
+    title: String = "Untitled",
+    author: String = "Unknown author",
+    measurer: TextWidthMeasurer = MetricTextMeasurer
+): StoryBox = requireNotNull(
+    storyLayout(
+        kind = kind,
+        rated = rated,
+        chapter = chapter,
+        title = title,
+        author = author,
+        measurer = measurer
+    ).body
+)
 
-/** Y of the rule under the quote card's header, carried by the layout so every tier agrees. */
+/** Y of the rule between the header and the body, carried by the layout so every card agrees. */
 internal fun quoteDividerY(layout: StoryLayout): Float = layout.dividerY

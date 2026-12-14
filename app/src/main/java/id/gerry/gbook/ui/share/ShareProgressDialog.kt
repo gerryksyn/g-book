@@ -24,11 +24,11 @@ import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookDialog
 
 /**
- * Dialog that previews the generated social-media share card for one book. The graphic is the
- * Compose preview only; tapping "Share…" renders a pixel-exact PNG (cover + progress + app
- * icon), exposes it through a [androidx.core.content.FileProvider] Uri, and hands it to the
- * target social app via an image ACTION_SEND intent (WhatsApp / Instagram when installed,
- * system share sheet otherwise).
+ * Dialog that previews the generated social-media share card for one book. The graphic is
+ * rendered by the same story renderer as the export, scaled down; tapping "Share…" renders the
+ * pixel-exact 1080x1920 PNG (cover + progress + app icon), exposes it through a
+ * [androidx.core.content.FileProvider] Uri, and hands it to the target social app via an image
+ * ACTION_SEND intent (WhatsApp / Instagram when installed, system share sheet otherwise).
  */
 @Composable
 internal fun ShareProgressDialog(context: Context, book: Book, onDismiss: () -> Unit) {
