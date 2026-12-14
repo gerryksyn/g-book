@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.3.6.apk](docs/assets/apk/G-Book-v1.3.6.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.3.7.apk](docs/assets/apk/G-Book-v1.3.7.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.3.6 (versionCode 68) |
+| Version | 1.3.7 (versionCode 69) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.1 MB |
-| SHA-256 | `fe3990c9162aa20ff838912f28dd206c76dfe123970eac7b3a9786c361ee930d` |
+| SHA-256 | `4ebddd292980699c18aa177bc90307b1a55beba1b7785a3f3fdeb43810ae41ce` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.3.7**: Reviews and highlighted quotes now share one card layout engine. Single line breaks join into a sentence while blank lines keep a real paragraph break, and stray semicolons or commas are trimmed from author names. Type size, line height and header spacing step down smoothly as text grows, so a 200 word review in four paragraphs fits on one story card and stays readable. Longer text splits at paragraph or sentence boundaries into numbered cards instead of being cut off, and all cards are sent together. The review sheet now has a top right close icon, a full width Share button and one centred Save and close or Skip for now action, with a live word and card count under the input. The quote toolbar shows the same count, and the preview draws the same wrapped lines as the exported PNG. Sixteen new JVM tests cover the layout maths and all 464 JVM tests pass. The signed APK carries CN=Gerry, versionCode 69, and is not debuggable. No library was added. The v1.3.4 TTS and cold start work and the v1.3.5 and v1.3.6 quote selection work are unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real device verification is still pending.
 
 **1.3.6**: Fixed the drag bug where the purple highlight stopped 5 lines above the end handle while the word count kept growing. The highlight and both handles now use one resolved display snapshot per paragraph, published to the geometry index in the same composition pass, so the SpanStyle range and the handle anchors cannot disagree by a frame. Default selection from a TTS sentence now snaps from the exact first character of its first word to the exact last character of its last word, keeping closing punctuation and dropping only surrounding whitespace. `SentenceLineLayout` now maps inserted sentence breaks back to a raw offset that round trips exactly, and handle placement keeps the whole teardrop inside the padded viewport at every width. Added 13 end-to-end JVM tests that run realistic multi-sentence and multi-paragraph chapters through TextSentences, SentenceLineLayout and SelectionMath. All 453 JVM tests pass, the signed APK carries CN=Gerry, and no library was added. The v1.3.4 TTS and cold-start work and the v1.3.5 quote-assembly work are unchanged. This release was published without booting an emulator or pausing for a manual phone check, so real-device verification is still pending.
 

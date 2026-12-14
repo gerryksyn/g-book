@@ -385,54 +385,40 @@ class ShareCardLayoutTest {
     }
 
     @Test
-    fun shortMediumAndLongReviewsStepDownInSize() {
-        val short = reviewLayout(12)
-        val medium = reviewLayout(45)
-        val long = reviewLayout(400)
-
-        assertEquals(ReviewLength.Short, short.length)
-        assertEquals(ReviewLength.Medium, medium.length)
-        assertEquals(ReviewLength.Long, long.length)
-        assertTrue(short.textSize > medium.textSize)
-        assertTrue(medium.textSize > long.textSize)
-        assertTrue(short.lineHeight > long.lineHeight)
+    fun everyTierKeepsEveryBlockInsideTheSafeZoneAndOutOfOverlap() {
+        ShareSlideTier.entries.forEach { tier ->
+            listOf(false, true).forEach { rated ->
+                val layout = storyLayout(StoryCardKind.Finished, rated = rated, tier = tier, paginated = true)
+                assertTrue("$tier rated=$rated left the safe zone", layout.contentInsideSafeZone())
+                val blocks = layout.blocks
+                blocks.forEachIndexed { i, a ->
+                    blocks.drop(i + 1).forEach { b ->
+                        assertFalse("$tier rated=$rated blocks $a and $b overlap", a.overlaps(b))
+                    }
+                }
+                assertNotNull("$tier had no page badge", layout.page)
+                assertTrue("$tier page badge left the safe zone", requireNotNull(layout.page).insideSafeZone())
+            }
+        }
     }
 
     @Test
-    fun longReviewBlockGrowsButStaysInsideTheAvailableHeight() {
-        val short = reviewLayout(12)
-        val long = reviewLayout(400)
+    fun longerTiersGiveTheReviewMoreRoomAndStepTheTypeDown() {
+        val short = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Short)
+        val medium = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Medium)
+        val long = storyLayout(StoryCardKind.Finished, tier = ShareSlideTier.Long)
 
-        assertTrue(long.estimatedLines > short.estimatedLines)
-        assertTrue(longBlockHeight(long) > longBlockHeight(short))
-        assertTrue(
-            "long review needed ${longBlockHeight(long)} of $ReviewAvailableHeight",
-            longBlockHeight(long) <= ReviewAvailableHeight
-        )
-        assertTrue(long.maxLines >= long.estimatedLines)
+        val shortBody = requireNotNull(short.body).height
+        val mediumBody = requireNotNull(medium.body).height
+        val longBody = requireNotNull(long.body).height
+        assertTrue("medium body $mediumBody did not beat $shortBody", mediumBody > shortBody)
+        assertTrue("long body $longBody did not beat $mediumBody", longBody > mediumBody)
+
+        assertTrue(shareTypography(100).textSize > shareTypography(400).textSize)
+        assertTrue(shareTypography(400).textSize > shareTypography(900).textSize)
+
+        val quoteShort = requireNotNull(storyLayout(StoryCardKind.Quote, tier = ShareSlideTier.Short).body).height
+        val quoteLong = requireNotNull(storyLayout(StoryCardKind.Quote, tier = ShareSlideTier.Long).body).height
+        assertTrue("long quote body $quoteLong did not beat $quoteShort", quoteLong > quoteShort)
     }
-
-    @Test
-    fun theReviewBudgetMatchesTheFinishedCardBody() {
-        assertEquals(requireNotNull(storyLayout(StoryCardKind.Finished).body).height, ReviewAvailableHeight, 0f)
-    }
-
-    @Test
-    fun aTightHeightBudgetStillProducesAFittingReview() {
-        val plan = reviewLayout(300, availableHeight = 180f)
-
-        assertTrue(plan.estimatedLines * plan.lineHeight <= 180f + 0.01f)
-        // Never below the readable floor, however tight the box gets.
-        assertTrue(plan.textSize >= 24f)
-    }
-
-    @Test
-    fun blankReviewsAreCountedAsZeroWords() {
-        assertEquals(0, reviewWordCount(null))
-        assertEquals(0, reviewWordCount("   \n  "))
-        assertEquals(4, reviewWordCount("  a  small   note here "))
-    }
-
-    private fun longBlockHeight(plan: ReviewLayout): Float =
-        plan.estimatedLines * plan.lineHeight
 }

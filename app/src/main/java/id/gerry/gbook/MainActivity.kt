@@ -385,6 +385,15 @@ private fun AppHost(
         ReviewSheet(
             book = target,
             onDismiss = { reviewShareTarget = null },
+            onSave = { review, rating ->
+                reviewShareTarget = null
+                // Save & close keeps whatever the reader entered without opening the share sheet.
+                val updated = target.copy(
+                    review = review ?: target.review,
+                    rating = rating ?: target.rating
+                )
+                persist(books.map { if (it.id == target.id) updated else it })
+            },
             onShare = { review, rating ->
                 reviewShareTarget = null
                 // Persist the rating whether or not the reader wrote a review, then share the

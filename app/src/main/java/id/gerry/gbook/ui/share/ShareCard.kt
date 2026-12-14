@@ -4,8 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,10 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,13 +60,12 @@ import id.gerry.gbook.ui.theme.RatingStarGold
 import id.gerry.gbook.ui.theme.drawStar
 
 /**
- * In-app preview of the story graphic produced by [renderShareImage].
+ * In-app preview of the story graphic produced by [renderReviewCards].
  *
- * This is a *proportional* mirror of the 1080x1920 PNG, not a pixel-exact one: every rectangle
- * comes from the same [storyLayout] the canvas renderer draws, scaled by [PREVIEW_SCALE], so the
- * composition (and therefore the thing the reader is judging) matches. Type still renders with
- * Compose metrics rather than Paint metrics, which is why the preview is a guide rather than a
- * proof: the exported PNG is the artefact.
+ * Every rectangle comes from [storyLayout] and every text line from [planShareCards], the same two
+ * functions the Canvas exporter uses. Only the font rasteriser differs (Compose here, Paint in
+ * the PNG), so the words, wraps, page breaks and page badges are identical. On a paginated review,
+ * tapping the card cycles through the slides; sharing always sends every slide together.
  */
 internal const val SHARE_ASPECT = ShareCanvasWidth.toFloat() / ShareCanvasHeight.toFloat()
 
@@ -80,18 +85,25 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
     val bmp = CoverImageLoader.load(book.coverPath, 512)
     val progress = readingProgress(book)
     val finished = bookIsComplete(book, progress)
-    // Built once per card kind: the geometry never changes, so recomposing for a new percentage
-    // must not rebuild it.
     // Same helper as the Canvas exporter, so the preview cannot show stars the PNG omits.
     val rating = finishedStoryRating(book)
-    // The same authored-title handoff as the Canvas exporter. A blank title produces null, which
-    // removes the chapter band instead of leaving a placeholder line.
     val chapterTitle = storyChapterTitle(book, progress)
-    val layout = remember(finished, rating, chapterTitle) {
+    val reviewBody = (review?.takeIf { it.isNotBlank() } ?: book.review.orEmpty()).trim()
+    val plan = remember(finished, reviewBody, rating) {
+        if (finished && reviewBody.isNotEmpty()) {
+            planForBody(StoryCardKind.Finished, reviewBody, rating != null)
+        } else null
+    }
+    var page by remember(reviewBody) { mutableStateOf(0) }
+    val slide = plan?.slides?.getOrNull(page.coerceIn(0, plan.slides.lastIndex))
+    val kind = if (finished) StoryCardKind.Finished else StoryCardKind.Progress
+    val layout = remember(finished, rating, chapterTitle, plan?.tier, plan?.isPaginated) {
         storyLayout(
-            kind = if (finished) StoryCardKind.Finished else StoryCardKind.Progress,
+            kind = kind,
             rated = rating != null,
-            chapter = chapterTitle != null
+            chapter = chapterTitle != null,
+            tier = plan?.tier ?: ShareSlideTier.Short,
+            paginated = plan?.isPaginated ?: false
         )
     }
 
@@ -105,6 +117,11 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 Brush.verticalGradient(
                     listOf(GBookColors.BackdropTop, Color(0xFF1A1226), GBookColors.BackdropBottom)
                 )
+            )
+            .then(
+                if (plan?.isPaginated == true) {
+                    Modifier.clickable { page = (page + 1) % plan.slides.size }
+                } else Modifier
             )
     ) {
         // Full-bleed background: the wash and the scrim run edge to edge, exactly like the PNG.
@@ -133,7 +150,6 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
 
         BrandLockup()
 
-        // Card shell.
         Box(
             Modifier
                 .offset(x = p(layout.card.left), y = p(layout.card.top))
@@ -191,12 +207,11 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         )
                     }
                 }
-                // No "Finished reading" line: the badge already says it. Only a real rating
-                // draws here; otherwise the band is empty.
                 layout.rating?.let { box -> StoryStars(box, rating) }
                 StoryIdentity(book, layout)
-                val reviewBody = (review?.takeIf { it.isNotBlank() } ?: book.review.orEmpty()).trim()
-                if (reviewBody.isNotEmpty()) {
+                plan?.let { currentPlan ->
+                    slide?.let { currentSlide ->
+                    layout.page?.let { StoryPageBadge(it, currentSlide.badge, layout.pageSize) }
                     layout.reviewLabel?.let { label ->
                         Box(
                             Modifier
@@ -215,18 +230,12 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                         )
                     }
                     layout.body?.let { body ->
-                        val plan = reviewLayout(reviewWordCount(reviewBody), availableHeight = body.height)
-                        StoryText(
-                            box = body,
-                            text = reviewBody,
-                            size = plan.textSize,
-                            color = Color(0xFFF3EDF7),
-                            weight = FontWeight.Normal,
-                            align = TextAlign.Start,
-                            maxLines = plan.maxLines,
-                            italic = true,
-                            insetStart = 30f
+                        StoryPlannedLines(
+                            box = StoryBox(body.left + 30f, body.top, body.right, body.bottom),
+                            slide = currentSlide,
+                            typography = currentPlan.typography
                         )
+                    }
                     }
                 }
             }
@@ -234,6 +243,57 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
             StoryCardKind.Quote -> Unit // Quote cards are shared straight from the reader.
         }
     }
+    }
+}
+
+/** Page pill matching the Canvas exporter's [drawPageBadge] position and wording. */
+@Composable
+private fun StoryPageBadge(box: StoryBox, text: String, size: Float) {
+    Box(
+        Modifier
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
+            .clip(RoundedCornerShape(50))
+            .background(GBookColors.Accent.copy(alpha = 0.18f))
+            .border(1.dp, GBookColors.Accent.copy(alpha = 0.5f), RoundedCornerShape(50)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = GBookColors.Accent, fontSize = (size * PREVIEW_SCALE).sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * Compose twin of the Canvas line renderer.
+ *
+ * One [Text] per pre-wrapped line with wrapping disabled. Compose cannot re-wrap or ellipsize a
+ * line here, so the preview cannot accidentally invent a different paragraph break from the PNG.
+ */
+@Composable
+private fun StoryPlannedLines(box: StoryBox, slide: ShareSlide, typography: ShareTypography) {
+    Box(
+        Modifier
+            .offset(x = p(box.left), y = p(box.top))
+            .size(p(box.width), p(box.height))
+            .clipToBounds()
+    ) {
+        Column {
+            slide.paragraphs.forEachIndexed { index, lines ->
+                if (index > 0) Spacer(Modifier.height(p(typography.paragraphGap)))
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        color = Color(0xFFF3EDF7),
+                        fontSize = (typography.textSize * PREVIEW_SCALE).sp,
+                        lineHeight = (typography.lineHeight * PREVIEW_SCALE).sp,
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        textAlign = TextAlign.Start,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -347,7 +407,7 @@ private fun StoryIdentity(book: Book, layout: StoryLayout) {
     )
     StoryText(
         box = layout.author,
-        text = book.author.ifBlank { "Unknown author" },
+        text = cleanShareAuthor(book.author).ifBlank { "Unknown author" },
         size = layout.authorSize,
         color = GBookColors.Accent.copy(alpha = 0.80f),
         weight = FontWeight.Normal,

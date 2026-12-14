@@ -192,6 +192,8 @@ import id.gerry.gbook.ui.performHaptic
 import id.gerry.gbook.ui.rememberHaptics
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.reader.model.TtsSettings
+import id.gerry.gbook.ui.share.StoryCardKind
+import id.gerry.gbook.ui.share.planForBody
 import id.gerry.gbook.ui.share.shareQuote
 import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookDialog
@@ -780,6 +782,11 @@ internal fun ReaderScreen(
         selection?.let { selectedText(it, bookParagraphs, quoteSkipParagraphs) }.orEmpty()
     }
     val selectionWordCount = remember(selectionText) { countWords(selectionText) }
+    // The same planner the exporter uses decides whether this selection needs more than one card.
+    // Pure JVM math, so it adds no work to the rendering pipeline while the handles move.
+    val selectionFitLabel = remember(selectionText) {
+        if (selectionText.isBlank()) "" else planForBody(StoryCardKind.Quote, selectionText).statusLabel
+    }
 
     /** Long-press handler: select the sentence under the finger, then let handles refine it. */
     fun beginSelection(para: Int, charOffset: Int, paragraphSentences: List<IntRange>) {
@@ -914,7 +921,7 @@ internal fun ReaderScreen(
             book = book,
             quote = quote,
             // Live paragraph + live count, not the persisted snapshot: the quote card must report
-            // the chapter the reader is actually looking at. renderQuoteImage turns these into
+            // the chapter the reader is actually looking at. renderQuoteCards turns these into
             // the same readingProgress() the Stats page and the progress card use, so all four
             // surfaces agree on chapter number, chapter total and percentage.
             paragraph = start.para,
@@ -1580,6 +1587,7 @@ internal fun ReaderScreen(
                 accent = accent,
                 chromeInsets = chromeInsets,
                 selectedWordCount = selectionWordCount,
+                fitLabel = selectionFitLabel,
                 hasSelection = selectionText.isNotBlank(),
                 onShare = { shareSelectedQuote() },
                 onCopy = { copySelectedQuote() },
@@ -3561,6 +3569,7 @@ private fun SelectionToolbar(
     accent: Color,
     chromeInsets: ChromeSafeInsets,
     selectedWordCount: Int,
+    fitLabel: String,
     hasSelection: Boolean,
     onShare: () -> Unit,
     onCopy: () -> Unit,
@@ -3572,7 +3581,9 @@ private fun SelectionToolbar(
             Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(
-            text = if (hasSelection) {
+            text = if (hasSelection && fitLabel.isNotBlank()) {
+                fitLabel
+            } else if (hasSelection) {
                 "$selectedWordCount word${if (selectedWordCount == 1) "" else "s"}"
             } else {
                 "Drag the handles"
