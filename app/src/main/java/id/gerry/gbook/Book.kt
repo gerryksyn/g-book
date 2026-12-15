@@ -207,7 +207,15 @@ data class Book(
     /** Compact per-paragraph character ranges for italics and bold. */
     val inlineSpans: String = "",
     /** Display-only list markers, one pipe-separated value per stored paragraph. */
-    val listMarkers: String = ""
+    val listMarkers: String = "",
+    /**
+     * Cached character count per stored paragraph, comma separated.
+     *
+     * Computed once at import (or by the one-time library pass) from the extracted text, so
+     * reading progress never has to read a file or parse the book while the page is scrolling.
+     * An empty value means an old record, which falls back to spine-weight interpolation.
+     */
+    val charWeights: String = ""
 ) {
     /** 0..1 progress from the application's shared reading-progress calculation. */
     val progress: Float

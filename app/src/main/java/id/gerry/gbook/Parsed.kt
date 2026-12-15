@@ -24,7 +24,9 @@ internal data class ParsedEbook(
     override val chapters: List<Chapter> = emptyList(),
     override val images: List<BookImage> = emptyList(),
     /** Plain text plus block and emphasis ranges, aligned with [rawText]. */
-    val annotation: AnnotatedText = AnnotatedText.EMPTY
+    val annotation: AnnotatedText = AnnotatedText.EMPTY,
+    /** Cached character count per paragraph of [rawText], written once at import. */
+    val charWeights: String = ""
 ) : ParsedBook()
 
 // ---- shared text utilities ---------------------------------------------------

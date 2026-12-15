@@ -1,1 +1,1 @@
-52ec9d2f84c613aacda36ea5d3b224fa16d1cdadb053c4117e54e623cea6f348  G-Book-v1.4.0.apk
+d7905a93e3a5c35fe5e328fb00ed4fa2025ff2b5c174b9bb1ec2c9f16234899d  G-Book-v1.4.1.apk

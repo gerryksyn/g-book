@@ -149,8 +149,10 @@ class GBookStore(private val context: Context) : LibraryState {
         val layoutPending = prefs.getInt(EPUB_LAYOUT_VERSION, 0) < EPUB_LAYOUT_VERSION_CURRENT
         val illustrationPending =
             prefs.getInt(ILLUSTRATION_CAPTION_VERSION, 0) < ILLUSTRATION_CAPTION_VERSION_CURRENT
+        val navigationPending =
+            prefs.getInt(EPUB_NAVIGATION_VERSION, 0) < EPUB_NAVIGATION_VERSION_CURRENT
         if (!paragraphPending && !placeholderPending && !cleanupPending && !semanticsPending &&
-            !layoutPending && !illustrationPending
+            !layoutPending && !illustrationPending && !navigationPending
         ) {
             return
         }
@@ -166,6 +168,9 @@ class GBookStore(private val context: Context) : LibraryState {
                 if (semanticsPending) migrateSemanticStyles()
                 if (layoutPending) migrateEpubLayout()
                 if (illustrationPending) migrateIllustrationCaptions()
+                // Navigation last: the earlier passes may have rewritten the text, and this
+                // pass only reads it. It reindexes TOC entries and fills character weights.
+                if (navigationPending) migrateEpubNavigation()
             } catch (t: Throwable) {
                 Log.w(TAG, "Library migration failed", t)
             } finally {
@@ -325,14 +330,14 @@ class GBookStore(private val context: Context) : LibraryState {
             val entries = zip.entries().toList()
             val opfEntry = entries.firstOrNull { it.name.endsWith(".opf", true) }
             val documents = if (opfEntry != null) {
-                val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
+                val opf = zip.getInputStream(opfEntry).use { it.bufferedReader().readText() }
                 resolveSpineDocuments(entries, opfEntry, opf)
             } else {
                 entries.filter(::isReadableEpubDocument)
             }
             val annotations = documents.mapNotNull { entry ->
                 val html = runCatching {
-                    zip.getInputStream(entry).bufferedReader().readText()
+                    zip.getInputStream(entry).use { it.bufferedReader().readText() }
                 }.getOrNull() ?: return@mapNotNull null
                 extractEpubDocument(html).annotation.takeIf { it.text.isNotEmpty() }
             }
@@ -449,6 +454,106 @@ class GBookStore(private val context: Context) : LibraryState {
         return base
             .copy(images = clampImageAnchors(fresh.images, rewrite.text))
             .withSemantics(semantics)
+    }
+
+    /**
+     * One-time navigation pass for books already on disk.
+     *
+     * Older imports lost every `#fragment` target and turned roman chapter labels into
+     * "Chapter N", so a twelve-book TOC collapsed into one entry. This pass re-reads the saved
+     * EPUB with the universal parser, reindexes its navigation targets onto the paragraph space
+     * already on disk, and caches character weights. It never rewrites text, never extracts
+     * images and never touches reading position, bookmarks, rating, review, category or the
+     * finished flag. Its version flag is committed with the books in the same preference write.
+     */
+    private fun migrateEpubNavigation() {
+        if (prefs.getInt(EPUB_NAVIGATION_VERSION, 0) >= EPUB_NAVIGATION_VERSION_CURRENT) return
+        val startedAt = System.currentTimeMillis()
+        val stored = synchronized(BOOKS_LOCK) { readBooksLocked() }
+        var reindexed = 0
+        val migrated = stored.map { book ->
+            runCatching {
+                val updated = migrateBookNavigation(book)
+                if (updated != book) reindexed++
+                updated
+            }.getOrDefault(book)
+        }
+        val committed = synchronized(BOOKS_LOCK) {
+            val latest = readBooksLocked()
+            if (latest != stored) {
+                Log.i(TAG, "Navigation migration skipped: library changed during parse")
+                false
+            } else {
+                writeBooksLocked(migrated, synchronous = true, markNavigationVersion = true)
+            }
+        }
+        if (committed) {
+            libraryRevision.value++
+            Log.i(
+                TAG,
+                "Navigation migration reindexed $reindexed book(s) in " +
+                    "${System.currentTimeMillis() - startedAt}ms"
+            )
+        } else {
+            Log.i(TAG, "Navigation migration deferred to the next launch")
+        }
+    }
+
+    private fun migrateBookNavigation(book: Book): Book {
+        if (!isEpubLibraryBook(book)) return book
+        val source = File(epubPath(book))
+        if (!source.isFile) return book
+        val oldText = runCatching { File(book.textPath).readText() }.getOrNull() ?: return book
+        val fresh = runCatching {
+            parseEpub(
+                source,
+                book.id,
+                imageTag = "capimg",
+                extractCoverArt = false,
+                navigationOnly = true
+            )
+        }.getOrNull() ?: return book
+        if (fresh.chapters.isEmpty()) return book
+
+        // The text on disk is authoritative. If an earlier migration changed its paragraph
+        // space, map the freshly resolved chapter targets back onto that space before saving.
+        val rewrite = EpubLayoutMigration.rewrite(oldText, fresh.annotation)
+        val storedCount = splitParagraphs(oldText).size.coerceAtLeast(1)
+        val chapters = if (!rewrite.changed) {
+            fresh.chapters.map { chapter ->
+                chapter.copy(
+                    endParagraph = chapter.endParagraph.coerceIn(chapter.startParagraph, storedCount - 1),
+                    startParagraph = chapter.startParagraph.coerceIn(0, storedCount - 1)
+                )
+            }
+        } else {
+            val freshCount = splitParagraphs(rewrite.text).size.coerceAtLeast(1)
+            val inverse = IntArray(freshCount) { -1 }
+            for (old in 0 until rewrite.paragraphs) {
+                val target = rewrite.index(old)
+                if (target in inverse.indices && inverse[target] < 0) inverse[target] = old
+            }
+            fresh.chapters.map { chapter ->
+                val start = inverse.getOrElse(chapter.startParagraph) { storedCount - 1 }
+                    .coerceIn(0, storedCount - 1)
+                val end = inverse.getOrElse(chapter.endParagraph) { storedCount - 1 }
+                    .coerceIn(start, storedCount - 1)
+                chapter.copy(startParagraph = start, endParagraph = end)
+            }
+        }
+        if (chapters == book.chapters && book.charWeights.isNotBlank()) return book
+
+        // An explicit section selection is kept when its authored id still exists; otherwise
+        // the reader falls back to the resolved chapter at the saved paragraph.
+        val currentChapterId = book.currentChapterId?.takeIf { id ->
+            chapters.any { it.navigationId == id }
+        }
+        return book.copy(
+            chapters = chapters,
+            paragraphCount = storedCount,
+            charWeights = ReadingWeights.encode(ReadingWeights.fromText(oldText)),
+            currentChapterId = currentChapterId
+        )
     }
 
     /**
@@ -579,7 +684,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 rating = snapRating(o.optString("rating").toFloatOrNull()),
                 paragraphStyles = o.optString("paragraphStyles"),
                 inlineSpans = o.optString("inlineSpans"),
-                listMarkers = o.optString("listMarkers")
+                listMarkers = o.optString("listMarkers"),
+                charWeights = o.optString("charWeights")
             )
         }
     }.getOrDefault(emptyList())
@@ -670,7 +776,8 @@ class GBookStore(private val context: Context) : LibraryState {
         markParserVersion: Boolean = false,
         markSemanticVersion: Boolean = false,
         markLayoutVersion: Boolean = false,
-        markIllustrationVersion: Boolean = false
+        markIllustrationVersion: Boolean = false,
+        markNavigationVersion: Boolean = false
     ): Boolean {
         val array = JSONArray()
         books.forEach { b ->
@@ -689,6 +796,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 put("paragraphStyles", b.paragraphStyles.orEmpty())
                 put("inlineSpans", b.inlineSpans.orEmpty())
                 put("listMarkers", b.listMarkers.orEmpty())
+                put("charWeights", b.charWeights.orEmpty())
                 // An unrated book omits the key entirely, so clearing a rating cannot leave a
                 // stale value behind in an older JSON file.
                 snapRating(b.rating)?.let { put("rating", it) }
@@ -731,6 +839,9 @@ class GBookStore(private val context: Context) : LibraryState {
         }
         if (markIllustrationVersion) {
             editor.putInt(ILLUSTRATION_CAPTION_VERSION, ILLUSTRATION_CAPTION_VERSION_CURRENT)
+        }
+        if (markNavigationVersion) {
+            editor.putInt(EPUB_NAVIGATION_VERSION, EPUB_NAVIGATION_VERSION_CURRENT)
         }
         return if (synchronous) editor.commit() else {
             editor.apply()
@@ -960,7 +1071,10 @@ class GBookStore(private val context: Context) : LibraryState {
             category = category,
             images = parsed.images,
             paragraphStyles = semantics.encodedStyles(),
-            inlineSpans = semantics.encodedSpans()
+            inlineSpans = semantics.encodedSpans(),
+            // Weights address the exact text written to disk, after normalisation, so the
+            // paragraph list the reader splits out is the same one the weights describe.
+            charWeights = ReadingWeights.encode(ReadingWeights.fromText(text))
         )
 
         if (book.coverPath == null) {
@@ -980,7 +1094,9 @@ class GBookStore(private val context: Context) : LibraryState {
         file: File,
         id: String,
         imageTag: String = "img",
-        extractCoverArt: Boolean = true
+        extractCoverArt: Boolean = true,
+        /** Navigation-only reindex: never decode/write plates, never touch the cover. */
+        navigationOnly: Boolean = false
     ): ParsedEbook {
         var title: String? = null
         var author: String? = null
@@ -1017,7 +1133,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 documentPath: String,
                 paragraphStart: Int
             ) {
-                if (document.images.isEmpty()) return
+                if (navigationOnly || document.images.isEmpty()) return
                 document.images.forEach { anchored ->
                     if (images.size >= MAX_INLINE_IMAGES) return@forEach
                     val ref = refs.getOrNull(anchored.refIndex) ?: return@forEach
@@ -1055,7 +1171,7 @@ class GBookStore(private val context: Context) : LibraryState {
             }
 
             entries.firstOrNull { it.name.endsWith(".opf", true) }?.let { opfEntry ->
-                val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
+                val opf = zip.getInputStream(opfEntry).use { it.bufferedReader().readText() }
                 opfEntryName = opfEntry.name
                 manifestImageHrefs = EpubPaths.manifestImageHrefs(opf)
                 title = Regex("<dc:title[^>]*>([\\s\\S]*?)</dc:title>", RegexOption.IGNORE_CASE)
@@ -1081,7 +1197,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 val documentSources = mutableMapOf<String, String>()
                 var paragraphStart = 0
                 orderedDocuments.forEach { entry ->
-                    val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
+                    val sourceHtml = zip.getInputStream(entry).use { it.bufferedReader().readText() }
                     val (document, refs, annotation) = extract(sourceHtml)
                     annotations += annotation
                     if (document.paragraphs.isNotEmpty()) {
@@ -1103,14 +1219,16 @@ class GBookStore(private val context: Context) : LibraryState {
                     val chapterIndex = chapters.size
                     // A nav label of "001" or "chapter_04" carries no information. Try the
                     // document's own heading before settling for the generated "Chapter N".
-                    val chapterTitle = if (point.needsHeadingLookup) {
-                        val documentPath = navigationDocumentPath(point.href, documentStarts.keys)
-                        val fromDocument = documentPath
-                            ?.let { documentSources[it] }
-                            ?.let { extractChapterTitle(it, chapterIndex) }
-                        fromDocument?.takeIf { it.isNotBlank() } ?: point.title
-                    } else {
-                        point.title
+                    val chapterTitle = when {
+                        point.preserveLabel -> point.title
+                        point.needsHeadingLookup -> {
+                            val documentPath = navigationDocumentPath(point.href, documentStarts.keys)
+                            val fromDocument = documentPath
+                                ?.let { documentSources[it] }
+                                ?.let { extractChapterTitle(it, chapterIndex) }
+                            fromDocument?.takeIf { it.isNotBlank() } ?: point.title
+                        }
+                        else -> point.title
                     }
                     Chapter(chapterTitle, target, target, point.depth, point.navigationId)
                 }.let { points ->
@@ -1159,7 +1277,7 @@ class GBookStore(private val context: Context) : LibraryState {
             if (html.isEmpty()) {
                 var paragraphStart = 0
                 entries.filter(::isReadableEpubDocument).forEachIndexed { index, entry ->
-                    val sourceHtml = zip.getInputStream(entry).bufferedReader().readText()
+                    val sourceHtml = zip.getInputStream(entry).use { it.bufferedReader().readText() }
                     val (document, refs, annotation) = extract(sourceHtml)
                     annotations += annotation
                     if (document.paragraphs.isNotEmpty()) {
@@ -1185,7 +1303,8 @@ class GBookStore(private val context: Context) : LibraryState {
             coverPath = cover,
             chapters = chapters,
             images = clampImageAnchors(images, text),
-            annotation = AnnotatedText.EMPTY.joined(annotations.filter { it.text.isNotEmpty() })
+            annotation = AnnotatedText.EMPTY.joined(annotations.filter { it.text.isNotEmpty() }),
+            charWeights = ReadingWeights.encode(ReadingWeights.fromText(text))
         )
     }
 
@@ -1295,16 +1414,18 @@ class GBookStore(private val context: Context) : LibraryState {
         }
         val navEntry = navItem?.first?.let(::entryFor)
             ?: entries.firstOrNull { it.name.endsWith("nav.xhtml", true) }
-        if (navEntry != null) {
-            val points = zip.getInputStream(navEntry).bufferedReader().use {
-                EpubNavigationParser.parseNavDocument(it.readText())
-            }
-            if (points.isNotEmpty()) return points.map { point ->
-                point.copy(href = EpubPaths.resolve(navEntry.name.substringBeforeLast('/', "").let {
-                    if (it.isEmpty()) "" else "$it/"
-                }, decodeEpubHref(point.href)))
-            }
+        fun normalizePoints(points: List<EpubNavigationPoint>, entry: ZipEntry) = points.map { point ->
+            point.copy(href = EpubPaths.resolveNavigation(entry.name, point.href))
         }
+
+        val fromNav = navEntry?.let { entry ->
+            val points = runCatching {
+                zip.getInputStream(entry).bufferedReader().use {
+                    EpubNavigationParser.parseNavDocument(it.readText())
+                }
+            }.getOrDefault(emptyList())
+            normalizePoints(points, entry)
+        }.orEmpty()
 
         val ncxId = Regex("<spine\\b([^>]*)>", RegexOption.IGNORE_CASE)
             .find(opf)?.groupValues?.get(1)?.let { EpubPaths.attribute(it, "toc") }
@@ -1312,16 +1433,31 @@ class GBookStore(private val context: Context) : LibraryState {
             ?: manifest.values.firstOrNull { it.second.equals("application/x-dtbncx+xml", true) }
                 ?.first?.let(::entryFor)
             ?: entries.firstOrNull { it.name.endsWith("toc.ncx", true) }
-        if (ncxEntry != null) {
-            return zip.getInputStream(ncxEntry).bufferedReader().use {
-                EpubNavigationParser.parseNcx(it.readText())
-            }.map { point ->
-                point.copy(href = EpubPaths.resolve(ncxEntry.name.substringBeforeLast('/', "").let {
-                    if (it.isEmpty()) "" else "$it/"
-                }, decodeEpubHref(point.href)))
-            }
+        val fromNcx = ncxEntry?.let { entry ->
+            val points = runCatching {
+                zip.getInputStream(entry).bufferedReader().use {
+                    EpubNavigationParser.parseNcx(it.readText())
+                }
+            }.getOrDefault(emptyList())
+            normalizePoints(points, entry)
+        }.orEmpty()
+
+        // Dual-TOC EPUBs are common: converters leave an EPUB 3 nav with only top-level
+        // wrappers and an older NCX with the full hierarchy (or the other way around).
+        // Parse both, keep the richer tree, and break ties in favour of the EPUB 3 nav.
+        fun richness(points: List<EpubNavigationPoint>): Pair<Int, Int> =
+            points.size to (points.maxOfOrNull { it.depth }?.plus(1) ?: 0)
+
+        val navRichness = richness(fromNav)
+        val ncxRichness = richness(fromNcx)
+        val ncxRicher = ncxRichness.first > navRichness.first ||
+            (ncxRichness.first == navRichness.first && ncxRichness.second > navRichness.second)
+        return when {
+            fromNcx.isEmpty() -> fromNav
+            fromNav.isEmpty() -> fromNcx
+            ncxRicher -> fromNcx
+            else -> fromNav
         }
-        return emptyList()
     }
 
     private fun resolveNavigationTarget(
@@ -1337,8 +1473,11 @@ class GBookStore(private val context: Context) : LibraryState {
         val documentStart = documentStarts.getValue(documentPath)
         val fragment = decoded.substringAfter('#', "").takeIf { it.isNotBlank() } ?: return documentStart
         val source = documentSources[documentPath].orEmpty()
+        // Match a real id/name attribute, not a suffix such as data-id. This covers headings,
+        // paragraphs, wrapping section/div/article elements, empty <a id="..."/> markers,
+        // <a name="..."> and inline <span id="..."/> anchors.
         val anchor = Regex(
-            "<[^>]+\\b(?:id|name)\\s*=\\s*[\"']${Regex.escape(fragment)}[\"'][^>]*>",
+            "<[^>]+\\s(?:id|name)\\s*=\\s*[\"']${Regex.escape(fragment)}[\"'][^>]*>",
             RegexOption.IGNORE_CASE
         ).find(source) ?: return documentStart
         // Markers are not paragraphs in the stored text, so measure the prefix without them.
@@ -1534,6 +1673,9 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when stored EPUBs need illustrations and CAPTION roles repaired in place. */
         const val ILLUSTRATION_CAPTION_VERSION = "illustration_caption_version"
         const val ILLUSTRATION_CAPTION_VERSION_CURRENT = 1
+        /** Bumped when stored EPUBs need a universal TOC reindex and character weights. */
+        const val EPUB_NAVIGATION_VERSION = "epub_navigation_version"
+        const val EPUB_NAVIGATION_VERSION_CURRENT = 1
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Single daemon thread for preference checks and library snapshots, never the UI thread. */

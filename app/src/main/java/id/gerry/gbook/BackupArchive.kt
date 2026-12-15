@@ -201,7 +201,10 @@ internal fun restoredBooks(books: List<Book>, destination: File): List<Book> {
             // semantic metadata safe to read without changing the on-disk backup format.
             paragraphStyles = book.paragraphStyles.orEmpty(),
             inlineSpans = book.inlineSpans.orEmpty(),
-            listMarkers = book.listMarkers.orEmpty()
+            listMarkers = book.listMarkers.orEmpty(),
+            // Older archives have no weights. The reader falls back to spine interpolation
+            // until the one-time navigation pass has recomputed them from the restored text.
+            charWeights = book.charWeights.orEmpty()
         )
     }
 }

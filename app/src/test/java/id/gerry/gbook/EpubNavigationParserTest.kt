@@ -168,7 +168,10 @@ class EpubNavigationParserTest {
             """.trimIndent()
         )
 
-        assertEquals(listOf("Chapter One"), points.map { it.title })
+        // The parent has no link of its own, but it is still an authored section: it now maps
+        // to its first child's target and is preserved with its nesting depth.
+        assertEquals(listOf("Part One", "Chapter One"), points.map { it.title })
+        assertEquals(listOf(0, 1), points.map { it.depth })
     }
 
     @Test

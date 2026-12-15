@@ -13,7 +13,9 @@ internal data class EpubNavigationPoint(
     /** Stable authored hierarchy path, for example `0/2/1`. */
     val navigationId: String = "",
     /** True when the authored label was an id/number, so the document heading should be tried. */
-    val needsHeadingLookup: Boolean = false
+    val needsHeadingLookup: Boolean = false,
+    /** True for authored roman labels (I, II, XII), which must not be rewritten as "Chapter N". */
+    val preserveLabel: Boolean = false
 )
 
 /** Parses the publication-authored table of contents while preserving its nesting order. */
@@ -49,22 +51,54 @@ internal object EpubNavigationParser {
         // list of links — many EPUB 3 files use a bare <nav> with no type attribute at all, and
         // requiring the attribute made those books come back with an empty table of contents
         // (which is what surfaced as every chapter being called "Unknown").
-        val toc = navs.firstOrNull { nav ->
-            nav.attributeByLocalName("type")
-                .orEmpty()
-                .split(Regex("\\s+"))
-                .any { it.equals("toc", ignoreCase = true) } ||
-                nav.getAttribute("role").equals("doc-toc", ignoreCase = true)
-        } ?: navs.firstOrNull { nav -> nav.descendants().any { it.localTagName().equals("a", true) } }
+        // A landmarks nav sometimes carries a stray role="doc-toc". Trust the explicit
+        // epub:type first: landmarks and page lists are navigation aids, not the chapter list.
+        val toc = navs.firstOrNull(::isTocNav)
+            ?: navs.firstOrNull { nav ->
+                !isNonTocNav(nav) && nav.descendants().any { it.localTagName().equals("a", true) }
+            }
 
-        // Every nav is worth trying: a file can carry several (toc, landmarks, page-list) and
-        // only one of them may be structured as a list of chapters.
-        val candidates = if (toc != null) listOf(toc) else navs
+        // Only the selected TOC is used. Falling back to every nav made page-list anchors appear
+        // as chapters in books whose TOC itself was unparseable.
+        val candidates = if (toc != null) listOf(toc) else navs.filterNot(::isNonTocNav)
         for (candidate in candidates) {
             val points = parseNavElement(candidate)
             if (points.isNotEmpty()) return points
         }
         return parseRegexFallback(xhtml, ncx = false)
+    }
+
+    private fun navTypes(nav: Element): Set<String> = nav.attributeByLocalName("type")
+        .orEmpty()
+        .split(Regex("\\s+"))
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+    /** Navigation aids that must never be mistaken for the authored table of contents. */
+    private fun isNonTocNav(nav: Element): Boolean = navTypes(nav).any { it in NON_TOC_TYPES }
+
+    private fun isTocNav(nav: Element): Boolean {
+        val types = navTypes(nav)
+        if (types.any { it in NON_TOC_TYPES }) return false
+        if ("toc" in types) return true
+        // An older converter may put role="doc-toc" on a nav with no epub:type at all.
+        return types.isEmpty() && nav.getAttribute("role").equals("doc-toc", ignoreCase = true)
+    }
+
+    /** One label/anchor pair, with roman numerals kept exactly as the publisher wrote them. */
+    private fun point(
+        label: String, href: String, depth: Int, navigationId: String, index: Int
+    ): EpubNavigationPoint {
+        val roman = ChapterTitles.isRomanNavLabel(label)
+        return EpubNavigationPoint(
+            title = if (roman) ChapterTitles.clean(label) else ChapterTitles.normalize(label, index),
+            href = href,
+            depth = depth,
+            navigationId = navigationId,
+            needsHeadingLookup = !roman && ChapterTitles.isPlaceholder(label),
+            preserveLabel = roman
+        )
     }
 
     private fun parseNavElement(nav: Element): List<EpubNavigationPoint> {
@@ -89,16 +123,8 @@ internal object EpubNavigationParser {
             ?.getAttribute("src")
             ?.trim()
         if (!label.isNullOrBlank() && !href.isNullOrBlank()) {
-            // An TOC label of "001" or "chapter_04" is an id, not a chapter name. Normalise it
-            // here so every consumer sees a readable title, and flag it so the importer can try
-            // the document's own <h1> before accepting "Chapter N".
-            output += EpubNavigationPoint(
-                ChapterTitles.normalize(label, output.size),
-                href,
-                depth,
-                navigationId,
-                ChapterTitles.isPlaceholder(label)
-            )
+            // A TOC label of "001" or "chapter_04" is an id; a roman label is a real chapter.
+            output += point(label, href, depth, navigationId, output.size)
         }
         navPoint.childElements("navPoint").forEachIndexed { index, child ->
             parseNavPoint(child, depth + 1, "$navigationId/$index", output)
@@ -134,15 +160,20 @@ internal object EpubNavigationParser {
             val label = visibleText?.takeIf { it.isNotBlank() }
                 ?: altText?.takeIf { it.isNotBlank() }
                 ?: link?.getAttribute("title")?.cleanLabel()?.takeIf { it.isNotBlank() }
+                ?: ownText(item).takeIf { it.isNotBlank() }
+            // A wrapper node ("Book One", "Part II") often has a span or plain text but no link
+            // of its own. Its first child link is a valid target for the header: the header and
+            // its first subchapter share a block, but the two labels stay separate entries.
             val href = link?.getAttribute("href")?.trim()
+                ?: item.descendants()
+                    .firstOrNull {
+                        it.localTagName().equals("a", ignoreCase = true) &&
+                            it.getAttribute("href").isNotBlank()
+                    }
+                    ?.getAttribute("href")
+                    ?.trim()
             if (!label.isNullOrBlank() && !href.isNullOrBlank()) {
-                output += EpubNavigationPoint(
-                    ChapterTitles.normalize(label, output.size),
-                    href,
-                    depth,
-                    navigationId,
-                    ChapterTitles.isPlaceholder(label)
-                )
+                output += point(label, href, depth, navigationId, output.size)
             }
             item.childElements("ol").forEach { parseOrderedList(it, depth + 1, navigationId, output) }
         }
@@ -225,13 +256,7 @@ internal object EpubNavigationParser {
                 val href = match.groupValues[1].trim()
                 val label = match.groupValues[2].cleanLabel()
                 if (href.isNotBlank() && label.isNotBlank()) {
-                    points += EpubNavigationPoint(
-                        ChapterTitles.normalize(label, index),
-                        href,
-                        0,
-                        index.toString(),
-                        ChapterTitles.isPlaceholder(label)
-                    )
+                    points += point(label, href, 0, index.toString(), index)
                 }
             }
             if (points.isNotEmpty()) return points
@@ -240,17 +265,24 @@ internal object EpubNavigationParser {
             val label = match.groupValues[1].cleanLabel()
             val href = match.groupValues[2].trim()
             if (label.isNotBlank() && href.isNotBlank()) {
-                points += EpubNavigationPoint(
-                    ChapterTitles.normalize(label, index),
-                    href,
-                    0,
-                    index.toString(),
-                    ChapterTitles.isPlaceholder(label)
-                )
+                points += point(label, href, 0, index.toString(), index)
             }
         }
         return points
     }
+
+    /** Text directly inside an <li>, before any nested list, for linkless wrapper headers. */
+    private fun ownText(item: Element): String = buildString {
+        var node: Node? = item.firstChild
+        while (node != null) {
+            if (node.nodeType == Node.TEXT_NODE || node.nodeType == Node.CDATA_SECTION_NODE) {
+                append(node.nodeValue.orEmpty()).append(' ')
+            } else if (node is Element && node.localTagName().equals("ol", ignoreCase = true)) {
+                break
+            }
+            node = node.nextSibling
+        }
+    }.cleanLabel()
 
     private fun Element.children(): List<Element> = buildList {
         var node: Node? = firstChild
@@ -281,6 +313,11 @@ internal object EpubNavigationParser {
     }
 
     private fun String.cleanLabel(): String = replace(Regex("\\s+"), " ").trim()
+
+    /** Nav types that are indexes into the book, never the book's own chapter hierarchy. */
+    private val NON_TOC_TYPES = setOf(
+        "landmarks", "pagelist", "page-list", "glossary", "index", "notes", "bodymatter"
+    )
 
     private val DOCTYPE_PATTERN =
         Regex("<!DOCTYPE[^>]*(\\[[^]]*\\])?[^>]*>", RegexOption.IGNORE_CASE)

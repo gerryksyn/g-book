@@ -91,7 +91,14 @@ internal object ChapterCatalog {
     private fun compute(raw: List<Chapter>, limit: Int): ChapterProgress {
         val normalised = raw
             .mapIndexed { index, chapter ->
-                val title = ChapterTitles.normalize(chapter.title, index)
+                // Authored roman labels are real chapter names ("Book I" ... "Book XII").
+                // Re-normalising them here would turn each into "Chapter N" and then dedupe
+                // the whole hierarchy into a single entry.
+                val title = if (ChapterTitles.isRomanNavLabel(chapter.title)) {
+                    ChapterTitles.clean(chapter.title)
+                } else {
+                    ChapterTitles.normalize(chapter.title, index)
+                }
                 val start = chapter.startParagraph.coerceAtLeast(0)
                 Chapter(title, start, chapter.endParagraph, chapter.depth.coerceAtLeast(0), chapter.navigationId)
             }

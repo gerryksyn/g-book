@@ -1209,11 +1209,23 @@ internal fun ReaderScreen(
     // 120 Hz fling never performs storage work on every paragraph boundary/frame.
     val liveProgress by remember(book, bookParagraphs.size) {
         derivedStateOf {
+            val visibleIndex = listState.firstVisibleItemIndex
+            val visibleInfo = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == visibleIndex }
+            // How far the visible block has been scrolled through. Character weights turn this
+            // into a real intra-chapter percentage instead of a count of TOC entries.
+            val blockFraction = if (visibleInfo != null && visibleInfo.size > 0) {
+                (listState.firstVisibleItemScrollOffset.toFloat() / visibleInfo.size)
+                    .coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             readingProgress(
                 book = book,
-                currentParagraph = readerRows.paragraphAt(listState.firstVisibleItemIndex) ?: 0,
+                currentParagraph = readerRows.paragraphAt(visibleIndex) ?: 0,
                 paragraphCount = bookParagraphs.size,
-                finished = book.finished
+                finished = book.finished,
+                scrollFraction = blockFraction
             )
         }
     }

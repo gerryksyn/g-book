@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.0.apk](docs/assets/apk/G-Book-v1.4.0.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.4.1.apk](docs/assets/apk/G-Book-v1.4.1.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.0 (versionCode 72) |
+| Version | 1.4.1 (versionCode 73) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 12.1 MB |
-| SHA-256 | `52ec9d2f84c613aacda36ea5d3b224fa16d1cdadb053c4117e54e623cea6f348` |
+| SHA-256 | `d7905a93e3a5c35fe5e328fb00ed4fa2025ff2b5c174b9bb1ec2c9f16234899d` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.1**: Reading progress now counts the characters actually extracted from each spine document instead of counting table-of-contents entries. A long introduction no longer holds at one percentage, tiny front matter no longer jumps a book forward, and the end of a short final chapter reads 100 percent. The table-of-contents parser is now universal across EPUB 2 and EPUB 3: it walks nested navPoint and ordered-list trees to any depth, keeps linkless parent headers, preserves every fragment anchor, ignores landmarks and page lists even when they carry role doc-toc, and selects the richer tree when a book carries both a nav document and an NCX. Roman chapter labels such as I through XII stay as authored. Navigation hrefs now resolve encoded relative paths against the right document without losing their fragment, so a one-file book with twelve nested sections shows all twelve in Contents. Books already imported are reindexed once on launch with no reimport, and saved positions, highlighted quotes, ratings, reviews and finished status are left alone. Character weights are cached in the library record and travel with backups, so scrolling stays smooth. Seventeen new JVM tests cover the navigation shapes, weighted progress and existing-book compatibility, and all 504 JVM tests pass. A local-only check of a long one-file book confirmed twelve distinct anchors and continuously rising progress, with no book text added to the repo. No library was added. The signed APK carries CN=Gerry, versionCode 73, and is not debuggable. The v1.3.4 TTS and cold-start work, the v1.3.7 rate and review polish, the v1.4.0 editorial share cards and the cross-paragraph highlight fixes are unchanged. This release was published without booting an emulator as requested, so real-device verification is still pending.
 
 **1.4.0**: Review, rating-only and quote share cards now share one editorial horizontal header. The card spans x = 60 to 1020 with 52px of padding on every side, a fixed 210×315 cover sits on the left, and a left-aligned metadata column 610px wide sits beside it with a wrap-content FINISHED or QUOTE pill, an adaptive bold title, a 33px author line and a 52px star row. Titles are never truncated: the title walks a 56, 48, 42, 36 and 32px ladder and takes the largest step whose full wrapped stack fits beside the cover, and if even 32px overflows the header grows past 315px and the body and pagination adjust. Every wrapped line is measured with the same TextPaint the renderer draws with, with a right-side overhang margin of 12px for italic and 8px for upright text, and a long unbroken token breaks at character boundaries. A 1.5px divider separates the header from the body, MY REVIEW sits 14px above the first line, and the 4px accent rail runs from the label top to the last line; a rating-only card omits the divider, label and rail. Body type steps through 38, 34 and 31px with 22px between real paragraphs, and longer text splits onto numbered 1 / 2 slides with no ellipsis. Card height is computed from the measured content with equal 52px padding and the assembly is centred in the Story safe zone. The in-app preview renders the same bitmap pipeline as the exported PNG and the live word and card count uses the same Paint-backed planner. All 487 JVM tests pass, the signed APK carries CN=Gerry, versionCode 72, and is not debuggable. No library was added. The v1.3.4 TTS and cold start work, the v1.3.5 and v1.3.6 quote selection fixes and the v1.3.7 to v1.3.9 card work are unchanged. This release was tested on a real phone before publishing.
 

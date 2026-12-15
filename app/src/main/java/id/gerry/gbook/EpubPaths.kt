@@ -47,6 +47,22 @@ internal object EpubPaths {
     }
 
     /**
+     * Resolves a navigation href while keeping its fragment.
+     *
+     * [resolve] deliberately drops fragments for image lookups, but a TOC entry pointing at
+     * `#ch7` inside a one-file chapter is a different section from `#ch6`. Resolving those
+     * hrefs with the image helper erased every anchor and made a book with twelve TOC entries
+     * look like one chapter. The path portion still goes through [resolve], so dot segments,
+     * escaped spaces and leading slashes are handled identically.
+     */
+    fun resolveNavigation(baseEntry: String, href: String): String {
+        val decoded = decode(href.trim())
+        val fragment = decoded.substringAfter('#', "")
+        val path = resolve(baseEntry, decoded.substringBefore('#'))
+        return if (fragment.isEmpty()) path else "$path#$fragment"
+    }
+
+    /**
      * Finds the archive entry an href points at.
      *
      * Exact match wins. A case-insensitive match comes next, because a chapter can say `Images`

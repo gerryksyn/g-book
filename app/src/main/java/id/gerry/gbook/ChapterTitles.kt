@@ -51,6 +51,16 @@ internal object ChapterTitles {
      * True when a label carries no human information: an empty string, a bare number, a page
      * range, a roman numeral, or a slug/id such as `ch01_2` or `d3f8a9c1`.
      */
+    /**
+     * True when [value] is a bare roman numeral such as `I` or `XII`.
+     *
+     * A bare number in a random slug is an id, but a bare roman numeral in a real table of
+     * contents is often the authored chapter label ("I, II, III ... XII"). Such a label must
+     * survive as-is: collapsing it to "Chapter N" makes every entry look identical and
+     * deduplication then deletes the chapters entirely.
+     */
+    fun isRomanNavLabel(value: String?): Boolean = ROMAN.matches(clean(value))
+
     fun isPlaceholder(value: String?): Boolean {
         val text = clean(value)
         if (text.isEmpty()) return true

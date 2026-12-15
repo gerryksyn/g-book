@@ -88,7 +88,9 @@ internal fun readingProgress(
     book: Book,
     currentParagraph: Int = book.currentParagraph,
     paragraphCount: Int = book.paragraphCount,
-    finished: Boolean = book.finished
+    finished: Boolean = book.finished,
+    /** How far the visible block has been scrolled, 0 at its top and 1 at its bottom. */
+    scrollFraction: Float = 0f
 ): ReadingProgress {
     val safeCount = effectiveParagraphCount(book, paragraphCount)
     val paragraph = currentParagraph.coerceIn(0, safeCount - 1)
@@ -108,9 +110,22 @@ internal fun readingProgress(
     val atEnd = safeCount > 1 && paragraph >= safeCount - 1
     val isFinished = finished || book.category == BookCategory.Finished || atEnd
     val fraction = if (isFinished) 1f else {
-        ((chapterIndex + localFraction) / chapters.count.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val weights = book.readingWeights(safeCount)
+        if (weights != null && weights.total > 0L) {
+            // Real extracted characters before the visible block, plus the part of the block
+            // already scrolled past. A long chapter now advances a little on every paragraph
+            // instead of holding the TOC index until the next heading.
+            weights.fractionAt(paragraph, scrollFraction)
+        } else {
+            // Legacy books with no cached weights, and image-only books with no text at all,
+            // still interpolate by spine position. This is the zero-character fallback and can
+            // never divide by zero.
+            ((chapterIndex + localFraction) / chapters.count.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        }
     }
-    val percent = if (isFinished) 100 else (fraction * 100f).toInt().coerceIn(0, 99)
+    // The bottom of the last paragraph is a real 100% even before the finished flag is
+    // written by the debounced position save, so short final chapters still complete cleanly.
+    val percent = if (isFinished || fraction >= 0.999f) 100 else (fraction * 100f).toInt().coerceIn(0, 99)
     return ReadingProgress(
         paragraph = paragraph,
         paragraphCount = safeCount,
