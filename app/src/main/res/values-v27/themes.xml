@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- android:windowLayoutInDisplayCutoutMode was added in API 27. Keeping it in a -v27
+         qualifier avoids asking API 26 devices to inflate an attribute they do not know. -->
+    <style name="Theme.GBook" parent="Theme.GBook.Base">
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+    <style name="Theme.GBook.Splash" parent="Theme.GBook.Splash.Base">
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

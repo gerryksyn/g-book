@@ -65,7 +65,7 @@ private fun HapticStyle.toConstant(): Int = when (this) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
         else HapticFeedbackConstants.LONG_PRESS
     HapticStyle.SliderTick ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) HapticFeedbackConstants.TEXT_HANDLE_MOVE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) HapticFeedbackConstants.TEXT_HANDLE_MOVE
         else HapticFeedbackConstants.CLOCK_TICK
     HapticStyle.Handle ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.GESTURE_START

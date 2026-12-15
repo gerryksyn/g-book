@@ -328,6 +328,7 @@ internal fun buildReaderRows(paragraphCount: Int, images: List<BookImage>): Read
  * inverse of the local font scale, yielding a constant physical size on every device setting.
  */
 @Composable
+@Suppress("ProduceStateDoesNotAssignValue") // Both producers assign inside the lambda; lint cannot see the early return.
 internal fun ReaderScreen(
     sourceBook: Book,
     store: GBookStore,
@@ -1012,9 +1013,12 @@ internal fun ReaderScreen(
     }
 
     LaunchedEffect(book.id, sentenceIndex) {
+        // The saved paragraph is authoritative. A sentence number can be stale after a TOC
+        // reindex or an older import, and following it blindly used to drop a reader back to
+        // the cover. Use it only when it actually addresses the saved paragraph.
+        val savedParagraph = book.currentParagraph.coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
         val savedSentence = sentenceIndex.sentences.getOrNull(book.currentSentence)
-        val savedParagraph = savedSentence?.paraIndex
-            ?: book.currentParagraph.coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
+            ?.takeIf { it.paraIndex == savedParagraph }
         // First compose the sentence's paragraph. Its text-layout callback then performs the
         // small line-level adjustment needed when the sentence sits deep inside a long paragraph.
         val savedOffset = if (savedSentence == null) book.paragraphScrollOffset.coerceAtLeast(0) else 0
@@ -1095,8 +1099,13 @@ internal fun ReaderScreen(
     // The correction is deduplicated by sentence, row size and focus line. Repeating it on an
     // already settled page is exactly what used to shake the screen until the next sentence.
     val activeTextItem = readerRows.itemOf(playback.activeParagraph) ?: -1
-    val activeRowSize = listState.layoutInfo.let { info ->
-        info.visibleItemsInfo.firstOrNull { it.index == activeTextItem }?.size ?: -1
+    // layoutInfo changes on every scroll frame. Deriving only the one row size here keeps a
+    // 120 Hz scroll from recomposing the whole reader just to rediscover that the size is unchanged.
+    val activeRowSize by remember(activeTextItem, listState) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == activeTextItem }?.size ?: -1
+        }
     }
     val focusLineKey = readerSafeArea.focusTop.roundToInt()
     LaunchedEffect(activeRowSize, playback.speaking, playback.bookId, playback.activeSentence, focusLineKey) {
@@ -1405,7 +1414,12 @@ internal fun ReaderScreen(
                         val i = row.paragraph
                         val paraText = bookParagraphs.getOrNull(i).orEmpty()
                         val activePara = if (playback.bookId == book.id) playback.activeParagraph else -1
-                        val paragraphSelection = selection?.rangeFor(i, paraText.length)
+                        // Explicit per-paragraph clamping: a paragraph is highlighted whenever
+                        // the global selection overlaps it, even if the start paragraph is
+                        // offscreen or its LazyColumn row has been recycled.
+                        val paragraphSelection = selection?.let { sel ->
+                            clampedParagraphRange(sel, i, paraText.length)
+                        }
                         ParagraphItem(
                             text = paraText,
                             index = i,
@@ -1892,49 +1906,49 @@ private fun OpeningIconFill(
             size.height.toInt().coerceAtLeast(1)
         )
         val lineWidth = 1.5.dp.toPx()
-                    // 1. Dimmed ghost.
-                    drawImage(
-                        image = image,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = srcSize,
-                        dstOffset = IntOffset.Zero,
-                        dstSize = dstSize,
-                        alpha = 0.18f
-                    )
+        // 1. Dimmed ghost.
+        drawImage(
+            image = image,
+            srcOffset = IntOffset.Zero,
+            srcSize = srcSize,
+            dstOffset = IntOffset.Zero,
+            dstSize = dstSize,
+            alpha = 0.18f
+        )
 
-                    // 2. The fill itself.
-                    val waterline = size.height * (1f - level)
-                    if (level > 0f) {
-                        clipRect(top = waterline) {
-                            drawImage(
-                                image = image,
-                                srcOffset = IntOffset.Zero,
-                                srcSize = srcSize,
-                                dstOffset = IntOffset.Zero,
-                                dstSize = dstSize,
-                                alpha = 1f
-                            )
-                            // 3. Violet wash, confined to the icon's own pixels. The deeper violet
-                            // keeps the bright G legible where the pale accent bleached it white.
-                            drawRect(color = OpeningFillViolet, alpha = 0.45f, blendMode = BlendMode.SrcAtop)
-                        }
-                    }
+        // 2. The fill itself.
+        val waterline = size.height * (1f - level)
+        if (level > 0f) {
+            clipRect(top = waterline) {
+                drawImage(
+                    image = image,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = srcSize,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = dstSize,
+                    alpha = 1f
+                )
+                // 3. Violet wash, confined to the icon's own pixels. The deeper violet
+                // keeps the bright G legible where the pale accent bleached it white.
+                drawRect(color = OpeningFillViolet, alpha = 0.45f, blendMode = BlendMode.SrcAtop)
+            }
+        }
 
-                    // Leading edge: a bright line plus a soft bloom, only while the fill moves.
-                    if (level > 0.004f && level < 0.996f) {
-                        drawLine(
-                            color = bloom,
-                            start = Offset(0f, waterline),
-                            end = Offset(size.width, waterline),
-                            strokeWidth = lineWidth * 4f
-                        )
-                        drawLine(
-                            color = edge,
-                            start = Offset(0f, waterline),
-                            end = Offset(size.width, waterline),
-                            strokeWidth = lineWidth,
-                            cap = StrokeCap.Round
-                        )
+        // Leading edge: a bright line plus a soft bloom, only while the fill moves.
+        if (level > 0.004f && level < 0.996f) {
+            drawLine(
+                color = bloom,
+                start = Offset(0f, waterline),
+                end = Offset(size.width, waterline),
+                strokeWidth = lineWidth * 4f
+            )
+            drawLine(
+                color = edge,
+                start = Offset(0f, waterline),
+                end = Offset(size.width, waterline),
+                strokeWidth = lineWidth,
+                cap = StrokeCap.Round
+            )
         }
     }
 }
@@ -2404,9 +2418,10 @@ private fun ParagraphItem(
     // One resolved snapshot feeds both the purple SpanStyle and the handle anchors. The old
     // code computed the display range here and re-derived handle offsets later from a separate
     // geometry snapshot, which let the two disagree by a frame during a fast drag.
-    val resolvedSelection = remember(lines, selectionRange, index) {
-        selectionRange?.let { resolveParagraphSelection(index, it, lines) }
-    }
+    // No remember here. A recycled row can be handed a different paragraph, and a stale cached
+    // snapshot made the highlight disappear for one or more frames after crossing a boundary.
+    // resolveParagraphSelection is two array reads, so recomputing it is cheaper than a bad frame.
+    val resolvedSelection = selectionRange?.let { resolveParagraphSelection(index, it, lines) }
     val selectionDisplayRange = resolvedSelection?.displayRange
     // Plain holder, no Compose state: writing here cannot trigger recomposition, and doing it
     // during composition guarantees the handle block below sees this frame's exact mapping.
@@ -2570,7 +2585,17 @@ private fun ParagraphItem(
         ) {
             // TTS highlight first, then the selection overlay on top of it. Both are addressed in
             // the display string, which is the text Compose actually lays out.
-            val displayText = remember(lines, displayInline, activeRange, selectionDisplayRange, highlights) {
+            val displayText = remember(
+                lines,
+                displayInline,
+                activeRange,
+                selectionDisplayRange,
+                resolvedSelection?.displayStart,
+                resolvedSelection?.displayEndExclusive,
+                selectionRange?.first,
+                selectionRange?.last,
+                highlights
+            ) {
                 buildParagraphText(
                     paragraph = lines.text,
                     inline = displayInline,
@@ -2620,6 +2645,7 @@ private val InlineImageMaxHeight = 460.dp
  * toggles the reader chrome.
  */
 @Composable
+@Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
 private fun InlineBookImage(
     image: BookImage,
     geometry: ParagraphGeometry,
@@ -2704,6 +2730,7 @@ private fun InlineBookImage(
  * the loop allocation-free at 120 Hz and lets the first-frame bounds bug be tested on the JVM.
  */
 @Composable
+@Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
 private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -3107,14 +3134,16 @@ private fun buildParagraphText(
     append(paragraph)
 
     inline.forEach { (range, emphasis) ->
-        if (range.first >= 0 && range.last < paragraph.length) {
+        val from = range.first.coerceIn(0, paragraph.length)
+        val to = (range.last + 1).coerceIn(from, paragraph.length)
+        if (to > from) {
             addStyle(
                 when (emphasis) {
                     InlineEmphasis.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
                     InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
                 },
-                range.first,
-                range.last + 1
+                from,
+                to
             )
         }
     }

@@ -2,21 +2,22 @@
 <resources>
     <!-- Base app theme: the Compose backdrop paints the real surface; this window colour only
          covers the frame or two before the first composition, so it matches the gradient top
-         instead of flashing pure black. The reading page still paints #000000 itself. -->
-    <style name="Theme.GBook" parent="android:Theme.Material.NoActionBar">
+         instead of flashing pure black. The reading page still paints #000000 itself.
+         Display cutout mode lives in values-v27 because the attribute itself needs API 27. -->
+    <style name="Theme.GBook" parent="Theme.GBook.Base" />
+    <style name="Theme.GBook.Base" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0D0B14</item>
         <!-- Transparent bars: the Compose backdrop (or the reader's top bar) paints under them. -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
     <!-- Splash window. Matches the modern dark-mode backdrop top (#0D0B14) rather than pure
          black, so the hand-off into the app's gradient is invisible: the launch screen and the
          Library backdrop are the same colour, and only the content changes. -->
-    <style name="Theme.GBook.Splash" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.GBook.Splash" parent="Theme.GBook.Splash.Base" />
+    <style name="Theme.GBook.Splash.Base" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0D0B14</item>
         <item name="android:statusBarColor">#0D0B14</item>
         <item name="android:navigationBarColor">#0D0B14</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

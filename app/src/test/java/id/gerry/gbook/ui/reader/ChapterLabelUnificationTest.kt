@@ -70,8 +70,7 @@ class ChapterLabelUnificationTest {
         }
         assertEquals("4: The Old House", labels[0])
         assertEquals("The Beginning", labels[1])
-        // An id-only label ("chapter_07") carries no trustworthy number, so it falls back to the
-        // entry's position, exactly as the Contents sheet has always shown it.
+        // An id-only label falls back to its chapter number, never to a page-list value.
         assertEquals("3", labels[2])
     }
 

@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
     // fullscreen/immersive (chrome hidden). In that state every volume up/down event is consumed
     // so Android never changes device volume: DOWN moves to the next sentence, UP moves to the
     // previous sentence. Outside fullscreen the keys fall through to the normal system volume UI.
+    @Suppress("RestrictedApi") // Overriding the Activity hook is the supported way to intercept hardware keys.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         val volumeKey = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN

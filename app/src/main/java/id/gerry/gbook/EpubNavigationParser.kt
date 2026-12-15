@@ -252,7 +252,10 @@ internal object EpubNavigationParser {
     private fun parseRegexFallback(value: String, ncx: Boolean): List<EpubNavigationPoint> {
         val points = mutableListOf<EpubNavigationPoint>()
         if (!ncx) {
-            ANCHOR_PATTERN.findAll(value).forEachIndexed { index, match ->
+            // A broken nav document still has its nav elements. Restrict the last-resort scan to
+            // the TOC one: page-list labels are page numbers and must never become chapters.
+            val source = tocNavSection(value) ?: value
+            ANCHOR_PATTERN.findAll(source).forEachIndexed { index, match ->
                 val href = match.groupValues[1].trim()
                 val label = match.groupValues[2].cleanLabel()
                 if (href.isNotBlank() && label.isNotBlank()) {
@@ -314,6 +317,19 @@ internal object EpubNavigationParser {
 
     private fun String.cleanLabel(): String = replace(Regex("\\s+"), " ").trim()
 
+    /** Isolates the body of the TOC nav for regex fallback on malformed nav documents. */
+    private fun tocNavSection(value: String): String? {
+        val candidates = NAV_SECTION_PATTERN.findAll(value).toList()
+        fun isToc(attrs: String): Boolean {
+            val type = NAV_TYPE_ATTR.find(attrs)?.groupValues?.get(1).orEmpty()
+                .lowercase().split(Regex("\\s+")).toSet()
+            val role = NAV_ROLE_ATTR.find(attrs)?.groupValues?.get(1).orEmpty().lowercase()
+            if (type.any { it in NON_TOC_TYPES }) return false
+            return "toc" in type || (type.isEmpty() && role == "doc-toc")
+        }
+        return candidates.firstOrNull { isToc(it.groupValues[1]) }?.groupValues?.get(2)
+    }
+
     /** Nav types that are indexes into the book, never the book's own chapter hierarchy. */
     private val NON_TOC_TYPES = setOf(
         "landmarks", "pagelist", "page-list", "glossary", "index", "notes", "bodymatter"
@@ -329,6 +345,15 @@ internal object EpubNavigationParser {
     /** Matches an `xmlns:prefix="..."` declaration on any element. */
     private val DECLARED_PREFIX_PATTERN =
         Regex("xmlns:([A-Za-z][A-Za-z0-9_-]*)\\s*=", RegexOption.IGNORE_CASE)
+
+    private val NAV_SECTION_PATTERN =
+        Regex("<nav\\b([^>]*)>([\\s\\S]*?)</nav>", RegexOption.IGNORE_CASE)
+
+    private val NAV_TYPE_ATTR =
+        Regex("\\btype\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+
+    private val NAV_ROLE_ATTR =
+        Regex("\\brole\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
 
     private val ANCHOR_PATTERN =
         Regex("<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)

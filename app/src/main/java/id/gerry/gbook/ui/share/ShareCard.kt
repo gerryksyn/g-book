@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -90,6 +91,14 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
                 slide = slide
             )
         }
+    }
+
+    // A preview bitmap is owned by the composition that draws it. Recycling it in the effect
+    // for the *previous* bitmap happens only after that Image has left the screen, so Compose
+    // cannot still be drawing a recycled canvas. Without this, every character typed in the
+    // review sheet allocated another 1080x1920 preview that was never released.
+    DisposableEffect(preview) {
+        onDispose { preview?.recycle() }
     }
 
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

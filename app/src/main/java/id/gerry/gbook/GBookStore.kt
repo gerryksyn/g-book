@@ -513,47 +513,7 @@ class GBookStore(private val context: Context) : LibraryState {
                 navigationOnly = true
             )
         }.getOrNull() ?: return book
-        if (fresh.chapters.isEmpty()) return book
-
-        // The text on disk is authoritative. If an earlier migration changed its paragraph
-        // space, map the freshly resolved chapter targets back onto that space before saving.
-        val rewrite = EpubLayoutMigration.rewrite(oldText, fresh.annotation)
-        val storedCount = splitParagraphs(oldText).size.coerceAtLeast(1)
-        val chapters = if (!rewrite.changed) {
-            fresh.chapters.map { chapter ->
-                chapter.copy(
-                    endParagraph = chapter.endParagraph.coerceIn(chapter.startParagraph, storedCount - 1),
-                    startParagraph = chapter.startParagraph.coerceIn(0, storedCount - 1)
-                )
-            }
-        } else {
-            val freshCount = splitParagraphs(rewrite.text).size.coerceAtLeast(1)
-            val inverse = IntArray(freshCount) { -1 }
-            for (old in 0 until rewrite.paragraphs) {
-                val target = rewrite.index(old)
-                if (target in inverse.indices && inverse[target] < 0) inverse[target] = old
-            }
-            fresh.chapters.map { chapter ->
-                val start = inverse.getOrElse(chapter.startParagraph) { storedCount - 1 }
-                    .coerceIn(0, storedCount - 1)
-                val end = inverse.getOrElse(chapter.endParagraph) { storedCount - 1 }
-                    .coerceIn(start, storedCount - 1)
-                chapter.copy(startParagraph = start, endParagraph = end)
-            }
-        }
-        if (chapters == book.chapters && book.charWeights.isNotBlank()) return book
-
-        // An explicit section selection is kept when its authored id still exists; otherwise
-        // the reader falls back to the resolved chapter at the saved paragraph.
-        val currentChapterId = book.currentChapterId?.takeIf { id ->
-            chapters.any { it.navigationId == id }
-        }
-        return book.copy(
-            chapters = chapters,
-            paragraphCount = storedCount,
-            charWeights = ReadingWeights.encode(ReadingWeights.fromText(oldText)),
-            currentChapterId = currentChapterId
-        )
+        return EpubNavigationMigration.reindex(book, fresh.chapters, fresh.annotation, oldText)
     }
 
     /**

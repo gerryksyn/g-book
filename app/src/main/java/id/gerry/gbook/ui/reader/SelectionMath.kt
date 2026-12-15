@@ -89,6 +89,38 @@ internal fun snapSentenceToWords(text: String, start: Int, endExclusive: Int): I
 /** One normalized paragraph slice, addressed in the original paragraph's character space. */
 internal data class SelectionSlice(val paragraph: Int, val range: IntRange)
 
+/**
+ * The part of a global selection that belongs to one paragraph.
+ *
+ * Both endpoints are clamped to this paragraph's own bounds before any display mapping. A
+ * paragraph is never rejected because the selection started before it or ends after it: every
+ * intersecting paragraph gets a full middle slice or a partial edge slice.
+ */
+internal fun clampedParagraphRange(
+    selection: TextSelection,
+    paragraph: Int,
+    length: Int,
+    paragraphStart: Int = 0
+): IntRange? {
+    val rawStart = maxOf(selection.start().para, paragraph)
+    val rawEnd = minOf(selection.end().para, paragraph)
+    if (rawStart > rawEnd || length <= 0) return null
+    // Only the actual endpoint paragraph takes an endpoint offset. A middle paragraph is always
+    // highlighted in full, even though clamping made its local start equal to its own index.
+    val from = if (selection.start().para == paragraph) {
+        maxOf(selection.start().offset, paragraphStart).coerceIn(paragraphStart, paragraphStart + length)
+    } else {
+        paragraphStart
+    }
+    val to = if (selection.end().para == paragraph) {
+        minOf(selection.end().offset, paragraphStart + length)
+            .coerceIn(paragraphStart, paragraphStart + length)
+    } else {
+        paragraphStart + length
+    }
+    return if (to > from) from until to else null
+}
+
 /** Every paragraph slice covered by [selection], in reading order. */
 internal fun selectionSlices(
     selection: TextSelection,
@@ -106,6 +138,22 @@ internal fun selectionSlices(
         slices += SelectionSlice(para, range)
     }
     return slices
+}
+
+/**
+ * Highlight ranges for the paragraphs currently on screen.
+ *
+ * The start paragraph may have been recycled out of the LazyColumn. Highlighting must not depend
+ * on its geometry: every visible paragraph intersecting the global selection is resolved from
+ * the stored text alone, so a full middle paragraph and a partial end paragraph both paint.
+ */
+internal fun visibleSelectionSlices(
+    selection: TextSelection,
+    paragraphs: List<String>,
+    visibleParagraphs: Collection<Int>
+): List<SelectionSlice> = visibleParagraphs.mapNotNull { paragraph ->
+    val text = paragraphs.getOrNull(paragraph) ?: return@mapNotNull null
+    clampedParagraphRange(selection, paragraph, text.length)?.let { SelectionSlice(paragraph, it) }
 }
 
 /**
@@ -252,7 +300,24 @@ internal fun resolveParagraphSelection(
     val from = range.first.coerceAtLeast(0)
     val to = range.last.coerceAtLeast(from - 1) + 1
     val displayStart = lines.displayOffset(from).coerceIn(0, lines.length)
-    val displayEnd = lines.displayOffset(to).coerceIn(0, lines.length)
+    var displayEnd = lines.displayOffset(to).coerceIn(0, lines.length)
+    if (displayEnd <= displayStart && to > from && lines.length > 0) {
+        // Several raw offsets can collapse to one display position (whitespace runs, sentence
+        // boundaries and list markers). The word counter still sees those characters, so the
+        // highlight must not vanish. Find the first distinct display position in the range,
+        // sampling at most 64 steps to keep this constant-time on a 120 Hz drag frame.
+        val step = maxOf(1, (to - from) / 64)
+        var raw = from + 1
+        while (raw < to) {
+            val candidate = lines.displayOffset(raw).coerceIn(0, lines.length)
+            if (candidate > displayStart) {
+                displayEnd = candidate
+                break
+            }
+            raw += step
+        }
+        if (displayEnd <= displayStart) displayEnd = lines.length
+    }
     return ResolvedParagraphSelection(
         paragraph = paragraph,
         startPoint = TextPoint(paragraph, from),

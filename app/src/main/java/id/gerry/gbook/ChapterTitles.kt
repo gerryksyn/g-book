@@ -82,6 +82,9 @@ internal object ChapterTitles {
     fun normalize(value: String?, index: Int): String {
         val text = clean(value)
         val number = (index + 1).coerceAtLeast(1)
+        // An authored roman label is a chapter name, not an id. Rewriting it here would make
+        // every entry in a roman-numbered table of contents collapse to "Chapter N".
+        if (isRomanNavLabel(text)) return text
         if (isPlaceholder(text)) return "Chapter $number"
 
         CHAPTER_ID.find(text)?.let { return "Chapter ${it.groupValues[1].toIntOrNull() ?: number}" }
@@ -107,8 +110,22 @@ internal object ChapterTitles {
      * prefix. The stored title is untouched — only this display form drops the word — so
      * backup/restore still matches the catalogue by its original label.
      */
-    fun menuTitle(label: String, index: Int): String {
-        val normalized = normalize(label, index)
+    fun menuTitle(label: String, index: Int): String = displayTitle(label, index)
+
+    /**
+     * The one rule for the name printed in the Contents sheet and the reader top bar.
+     *
+     * A bare digit is never a chapter title. It is either a page number, a playOrder value or a
+     * fallback that lost its "Chapter" word. Genuine authored labels pass through unchanged,
+     * including roman numerals, and an unusable id falls back to a full "Chapter N" instead of
+     * the naked index that v1.4.1 printed.
+     */
+    fun displayTitle(label: String, index: Int): String {
+        val text = clean(label)
+        val number = (index + 1).coerceAtLeast(1)
+        if (text.isEmpty()) return "Chapter $number"
+        if (isRomanNavLabel(text)) return text
+        val normalized = normalize(text, index)
         val stripped = CHAPTER_PREFIX.replace(normalized, "")
             .trimStart()
             .trimStart(':', '-', '–', '—', '_', '#', ' ', '.')
