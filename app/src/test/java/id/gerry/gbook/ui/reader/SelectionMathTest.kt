@@ -160,13 +160,13 @@ class SelectionMathTest {
     }
 
     @Test
-    fun rangeForClampsOutOfBoundsOffsetsInsteadOfThrowing() {
+    fun paragraphRangeClampsOutOfBoundsOffsetsInsteadOfThrowing() {
         val selection = TextSelection(TextPoint(0, 4), TextPoint(0, 500))
-        assertEquals(4 until 12, selection.rangeFor(0, 12))
-        assertNull(selection.rangeFor(1, 12))
+        assertEquals(4 until 12, clampedParagraphRange(selection, 0, 12))
+        assertNull(clampedParagraphRange(selection, 1, 12))
 
         val backwards = TextSelection(TextPoint(0, 9), TextPoint(0, 9))
-        assertNull(backwards.rangeFor(0, 12))
+        assertNull(clampedParagraphRange(backwards, 0, 12))
     }
 
     // ---- handle clamping and bottom bar clearance ---------------------------------
@@ -394,7 +394,11 @@ class SelectionMathTest {
     // ---- helpers -------------------------------------------------------------------
 
     private fun assertNotNullRange(selection: TextSelection, lengths: (Int) -> Int) {
-        val slice = selection.rangeFor(selection.start().para, lengths(selection.start().para))
+        val slice = clampedParagraphRange(
+            selection,
+            selection.start().para,
+            lengths(selection.start().para)
+        )
         assertTrue(slice != null && !slice.isEmpty())
     }
 }

@@ -1,5 +1,7 @@
 package id.gerry.gbook.ui.reader
 
+import kotlin.math.abs
+
 /**
  * Pure selection maths for G-Book quotes.
  *
@@ -28,17 +30,6 @@ internal data class TextSelection(val anchor: TextPoint, val focus: TextPoint) {
     fun end(): TextPoint = if (anchor <= focus) focus else anchor
 
     fun isEmpty(): Boolean = anchor == focus
-
-    /** The slice of this selection inside [para], or null when the selection misses it. */
-    fun rangeFor(para: Int, length: Int): IntRange? {
-        val first = start()
-        val last = end()
-        if (para < first.para || para > last.para) return null
-        val from = if (para == first.para) first.offset.coerceIn(0, length) else 0
-        val to = if (para == last.para) last.offset.coerceIn(0, length) else length
-        if (to <= from) return null
-        return from until to
-    }
 
     /**
      * Move one endpoint while keeping a usable range even when the handles cross.
@@ -134,7 +125,7 @@ internal fun selectionSlices(
     for (para in first..last) {
         if (para in skipParagraphs) continue
         val text = paragraphs.getOrNull(para) ?: continue
-        val range = selection.rangeFor(para, text.length) ?: continue
+        val range = clampedParagraphRange(selection, para, text.length) ?: continue
         slices += SelectionSlice(para, range)
     }
     return slices
@@ -393,6 +384,86 @@ internal fun placeHandle(
     return HandlePlacement(left, top, size, radius, headX, headY, tipX, tipY)
 }
 
+/**
+ * One auto-scroll frame while a handle is dragged: the page scrolls by [scrollDelta], and the
+ * finger ends at [contentPointerY] in content coordinates, the space paragraphs were laid out
+ * in. Shared by the reader's frame loop and the JVM drag tests, so the tested rule is the one
+ * that runs on device.
+ */
+internal data class DragScrollFrame(val scrollDelta: Float, val contentPointerY: Float)
+
+internal object DragScrollMath {
+
+    /** One frame interval at 60 Hz. The first frame of a gesture uses this nominal length. */
+    const val NOMINAL_FRAME_NANOS: Long = 16_666_667L
+
+    /** A long frame (resume, jank spike) never scrolls more than this many frames' worth. */
+    const val MAX_FRAME_MULTIPLE: Float = 3f
+
+    /**
+     * Advance one frame. [rootY] is the finger's screen position, which does not move while it
+     * is held still; [previousNanos] is the previous frame timestamp (0 for the first frame).
+     *
+     * Positive [DragScrollFrame.scrollDelta] scrolls content up, so a finger in the bottom zone
+     * moves forward through the content by the same amount. The bottom edge zone ends at
+     * [safeBottom], which excludes the floating selection toolbar.
+     */
+    fun nextFrame(
+        rootY: Float,
+        previousNanos: Long,
+        nowNanos: Long,
+        safeTop: Float,
+        safeBottom: Float,
+        edgePx: Float,
+        maxStepPx: Float
+    ): DragScrollFrame {
+        val elapsed = if (previousNanos == 0L) NOMINAL_FRAME_NANOS else nowNanos - previousNanos
+        val delta = selectionEdgeScrollDelta(
+            fingerY = rootY,
+            safeTop = safeTop,
+            safeBottom = safeBottom,
+            edgePx = edgePx,
+            maxStepPx = maxStepPx,
+            deltaNanos = elapsed
+        )
+        return DragScrollFrame(scrollDelta = delta, contentPointerY = rootY + delta)
+    }
+}
+
+/** One laid-out paragraph's vertical band, in root coordinates. */
+internal data class ParagraphBand(val index: Int, val top: Float, val bottom: Float)
+
+/**
+ * The paragraph a dragged finger addresses, including the gaps between rows.
+ *
+ * A paragraph band contains the finger with a small tolerance, so padding beside a short line
+ * still resolves to that line. In a true gutter the vertically nearest band wins. There is no
+ * null outcome while any paragraph is laid out: dropping an update mid-gap made the highlight lag
+ * the handle on long drags.
+ */
+internal fun nearestParagraphAt(
+    y: Float,
+    bands: Collection<ParagraphBand>,
+    tolerancePx: Float = 2f
+): Int? {
+    var containing: ParagraphBand? = null
+    var nearest: ParagraphBand? = null
+    var nearestDistance = Float.MAX_VALUE
+    for (band in bands) {
+        val distance = abs(y - y.coerceIn(band.top, band.bottom))
+        if (distance < nearestDistance) {
+            nearestDistance = distance
+            nearest = band
+        }
+        if (y >= band.top - tolerancePx && y <= band.bottom + tolerancePx) {
+            if (containing == null || (band.bottom - band.top) < (containing.bottom - containing.top)) {
+                containing = band
+            }
+        }
+    }
+    return (containing ?: nearest)?.index
+}
+
 /** Vertical band a handle occupies, used to decide whether it is clear of the chrome. */
 internal data class HandleBand(val top: Float, val bottom: Float)
 
@@ -448,3 +519,42 @@ internal fun selectionEdgeScrollStep(
         else -> 0f
     }
 }
+
+/**
+ * Frame-rate-independent edge scroll for one rendered frame.
+ *
+ * [selectionEdgeScrollStep] is the single proximity rule; this only converts its per-frame step
+ * into the elapsed frame time, so 60 Hz and 120 Hz devices scroll at the same pixels per second.
+ * The cap keeps a long frame after a background resume from jumping the page.
+ */
+internal fun selectionEdgeScrollDelta(
+    fingerY: Float,
+    safeTop: Float,
+    safeBottom: Float,
+    edgePx: Float,
+    maxStepPx: Float,
+    deltaNanos: Long
+): Float {
+    if (deltaNanos <= 0L) return 0f
+    // Double division keeps a 120 Hz frame (8.33 ms / 16.67 ms) from rounding down to a
+    // slower per-second rate than a 60 Hz frame.
+    val frames = (deltaNanos / DragScrollMath.NOMINAL_FRAME_NANOS.toDouble())
+        .coerceIn(0.0, DragScrollMath.MAX_FRAME_MULTIPLE.toDouble())
+    return selectionEdgeScrollStep(fingerY, safeTop, safeBottom, edgePx, maxStepPx) * frames.toFloat()
+}
+
+/**
+ * Whether one handle is addressable inside the clear reading viewport.
+ *
+ * Each edge is decided on its own. The one being dragged stays visible even when its anchor has
+ * left the viewport, because its placement is clamped; the idle edge is drawn only when it is on
+ * screen. That is what keeps the end teardrop under the finger after the start row recycles.
+ */
+internal fun handleAddressable(
+    anchorY: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+    touchSizePx: Float
+): Boolean =
+    anchorY >= viewportTop - touchSizePx && anchorY <= viewportBottom + touchSizePx
+

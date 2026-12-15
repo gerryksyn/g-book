@@ -255,6 +255,9 @@ internal class ReaderRows internal constructor(val items: List<ReaderRow>) {
             (row as? ReaderRow.Text)?.let { it.paragraph to index }
         }.toMap()
 
+    /** Paragraph numbers that own a text row, in reading order; used by the handle overlay. */
+    internal val textParagraphs: Set<Int> get() = textItemByParagraph.keys
+
     /** Exact text-row index for [paragraph], or null when the paragraph has no text row. */
     fun itemOf(paragraph: Int): Int? = textItemByParagraph[paragraph]
 
@@ -564,8 +567,7 @@ internal fun ReaderScreen(
         appContext.startService(intent)
         appContext.bindService(Intent(appContext, ReaderPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
         onDispose {
-            dragController.job?.cancel()
-            dragController.stepPx = 0f
+            dragController.reset()
             runCatching { service?.pause() }
             runCatching { appContext.unbindService(connection) }
             service = null
@@ -850,9 +852,7 @@ internal fun ReaderScreen(
     fun clearSelection() {
         selection = null
         draggingHandle = false
-        dragController.stepPx = 0f
-        dragController.job?.cancel()
-        dragController.job = null
+        dragController.reset()
     }
 
     /**
@@ -890,34 +890,97 @@ internal fun ReaderScreen(
         revealSelectionHandles()
     }
 
-    fun startHandleDrag() {
+    fun startHandleDrag(edge: SelectionEdge) {
         draggingHandle = true
+        dragController.activeEdge = edge
         dragController.stepPx = 0f
     }
 
+    /**
+     * Re-resolve the dragged endpoint from the finger's stable root position.
+     *
+     * This runs on pointer frames *and* on every auto-scroll frame. Scrolling without re-hitting
+     * was why the purple highlight lagged behind a handle that kept moving over new text.
+     */
+    fun applySelectionAtPointer() {
+        val point = dragController.pointer ?: return
+        val edge = dragController.activeEdge ?: return
+        val current = selection ?: return
+        val hit = paragraphGeometry.textPointAt(point) ?: return
+        val next = current.moved(
+            handleIsStart = edge == SelectionEdge.START,
+            point = hit,
+            paragraphLength = { para -> bookParagraphs.getOrNull(para)?.length ?: 0 }
+        )
+        if (next.start() != current.start() || next.end() != current.end()) selection = next
+    }
+
     fun updateEdgeScroll(root: androidx.compose.ui.geometry.Offset) {
-        dragController.stepPx = selectionEdgeScrollStep(
+        // During an auto-scroll gesture the pointer is in content coordinates and must not be
+        // reset to the screen position by pointer events that arrive while the page scrolls.
+        val scrolling = dragController.job?.isActive == true
+        if (!scrolling) {
+            dragController.pointer = root
+            dragController.scrolled = 0f
+        }
+        dragController.rootPointer = root
+        // readerSafeArea changes when the selection toolbar is measured. A long-lived loop must
+        // read the latest one each frame, otherwise the bottom edge trigger zone would sit at the
+        // old, shorter position and the finger could drift behind the floating toolbar.
+        val safe = liveSafeArea.value.viewport
+        val edgeStep = selectionEdgeScrollStep(
             fingerY = root.y,
-            safeTop = readerSafeArea.viewport.top,
-            safeBottom = readerSafeArea.viewport.bottom,
+            safeTop = safe.top,
+            safeBottom = safe.bottom,
             edgePx = selectionEdgePx,
             maxStepPx = selectionEdgeStepPx
         )
-        // One loop for the whole gesture. The old code launched a coroutine on every drag frame.
-        if (dragController.stepPx != 0f && dragController.job?.isActive != true) {
+        dragController.stepPx = edgeStep
+        // One frame-synced loop for the whole gesture, independent of how often pointer events
+        // arrive. A finger held still inside the edge zone keeps scrolling and keeps re-hitting.
+        if (edgeStep != 0f && !scrolling) {
             dragController.job = scope.launch {
-                while (isActive && dragController.stepPx != 0f) {
-                    runCatching { listState.scrollBy(dragController.stepPx) }
-                    delay(8L)
+                var previous = 0L
+                while (isActive && dragController.rootPointer != null) {
+                    val finger = dragController.rootPointer ?: break
+                    var frame = DragScrollFrame(0f, finger.y + dragController.scrolled)
+                    withFrameNanos { now ->
+                        val area = liveSafeArea.value.viewport
+                        frame = DragScrollMath.nextFrame(
+                            rootY = finger.y,
+                            previousNanos = previous,
+                            nowNanos = now,
+                            safeTop = area.top,
+                            safeBottom = area.bottom,
+                            edgePx = selectionEdgePx,
+                            maxStepPx = selectionEdgeStepPx
+                        )
+                        previous = now
+                    }
+                    if (frame.scrollDelta == 0f) {
+                        dragController.stepPx = 0f
+                        break
+                    }
+                    val absorbed = runCatching { listState.scrollBy(frame.scrollDelta) }.getOrDefault(0f)
+                    dragController.scrolled += absorbed
+                    dragController.stepPx = frame.scrollDelta
+                    // The finger keeps its screen position; the content under it moves. The
+                    // pointer is expressed in the same content coordinates as the laid-out
+                    // paragraphs, so the hit-test below lands where the finger really is.
+                    dragController.pointer = Offset(finger.x, finger.y + dragController.scrolled)
+                    // Hit-test after this frame's scroll, not on the next pointer event: the
+                    // selection advances in step with the page even when the finger does not move.
+                    applySelectionAtPointer()
+                    // The list has reached its end; stop scrolling but keep the gesture alive
+                    // for a finger that comes back out of the edge zone.
+                    if (absorbed == 0f) break
                 }
             }
         }
     }
 
     fun finishHandleDrag() {
-        dragController.stepPx = 0f
-        dragController.job?.cancel()
-        dragController.job = null
+        dragController.reset()
         draggingHandle = false
         scope.launch { revealSelectionHandles() }
     }
@@ -962,18 +1025,14 @@ internal fun ReaderScreen(
 
     /** Moves one endpoint of the selection to the text position under [root] in root space. */
     fun dragSelectionTo(isStartHandle: Boolean, root: androidx.compose.ui.geometry.Offset) {
-        // Edge scrolling continues over illustration rows even when no character can be resolved.
+        // Keep the finger in stable root coordinates for the auto-scroll frames, then resolve it
+        // through the same hit-test the frame loop uses. No second, slightly different path.
+        dragController.activeEdge = if (isStartHandle) SelectionEdge.START else SelectionEdge.END
         updateEdgeScroll(root)
-        val hit = paragraphGeometry.textPointAt(root) ?: return
-        val current = selection ?: return
-        val next = current.moved(
-            handleIsStart = isStartHandle,
-            point = hit,
-            paragraphLength = { para -> bookParagraphs.getOrNull(para)?.length ?: 0 }
-        )
-        if (next.start() != current.start() || next.end() != current.end()) {
-            selection = next
-        }
+        // The frame loop hit-tests every scrolled frame itself. Doing it again for a pointer
+        // event that arrived mid-scroll would use the screen position instead of the content
+        // pointer and make the highlight jump back while the page keeps moving.
+        if (dragController.job?.isActive != true) applySelectionAtPointer()
     }
 
     fun gotoChapter(i: Int) {
@@ -1405,11 +1464,7 @@ internal fun ReaderScreen(
                 contentType = { row -> if (row is ReaderRow.Text) "text" else "image" }
             ) { row ->
                 when (row) {
-                    is ReaderRow.Image -> InlineBookImage(
-                        image = row.image,
-                        geometry = paragraphGeometry,
-                        rowKey = "image:${row.paragraph}:${row.ordinal}:${row.image.path}"
-                    ) { viewerImage = it }
+                    is ReaderRow.Image -> InlineBookImage(image = row.image) { viewerImage = it }
                     is ReaderRow.Text -> {
                         val i = row.paragraph
                         val paraText = bookParagraphs.getOrNull(i).orEmpty()
@@ -1482,63 +1537,31 @@ internal fun ReaderScreen(
             }
         }
 
-        // Selection handles. They float at the exact ends of the highlight and get a 56dp touch
-        // target, but the whole target is clamped inside the clear viewport. A handle at offset
-        // zero is inset by its own head radius and never sits in the system back-swipe zone.
+        // Selection handles. The overlay alone reads layoutInfo, so scrolling recomposes only
+        // these two teardrops rather than the whole reader at 120 Hz. Each edge is resolved and
+        // drawn independently; the dragged one stays clamped on screen even after its row recycles.
         selection?.let { sel ->
-            // Reading the scroll position here is deliberate: the anchors come from live layout
-            // geometry, so they must be recomputed whenever the page scrolls.
-            // No remember here: the geometry index is non-observable, so caching anchors by scroll
-            // tick could keep a stale display offset for one frame during a fast drag.
-            val startAnchor = paragraphGeometry.anchorFor(sel.start(), SelectionEdge.START)
-            val endAnchor = paragraphGeometry.anchorFor(sel.end(), SelectionEdge.END)
-            val safe = readerSafeArea.viewport
-            val viewportLeft = readerHorizontalViewport.first
-            val viewportRight = readerHorizontalViewport.second
-            if (startAnchor != null) {
-                val placement = placeHandle(
-                    anchorX = startAnchor.x,
-                    anchorY = startAnchor.bottom,
-                    viewportLeft = viewportLeft,
-                    viewportTop = safe.top,
-                    viewportRight = viewportRight,
-                    viewportBottom = safe.bottom,
-                    touchSizePx = selectionHandleTouchPx,
-                    headRadiusPx = selectionHandleRadiusPx,
-                    edgePaddingPx = handleEdgePaddingPx
-                )
-                SelectionHandle(
-                    placement = placement,
-                    exclusionKey = "quote-start",
-                    exclusions = gestureExclusions,
-                    accent = accent,
-                    onDragStart = { startHandleDrag() },
-                    onDragTo = { root -> dragSelectionTo(true, root) },
-                    onDragEnd = { finishHandleDrag() }
-                )
-            }
-            if (endAnchor != null) {
-                val placement = placeHandle(
-                    anchorX = endAnchor.x,
-                    anchorY = endAnchor.bottom,
-                    viewportLeft = viewportLeft,
-                    viewportTop = safe.top,
-                    viewportRight = viewportRight,
-                    viewportBottom = safe.bottom,
-                    touchSizePx = selectionHandleTouchPx,
-                    headRadiusPx = selectionHandleRadiusPx,
-                    edgePaddingPx = handleEdgePaddingPx
-                )
-                SelectionHandle(
-                    placement = placement,
-                    exclusionKey = "quote-end",
-                    exclusions = gestureExclusions,
-                    accent = accent,
-                    onDragStart = { startHandleDrag() },
-                    onDragTo = { root -> dragSelectionTo(false, root) },
-                    onDragEnd = { finishHandleDrag() }
-                )
-            }
+            SelectionHandlesOverlay(
+                selection = sel,
+                geometry = paragraphGeometry,
+                listState = listState,
+                itemOf = { para -> readerRows.itemOf(para) },
+                hasTextRow = { para -> para in readerRows.textParagraphs },
+                listTop = readerViewport.first,
+                viewportTop = readerSafeArea.viewport.top,
+                viewportBottom = readerSafeArea.viewport.bottom,
+                viewportLeft = readerHorizontalViewport.first,
+                viewportRight = readerHorizontalViewport.second,
+                touchSizePx = selectionHandleTouchPx,
+                headRadiusPx = selectionHandleRadiusPx,
+                edgePaddingPx = handleEdgePaddingPx,
+                accent = accent,
+                exclusions = gestureExclusions,
+                activeEdge = dragController.activeEdge,
+                onDragStart = { startHandleDrag(it) },
+                onDragTo = { edge, root -> dragSelectionTo(edge == SelectionEdge.START, root) },
+                onDragEnd = { finishHandleDrag() }
+            )
         }
 
         // Chrome fades in place. A vertical slide would push the top bar partly off the top edge
@@ -2454,6 +2477,7 @@ private fun ParagraphItem(
                 top = bounds.top,
                 width = bounds.width,
                 height = bounds.height,
+                textTopInItem = bounds.top - (itemCoordinates?.boundsInRoot()?.top ?: bounds.top),
                 layout = layout
             )
         )
@@ -2648,8 +2672,6 @@ private val InlineImageMaxHeight = 460.dp
 @Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
 private fun InlineBookImage(
     image: BookImage,
-    geometry: ParagraphGeometry,
-    rowKey: String,
     onOpen: (BookImage) -> Unit
 ) {
     val density = LocalDensity.current
@@ -2670,19 +2692,10 @@ private fun InlineBookImage(
     // gets the warm wash, because dark line art would otherwise disappear into the black.
     val backdrop = IllustrationPalette.backdropArgb(image.hasTransparency)?.let { Color(it.toInt()) }
     val backdropModifier = if (backdrop != null) Modifier.background(backdrop) else Modifier
-    // A drag over an illustration must not be interpreted as a jump to the nearest text paragraph.
-    // Publishing the row band lets the geometry index hold the selection steady until text returns.
-    DisposableEffect(rowKey) {
-        onDispose { geometry.removeImageBand(rowKey) }
-    }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp)
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInRoot()
-                geometry.putImageBand(rowKey, bounds.top, bounds.bottom)
-            },
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         // One bounded calculation, shared with the JVM tests, so a lazy row never collapses to
@@ -3186,6 +3199,30 @@ private data class HandleAnchor(val x: Float, val top: Float, val bottom: Float)
 private class SelectionDragController {
     var stepPx: Float = 0f
     var job: Job? = null
+    /** Finger position in root coordinates, kept even while the finger is perfectly still. */
+    var pointer: androidx.compose.ui.geometry.Offset? = null
+    /**
+     * Finger position on screen while an auto-scroll gesture runs. The loop reads this every
+     * frame so a finger held still keeps scrolling.
+     */
+    var rootPointer: androidx.compose.ui.geometry.Offset? = null
+    /**
+     * Total content scrolled since the pointer was last placed. A finger in an edge zone keeps
+     * its screen position, so its content position is the screen position plus this offset.
+     */
+    var scrolled: Float = 0f
+    /** Which teardrop owns the gesture; the dragged edge stays visible outside the viewport. */
+    var activeEdge: SelectionEdge? = null
+
+    fun reset() {
+        stepPx = 0f
+        job?.cancel()
+        job = null
+        pointer = null
+        rootPointer = null
+        scrolled = 0f
+        activeEdge = null
+    }
 }
 
 /**
@@ -3256,20 +3293,30 @@ private class ParagraphGeometry {
         val top: Float,
         val width: Float,
         val height: Float,
+        /** Text origin inside the LazyColumn row, so a live row top can rebuild this root position. */
+        val textTopInItem: Float,
         val layout: TextLayoutResult
     )
 
-    private class ImageBand(val top: Float, val bottom: Float)
-
     private val entries = HashMap<Int, Entry>()
-    private val imageBands = HashMap<String, ImageBand>()
+    private val bands = ArrayList<ParagraphBand>(16)
     private val selectionSnapshots = HashMap<Int, ResolvedParagraphSelection>()
 
-    fun put(entry: Entry) { entries[entry.index] = entry }
+    fun put(entry: Entry) {
+        entries[entry.index] = entry
+        rebuildBands()
+    }
 
     fun remove(index: Int) {
         entries.remove(index)
         selectionSnapshots.remove(index)
+        rebuildBands()
+    }
+
+    /** Rebuilt only when a row is laid out or recycled, never on a drag frame. */
+    private fun rebuildBands() {
+        bands.clear()
+        entries.values.forEach { bands += ParagraphBand(it.index, it.top, it.top + it.height) }
     }
 
     fun putSelection(index: Int, selection: ResolvedParagraphSelection) {
@@ -3278,12 +3325,6 @@ private class ParagraphGeometry {
 
     fun removeSelection(index: Int) { selectionSnapshots.remove(index) }
 
-    fun putImageBand(key: String, top: Float, bottom: Float) {
-        imageBands[key] = ImageBand(top, bottom)
-    }
-
-    fun removeImageBand(key: String) { imageBands.remove(key) }
-
     /**
      * Maps a root-space point to the nearest character. When the finger is between two rows, or
      * has left the laid-out text entirely, the closest visible paragraph is used so the handle
@@ -3291,27 +3332,12 @@ private class ParagraphGeometry {
      */
     fun textPointAt(root: androidx.compose.ui.geometry.Offset): TextPoint? {
         if (entries.isEmpty()) return null
-        // A drag across an illustration holds the last valid text point instead of jumping to a
-        // paragraph on the other side of the plate. No offsets are published for image rows.
-        for (band in imageBands.values) {
-            if (root.y >= band.top && root.y <= band.bottom) return null
-        }
-        // Prefer the shortest paragraph band containing the finger. Only in a gutter do we fall
-        // back to the vertically closest band. One loop, no per-frame collection allocations.
-        var containing: Entry? = null
-        var nearest: Entry? = null
-        var nearestDistance = Float.MAX_VALUE
-        for (entry in entries.values) {
-            val distance = abs(root.y - root.y.coerceIn(entry.top, entry.top + entry.height))
-            if (distance < nearestDistance) {
-                nearestDistance = distance
-                nearest = entry
-            }
-            if (root.y >= entry.top - 2f && root.y <= entry.top + entry.height + 2f) {
-                if (containing == null || entry.height < containing.height) containing = entry
-            }
-        }
-        val entry = containing ?: nearest ?: return null
+        // Illustrations publish no text band, so a finger over a plate resolves to the nearest
+        // laid-out text paragraph instead of a null update. Dropping the update mid-gap made the
+        // highlight freeze while the handle kept going.
+        // One shared rule resolves a finger in a row, in its padding or in the gutter between rows.
+        val paragraph = nearestParagraphAt(y = root.y, bands = bands) ?: return null
+        val entry = entries[paragraph] ?: return null
         val x = (root.x - entry.left).coerceIn(0f, entry.width)
         val y = (root.y - entry.top).coerceIn(0f, entry.height)
         val offset = entry.layout
@@ -3329,7 +3355,11 @@ private class ParagraphGeometry {
      * same display offset that produced the SpanStyle is used here. There is no second raw to
      * display conversion that could lag a drag frame behind the highlight.
      */
-    fun anchorFor(point: TextPoint, edge: SelectionEdge): HandleAnchor? {
+    fun anchorFor(
+        point: TextPoint,
+        edge: SelectionEdge,
+        liveRowTop: Float? = null
+    ): HandleAnchor? {
         val entry = entries[point.para] ?: return null
         val snapshot = selectionSnapshots[point.para]
         val offset = if (snapshot != null && snapshot.point(edge) == point) {
@@ -3339,12 +3369,97 @@ private class ParagraphGeometry {
         }.coerceIn(0, entry.lines.length)
         val line = entry.layout.getLineForOffset(offset)
         val x = entry.left + entry.layout.getHorizontalPosition(offset, usePrimaryDirection = true)
+        // A live row top from layoutInfo beats the cached root bounds after a scroll. The text's
+        // offset inside its row is measured once at layout time and never goes stale.
+        val rowTop = liveRowTop?.let { it + entry.textTopInItem } ?: entry.top
         return HandleAnchor(
             x = x.coerceIn(entry.left, entry.left + entry.width),
-            top = entry.top + entry.layout.getLineTop(line),
-            bottom = entry.top + entry.layout.getLineBottom(line)
+            top = rowTop + entry.layout.getLineTop(line),
+            bottom = rowTop + entry.layout.getLineBottom(line)
         )
     }
+}
+
+/**
+ * The two selection teardrops, placed from live list geometry.
+ *
+ * Reading [LazyListState.layoutInfo] here is what keeps the handles attached to their characters
+ * while the page auto-scrolls. The paragraph index still comes from the non-observable geometry
+ * map, but its root position is rebuilt from the row's current offset on every scroll frame, so a
+ * cached coordinate from before the scroll can never detach a handle from its highlight.
+ */
+@Composable
+private fun SelectionHandlesOverlay(
+    selection: TextSelection,
+    geometry: ParagraphGeometry,
+    listState: LazyListState,
+    itemOf: (Int) -> Int?,
+    hasTextRow: (Int) -> Boolean,
+    listTop: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+    viewportLeft: Float,
+    viewportRight: Float,
+    touchSizePx: Float,
+    headRadiusPx: Float,
+    edgePaddingPx: Float,
+    accent: Color,
+    exclusions: GestureExclusionRegistry,
+    activeEdge: SelectionEdge?,
+    onDragStart: (SelectionEdge) -> Unit,
+    onDragTo: (SelectionEdge, androidx.compose.ui.geometry.Offset) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    // This state read deliberately recomposes this overlay, and only this overlay, on scroll.
+    val visible = listState.layoutInfo.visibleItemsInfo
+
+    fun rowTop(paragraph: Int): Float? {
+        val item = itemOf(paragraph) ?: return null
+        for (info in visible) if (info.index == item) return listTop + info.offset
+        return null
+    }
+
+    fun anchor(edge: SelectionEdge): HandleAnchor? {
+        val point = if (edge == SelectionEdge.START) selection.start() else selection.end()
+        // A scene break or blank spacer has no text row and therefore no teardrop. Without this
+        // guard the lookup would clamp onto the previous paragraph and put an idle handle on an
+        // unrelated line.
+        if (!hasTextRow(point.para)) return null
+        return geometry.anchorFor(point, edge, rowTop(point.para))
+    }
+
+    @Composable
+    fun draw(edge: SelectionEdge, key: String) {
+        val anchor = anchor(edge) ?: return
+        // An idle handle off screen is not drawn. The dragged one is: placeHandle clamps it into
+        // the viewport so it stays under the finger while its paragraph scrolls out of view.
+        if (edge != activeEdge &&
+            !handleAddressable(anchor.bottom, viewportTop, viewportBottom, touchSizePx)
+        ) return
+        val placement = placeHandle(
+            anchorX = anchor.x,
+            anchorY = anchor.bottom,
+            viewportLeft = viewportLeft,
+            viewportTop = viewportTop,
+            viewportRight = viewportRight,
+            viewportBottom = viewportBottom,
+            touchSizePx = touchSizePx,
+            headRadiusPx = headRadiusPx,
+            edgePaddingPx = edgePaddingPx
+        )
+        SelectionHandle(
+            placement = placement,
+            exclusionKey = key,
+            exclusions = exclusions,
+            accent = accent,
+            onDragStart = { onDragStart(edge) },
+            onDragTo = { root -> onDragTo(edge, root) },
+            onDragEnd = onDragEnd
+        )
+    }
+
+    draw(SelectionEdge.START, "quote-start")
+    draw(SelectionEdge.END, "quote-end")
 }
 
 /**
@@ -4115,7 +4230,7 @@ private fun ChaptersDialog(
                             .padding(
                                 top = 12.dp,
                                 bottom = 12.dp,
-                                start = (4 + depths.getOrElse(i) { 0 }.coerceIn(0, 6) * 18).dp,
+                                start = contentsIndentDp(depths.getOrElse(i) { 0 }).dp,
                                 end = 4.dp
                             ),
                         verticalAlignment = Alignment.Top

@@ -48,10 +48,6 @@ internal object ChapterTitles {
         .trim(':', '-', '–', '—', '.', ' ')
 
     /**
-     * True when a label carries no human information: an empty string, a bare number, a page
-     * range, a roman numeral, or a slug/id such as `ch01_2` or `d3f8a9c1`.
-     */
-    /**
      * True when [value] is a bare roman numeral such as `I` or `XII`.
      *
      * A bare number in a random slug is an id, but a bare roman numeral in a real table of

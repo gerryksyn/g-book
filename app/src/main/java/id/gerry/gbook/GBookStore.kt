@@ -1365,7 +1365,7 @@ class GBookStore(private val context: Context) : LibraryState {
         }
 
         fun entryFor(href: String): ZipEntry? {
-            val path = EpubPaths.resolve(opfFolder, decodeEpubHref(href).substringBefore('#'))
+            val path = EpubPaths.resolve(opfFolder, EpubPaths.decode(href).substringBefore('#'))
             return entriesByName[path] ?: entriesByName[path.removePrefix("./")]
         }
 
@@ -1425,7 +1425,7 @@ class GBookStore(private val context: Context) : LibraryState {
         documentStarts: Map<String, Int>,
         documentSources: Map<String, String>
     ): Int? {
-        val decoded = decodeEpubHref(href)
+        val decoded = EpubPaths.decode(href)
         val path = decoded.substringBefore('#').removePrefix("./")
         val documentPath = documentStarts.keys.firstOrNull { it == path }
             ?: documentStarts.keys.firstOrNull { it.equals(path, true) }
@@ -1433,27 +1433,17 @@ class GBookStore(private val context: Context) : LibraryState {
         val documentStart = documentStarts.getValue(documentPath)
         val fragment = decoded.substringAfter('#', "").takeIf { it.isNotBlank() } ?: return documentStart
         val source = documentSources[documentPath].orEmpty()
-        // Match a real id/name attribute, not a suffix such as data-id. This covers headings,
-        // paragraphs, wrapping section/div/article elements, empty <a id="..."/> markers,
-        // <a name="..."> and inline <span id="..."/> anchors.
-        val anchor = Regex(
-            "<[^>]+\\s(?:id|name)\\s*=\\s*[\"']${Regex.escape(fragment)}[\"'][^>]*>",
-            RegexOption.IGNORE_CASE
-        ).find(source) ?: return documentStart
-        // Markers are not paragraphs in the stored text, so measure the prefix without them.
-        val prefix = EpubImages.stripMarkers(source.substring(0, anchor.range.first))
-        val paragraphsBeforeAnchor = splitParagraphs(normalizeText(EpubText.toText(prefix))).size
-        return documentStart + paragraphsBeforeAnchor
+        // One pure mapping owns every anchor shape: empty markers, named anchors, headings and
+        // spans inside headings. It maps an anchor after the heading text back to that same block.
+        return documentStart + (EpubAnchorTargets.paragraphIndex(source, fragment) ?: return documentStart)
     }
 
     /** Finds which spine document an authored navigation href points at. */
     private fun navigationDocumentPath(href: String, documentPaths: Set<String>): String? {
-        val path = decodeEpubHref(href).substringBefore('#').removePrefix("./")
+        val path = EpubPaths.decode(href).substringBefore('#').removePrefix("./")
         return documentPaths.firstOrNull { it == path }
             ?: documentPaths.firstOrNull { it.equals(path, ignoreCase = true) }
     }
-
-    private fun decodeEpubHref(href: String): String = EpubPaths.decode(href)
 
     private fun isReadableEpubDocument(entry: ZipEntry): Boolean =
         !entry.isDirectory && (entry.name.endsWith(".xhtml", true) ||

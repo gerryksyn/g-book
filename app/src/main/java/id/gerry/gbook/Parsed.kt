@@ -162,7 +162,9 @@ private fun addParagraphRange(out: MutableList<IntRange>, text: String, from: In
     var end = toExclusive.coerceAtMost(text.length)
     while (start < end && isParagraphWhitespace(text[start])) start++
     while (end > start && isParagraphWhitespace(text[end - 1])) end--
-    if (end - start > 1) out += start until end
+    // One visible character is a real block: publishers use I, V, X, 1 and A as chapter headings.
+    // Whitespace at both ends is already trimmed, so end > start means at least one real glyph.
+    if (end > start) out += start until end
 }
 
 private fun isParagraphWhitespace(char: Char): Boolean = TextSentences.isSoftWhitespace(char)

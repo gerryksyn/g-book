@@ -25,12 +25,6 @@ internal object TextCleanup {
      * The section starts matter for the duplicate heading rule: a repeated title is only dropped
      * near the top of a section, so a line of dialogue that happens to repeat is left alone.
      */
-    /**
-     * Cleans [rawText], treating every index in [sectionStarts] as the beginning of a section.
-     *
-     * The section starts matter for the duplicate heading rule: a repeated title is only dropped
-     * near the top of a section, so a line of dialogue that happens to repeat is left alone.
-     */
     fun clean(rawText: String, sectionStarts: Set<Int>): RemappedText {
         val hadObjects = rawText.indexOf(EpubText.OBJECT_REPLACEMENT) >= 0
         // Paragraphs are measured on the text as it stands, because that is the index space the

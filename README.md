@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.2.apk](docs/assets/apk/G-Book-v1.4.2.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.4.3.apk](docs/assets/apk/G-Book-v1.4.3.apk) · 12.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -85,12 +85,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.2 (versionCode 74) |
+| Version | 1.4.3 (versionCode 75) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.1 MB |
-| SHA-256 | `a4140d0b51afd70bad202614049e209b858409eccfab620379c19bf11aaf13a5` |
+| Size | 12.2 MB |
+| SHA-256 | `5e9feb1f55a4092ea74213d626c4916556a5fd4261d5dab35a09640c7ded86bd` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +201,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.3**: One-character headings such as I, V, X, 1 and A are no longer dropped from the page: the paragraph splitter now keeps any block with at least one real glyph after trimming, while empty, whitespace-only and decorative blocks are still removed. Anchors are mapped to the enclosing visible block, so a chapter link resolves to its heading whether the anchor sits before the numeral, after it, or as a named anchor, and nested Contents entries get a subtle capped indent from one shared rule. Long selection drags were reworked: the drag keeps the finger at a stable root position plus the scrolled distance, runs one frame-synced loop with elapsed-time scaled edge scrolling that matches 60 Hz and 120 Hz and caps long frames, ends the bottom edge zone at the measured reading viewport above the floating toolbar, and re-tests the finger after every scrolled frame so the highlight advances with the page while the finger is still. Gap-tolerant hit-testing snaps fingers in row gutters, beside short lines and over illustrations to the nearest paragraph and never returns null. Each handle is positioned from live list layout every frame and decided on its own, so the dragged handle stays clamped under the finger after its paragraph recycles offscreen. Duplicated selection, anchor and edge-scroll helpers were consolidated and dead image-band and drag state removed. Thirty-one new synthetic JVM tests bring the total to 545 and pass, and Android lint reports 0 errors. A temporary local-only check confirmed I, V and X appear as visible heading blocks and Contents targets those blocks; no book text or identifier was added to the repo. No library was added. The signed APK carries CN=Gerry, versionCode 75, and is not debuggable. Published without booting an emulator as requested, so real-device verification is still pending.
 
 **1.4.2**: Fixed the v1.4.1 Contents regression that printed bare numbers instead of chapter names. The malformed-nav fallback now scans only the TOC nav section, so page-list numbers can never become chapters, and one display-title rule keeps authored and roman labels intact while giving unlabeled entries a full Chapter N instead of a naked index. Reopening a book after the navigation reindex no longer drops to 0 percent: the saved paragraph is authoritative and a sentence number is used only when it still addresses that paragraph, with rating, review, quote, category and scroll offset preserved by a pure migration core. Cross-paragraph quote highlighting now clamps every visible paragraph the selection touches, recomputes its display snapshot each frame instead of caching it across recycled rows, keeps italic and bold spans layered under the selection style, and gives collapsed whitespace a visible slice. The stability audit added share-preview bitmap recycling, moved the display-cutout attribute to a v27 resource qualifier, corrected the haptic API guard, derived the active row size so a 120 Hz scroll does not recompose the reader, and left Android lint at zero errors; ZIP streams, cursors, network connections, TTS teardown, audio focus and MediaSession release were all verified. Ten new synthetic JVM tests bring the total to 514 and cover page-list exclusion, preserved nesting, migration position, and two-to-four-paragraph drags with inline spans, offscreen start rows, reverse drags and handle cross-over. A temporary local-only EPUB check confirmed a clean Contents list, twelve distinct nested jump targets, progress advancing through a long introduction, and a simulated legacy save keeping its mid-introduction position; no book text or identifier was added to the repo. No library was added. The signed APK carries CN=Gerry, versionCode 74, and is not debuggable. Published without booting an emulator as requested, so real-device verification is still pending.
 

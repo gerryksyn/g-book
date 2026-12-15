@@ -5,6 +5,13 @@ import id.gerry.gbook.ChapterTitles
 import id.gerry.gbook.chapterProgress
 
 /**
+ * Left padding of one Contents row. The same pure rule feeds the dialog and its JVM tests, so a
+ * nested entry such as a roman-numbered book under its parent always reads as a child without
+ * pushing the label off a narrow phone screen.
+ */
+internal fun contentsIndentDp(depth: Int): Int = 4 + depth.coerceIn(0, 6) * 14
+
+/**
  * Flattens a book's chapters into paragraph boundaries so the header can render
  * "Chapter X of Y" and jump around even when an import carried no real chapter map.
  *
