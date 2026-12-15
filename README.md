@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.3.apk](docs/assets/apk/G-Book-v1.4.3.apk) · 12.2 MB · Android 8.0+
+**Download:** [G-Book-v1.4.4.apk](docs/assets/apk/G-Book-v1.4.4.apk) · 13.0 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -39,13 +39,15 @@ why it suits people who never touch an accessibility setting.
   playback survives screen-off and shows a notification with cover art, book title,
   chapter, and previous / play / next-sentence controls. Voice support currently covers
   English (US and UK) and Bahasa Indonesia.
-- **Sentence-level highlight, one sentence per line.** Every sentence starts a line of its
-  own, so the spoken one is always lit from the left margin rather than partway along a
-  line. The page follows the voice: it steps only when the highlight reaches the bottom
-  area, and lands it back near the top of the page.
+- **Sentence-level highlight in flowing prose.** The spoken sentence is washed in a soft
+  purple on the page, and the page follows the voice: it steps only when the highlight
+  reaches the bottom area, and lands it back near the top of the page. Long-press any word
+  for Android's native selection handles and floating Share, Copy and Select all menu.
+  Sharing a passage turns it into a story card that adapts from one card to numbered slides.
 - **Type you actually control.** 16 to 44sp, font weight and line spacing in quarter
-  increments, serif or sans, centred or justified. Paragraph gaps scale with the type size
-  so the page stays readable at 44sp.
+  increments, a side margin slider, serif or sans, centred or justified. Dark, light,
+  sepia and high-contrast papers. Paragraph gaps scale with the type size so the page stays
+  readable at 44sp.
 - **True black, warm ink.** AMOLED black (#000000) with soft off-white body text (#CFCBC4),
   so the contrast stays high without the halo that pure white throws on black. An
   ink-on-paper high-contrast mode is one tap away when you want the opposite.
@@ -85,12 +87,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.3 (versionCode 75) |
+| Version | 1.4.4 (versionCode 76) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.2 MB |
-| SHA-256 | `5e9feb1f55a4092ea74213d626c4916556a5fd4261d5dab35a09640c7ded86bd` |
+| Size | 13.0 MB |
+| SHA-256 | `ce31b817769a2a65cb03910898bc2552f361ec8a296ac12bea0ebed1cd743ea4` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -201,6 +203,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.4**: The reading page now uses Android's own TextView selection stack instead of a custom Compose drag engine. Prose is rendered into native selectable AppCompatTextView sections inside one ScrollView, so long-press selection, the handles, magnifier, word snapping and edge auto-scroll all behave like any native Android text view, with a readable theme highlight. The floating selection menu offers Share, Copy and Select all, drops Cut and Paste, copies clean normalized text, and dismisses itself on Share, Copy, chapter change and back. Sharing a selection opens a live preview of the editorial quote card driven by the selected word count: short passages stay on one card, long ones paginate into numbered slides (1 / 2, 2 / 2 and so on), and the 1080x1920 PNG export uses the same layout. Rendering is chunked for large books: a normal chapter stays one section, and a massive single-file book splits only at inline illustrations or at major heading and Contents boundaries once a section passes about 35,000 characters, never inside a paragraph. Section text and spans are built off the main thread with hyphenation off and the simple break strategy. TTS keeps its single reusable background span so the highlight moves without resetting text, double tap speaks from the tapped sentence, single tap toggles the chrome, Contents jumps and resume resolve to exact paragraph offsets, weighted progress stays live, and reading settings add a sepia paper theme and a side margin slider alongside font family, size, weight, spacing, alignment and contrast. The obsolete custom selection code was deleted (SelectionMath, SentenceLineLayout, the overlay handles, drag geometry and their tests), duplicate state and dead imports were removed, preview bitmaps are recycled, and native spannable identity is kept so highlights and selection share one object. AndroidX AppCompat 1.7.0 is the one new library. Ten new synthetic JVM tests bring the total to 455 and pass, Android lint reports 0 errors, and a temporary local-only check of a long single-file book confirmed 793 paragraphs, 32 headings including I, V and X, 9 sections, all twelve Book fragment anchors and progress covering every percentage from 0 to 100; the probe was deleted and no book text or identifier was added to the repo. The signed APK carries CN=Gerry, versionCode 76, versionName 1.4.4, and is not debuggable. Published directly without booting an emulator as requested, so real-device verification is still pending. The v1.3.4 to v1.4.3 work is unchanged.
 
 **1.4.3**: One-character headings such as I, V, X, 1 and A are no longer dropped from the page: the paragraph splitter now keeps any block with at least one real glyph after trimming, while empty, whitespace-only and decorative blocks are still removed. Anchors are mapped to the enclosing visible block, so a chapter link resolves to its heading whether the anchor sits before the numeral, after it, or as a named anchor, and nested Contents entries get a subtle capped indent from one shared rule. Long selection drags were reworked: the drag keeps the finger at a stable root position plus the scrolled distance, runs one frame-synced loop with elapsed-time scaled edge scrolling that matches 60 Hz and 120 Hz and caps long frames, ends the bottom edge zone at the measured reading viewport above the floating toolbar, and re-tests the finger after every scrolled frame so the highlight advances with the page while the finger is still. Gap-tolerant hit-testing snaps fingers in row gutters, beside short lines and over illustrations to the nearest paragraph and never returns null. Each handle is positioned from live list layout every frame and decided on its own, so the dragged handle stays clamped under the finger after its paragraph recycles offscreen. Duplicated selection, anchor and edge-scroll helpers were consolidated and dead image-band and drag state removed. Thirty-one new synthetic JVM tests bring the total to 545 and pass, and Android lint reports 0 errors. A temporary local-only check confirmed I, V and X appear as visible heading blocks and Contents targets those blocks; no book text or identifier was added to the repo. No library was added. The signed APK carries CN=Gerry, versionCode 75, and is not debuggable. Published without booting an emulator as requested, so real-device verification is still pending.
 

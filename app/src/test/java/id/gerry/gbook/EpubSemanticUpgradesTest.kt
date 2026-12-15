@@ -1,7 +1,7 @@
 package id.gerry.gbook
 
-import id.gerry.gbook.ui.reader.SentenceLineLayout
 import id.gerry.gbook.ui.reader.TextSentences
+import id.gerry.gbook.ui.reader.buildSectionContents
 import id.gerry.gbook.ui.reader.buildSentenceIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -82,11 +82,13 @@ class EpubSemanticUpgradesTest {
         assertEquals("item", first.substring(span.start, span.endExclusive))
 
         // The marker is display-only. It shifts the page, never a TTS or selection offset.
-        val layout = SentenceLineLayout.of(first, TextSentences.ranges(first), semantics.markerAt(1))
-        val display = layout.displayRange(span.start, span.endExclusive)!!
-        assertEquals("item", layout.text.substring(display))
-        assertEquals(first.length, layout.originalOffset(layout.length))
-        assertTrue(layout.text.startsWith("•  First"))
+        val sections = listOf(id.gerry.gbook.ui.reader.ReaderSection(0, 1, 2))
+        val content = buildSectionContents(paragraphs, semantics, sections).single()
+        val displaySpan = content.emphasis.first()
+        assertEquals("item", content.text.substring(displaySpan.start, displaySpan.endExclusive))
+        val marker = content.markers.single()
+        assertEquals("•  ", content.text.substring(marker.start, marker.endExclusive))
+        assertEquals("•  First item wraps", content.text)
 
         val spoken = buildSentenceIndex(paragraphs, semantics.styles).sentences
         assertTrue(spoken.none { it.text.contains("•") || it.text.contains("4.") })
@@ -142,22 +144,30 @@ class EpubSemanticUpgradesTest {
         assertEquals("Line one ends.", paragraph.substring(ranges[0]))
         assertEquals("Line two follows.", paragraph.substring(ranges[1]))
 
-        val layout = SentenceLineLayout.of(paragraph, ranges)
-        assertEquals("Line one ends.\nLine two follows.", layout.text)
-        ranges.forEach { range ->
-            val display = layout.displayRange(range.first, range.last + 1)!!
-            assertEquals(paragraph.substring(range), layout.text.substring(display))
-        }
+        val bookSemantics = annotated.semanticsFor(paragraphRanges(annotated.text))
+        val sections = listOf(id.gerry.gbook.ui.reader.ReaderSection(0, 0, 1))
+        val content = buildSectionContents(listOf(paragraph), bookSemantics, sections).single()
+        assertEquals("Line one ends.${INTENTIONAL_BREAK}\nLine two follows.", content.text)
+        assertEquals(2, content.emphasis.size)
+        assertEquals(
+            "Line one ends.",
+            content.text.substring(content.emphasis[0].start, content.emphasis[0].endExclusive)
+        )
+        assertEquals(
+            "two",
+            content.text.substring(content.emphasis[1].start, content.emphasis[1].endExclusive)
+        )
         assertEquals("Line one ends. Line two follows.", TextSentences.forSpeech(paragraph))
     }
 
     @Test
     fun `a line break inside one sentence keeps its line instead of collapsing to prose`() {
         val paragraph = "Roses are red,\nviolets are blue."
-        val layout = SentenceLineLayout.of(paragraph, TextSentences.ranges(paragraph))
+        val sections = listOf(id.gerry.gbook.ui.reader.ReaderSection(0, 0, 1))
+        val content = buildSectionContents(listOf(paragraph), BookSemantics.EMPTY, sections).single()
 
-        assertEquals(paragraph, layout.text)
-        assertEquals(paragraph.length, layout.originalOffset(layout.length))
+        assertEquals(paragraph, content.text)
+        assertEquals(paragraph.length, content.paragraphEnds.single())
     }
 
     @Test

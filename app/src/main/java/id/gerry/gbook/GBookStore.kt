@@ -83,7 +83,9 @@ class GBookStore(private val context: Context) : LibraryState {
             lineSpacing = prefs.getFloat("reader_line_spacing", 1.5f).nearestQuarter().coerceIn(1f, 3f),
             serif = prefs.getBoolean("reader_serif", false),
             centered = prefs.getBoolean("reader_centered", false),
-            highContrast = prefs.getBoolean("reader_high_contrast", false)
+            highContrast = prefs.getBoolean("reader_high_contrast", false),
+            sepia = prefs.getBoolean("reader_sepia", false),
+            sideMarginDp = prefs.getFloat("reader_side_margin", 22f).coerceIn(8f, 48f)
         )
 
     fun saveReaderSettings(settings: id.gerry.gbook.ui.reader.model.ReaderSettings) {
@@ -94,6 +96,8 @@ class GBookStore(private val context: Context) : LibraryState {
             .putBoolean("reader_serif", settings.serif)
             .putBoolean("reader_centered", settings.centered)
             .putBoolean("reader_high_contrast", settings.highContrast)
+            .putBoolean("reader_sepia", settings.sepia)
+            .putFloat("reader_side_margin", settings.sideMarginDp.coerceIn(8f, 48f))
             .apply()
     }
 

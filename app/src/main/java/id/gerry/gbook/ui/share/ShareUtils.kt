@@ -300,16 +300,17 @@ internal fun renderStoryPreviewBitmap(
     progress: ReadingProgress,
     plan: ShareCardPlan? = null,
     slide: ShareSlide? = null,
-    scale: Float = 0.5f
+    scale: Float = 0.5f,
+    kind: StoryCardKind? = null
 ): Bitmap? = runCatching {
-    val kind = when {
+    val cardKind = kind ?: when {
         !bookIsComplete(book, progress) -> StoryCardKind.Progress
         else -> StoryCardKind.Finished
     }
     val cover = CoverImageLoader.load(book.coverPath, HERO_COVER_TARGET_PX)
     val full = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     try {
-        drawStoryCanvas(context, Canvas(full), book, kind, progress, plan, slide, cover)
+        drawStoryCanvas(context, Canvas(full), book, cardKind, progress, plan, slide, cover)
         val targetW = (WIDTH * scale).toInt().coerceAtLeast(1)
         val targetH = (HEIGHT * scale).toInt().coerceAtLeast(1)
         Bitmap.createScaledBitmap(full, targetW, targetH, true)
