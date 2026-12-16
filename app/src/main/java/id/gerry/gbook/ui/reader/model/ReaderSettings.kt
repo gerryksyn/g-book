@@ -14,17 +14,12 @@ data class ReaderSettings(
     val lineSpacing: Float = 1.5f,
     val serif: Boolean = false,          // font family: serif vs. system sans
     val centered: Boolean = false,       // paragraph alignment (center vs. justify-left)
-    val highContrast: Boolean = false,   // ink-on-paper vs. AMOLED black
-    val sepia: Boolean = false,          // warm paper theme; ignored while highContrast is on
-    val sideMarginDp: Float = 22f        // horizontal page margin, 8..48 dp
+    val highContrast: Boolean = false    // ink-on-paper vs. AMOLED black
 ) {
     val fontSizeStep = textSizeSp.coerceIn(16f, 44f)
     fun withSize(sp: Float) = copy(textSizeSp = sp.nearestQuarter().coerceIn(16f, 44f))
     fun withFontWeight(weight: Float) = copy(fontWeight = weight.nearestQuarter().coerceIn(0f, 1f))
     fun withSpacing(s: Float) = copy(lineSpacing = s.nearestQuarter().coerceIn(1f, 3f))
-    fun withSideMargin(dp: Float) = copy(
-        sideMarginDp = (kotlin.math.round(dp / 2f) * 2f).coerceIn(8f, 48f)
-    )
 }
 
 /** TTS player options (rate, pitch + selected engine voice). Persisted alongside settings. */

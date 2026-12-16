@@ -1,36 +1,39 @@
 package id.gerry.gbook.ui.reader
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.IBinder
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -40,17 +43,22 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -61,11 +69,11 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,37 +90,46 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource.Companion.UserInput
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -120,129 +137,220 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import id.gerry.gbook.Book
 import id.gerry.gbook.BookCategory
 import id.gerry.gbook.BookImage
-import id.gerry.gbook.GBookStore
-import id.gerry.gbook.readingWeights
-import id.gerry.gbook.semantics
-import id.gerry.gbook.splitParagraphs
+import id.gerry.gbook.EpubText
+import id.gerry.gbook.ImagePlacement
+import id.gerry.gbook.ImageSampling
 import id.gerry.gbook.IllustrationPalette
+import id.gerry.gbook.InlineEmphasis
 import id.gerry.gbook.InlineImageLoader
-import id.gerry.gbook.ReadingWeights
+import id.gerry.gbook.InlineSpan
+import id.gerry.gbook.ParagraphStyle
+import id.gerry.gbook.semantics
 import id.gerry.gbook.readingProgress
+import id.gerry.gbook.GBookStore
+import id.gerry.gbook.splitParagraphs
+import id.gerry.gbook.ui.reader.model.ReaderSettings
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
-import id.gerry.gbook.ui.rememberHaptics
 import id.gerry.gbook.ui.performHaptic
+import id.gerry.gbook.ui.rememberHaptics
 import id.gerry.gbook.ui.rememberLightHapticAction
-import id.gerry.gbook.ui.reader.model.ReaderSettings
 import id.gerry.gbook.ui.reader.model.TtsSettings
-import id.gerry.gbook.ui.share.QuoteShareDialog
+import id.gerry.gbook.ui.share.AndroidTextMeasurer
+import id.gerry.gbook.ui.share.StoryCardKind
+import id.gerry.gbook.ui.share.planForBody
+import id.gerry.gbook.ui.share.shareQuote
 import id.gerry.gbook.ui.theme.GBookColors
 import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookDialogShape
 import id.gerry.gbook.ui.theme.GBookMotion
+import id.gerry.gbook.ui.theme.ReaderHighlights
+import id.gerry.gbook.ui.theme.readerHighlights
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** Palette for the three reading papers: AMOLED dark, ink-on-paper light, and warm sepia. */
-private data class ReaderPalette(
-    val paper: Color,
-    val ink: Color,
-    val captionInk: Color,
-    val accent: Color,
-    val highlightBg: Color,
-    val chromeBg: Color,
-    val lightPaper: Boolean
-)
+/**
+ * One row of the reader's LazyColumn.
+ *
+ * Illustrations used to live inside their anchor paragraph's row. That kept the item index equal
+ * to the paragraph index, but it also meant the row the TTS follower scrolled to started at the
+ * TOP of a tall plate. A sentence below that plate could be placed at the focus line only by
+ * scrolling an image-sized distance, and a late layout pass could aim the same target at the
+ * image instead of the text. Images now get their own rows, so every scroll target is either a
+ * text row or an image row and the follower can only ever target a text row.
+ */
+internal sealed interface ReaderRow {
+    val paragraph: Int
 
-private fun readerPalette(highContrast: Boolean, sepia: Boolean): ReaderPalette = when {
-    highContrast -> ReaderPalette(
-        paper = Color(0xFFFFFFFF),
-        ink = Color(0xFF17171A),
-        captionInk = Color(IllustrationPalette.captionInkArgb(true).toInt()),
-        accent = GBookColors.ReaderQuoteAccentContrast,
-        highlightBg = Color(0xFFE4D9FF),
-        chromeBg = Color(0xFFF0EFF2),
-        lightPaper = true
-    )
-    sepia -> ReaderPalette(
-        paper = Color(0xFFF4ECD8),
-        ink = Color(0xFF3A2E22),
-        captionInk = Color(0xFF5C4A36),
-        accent = Color(0xFF8A6B45),
-        highlightBg = Color(0xFFE6D2A8),
-        chromeBg = Color(0xFFEFE4CD),
-        lightPaper = true
-    )
-    else -> ReaderPalette(
-        paper = Color(0xFF000000),
-        ink = GBookColors.ReaderInk,
-        captionInk = Color(IllustrationPalette.captionInkArgb(false).toInt()),
-        accent = GBookColors.ReaderQuoteAccent,
-        highlightBg = GBookColors.ReaderHighlight,
-        chromeBg = GBookColors.SheetSurface,
-        lightPaper = false
-    )
+    data class Text(override val paragraph: Int) : ReaderRow
+
+    data class Image(
+        override val paragraph: Int,
+        val image: BookImage,
+        /** Keeps repeated uses of the same image file from sharing a Compose key. */
+        val ordinal: Int
+    ) : ReaderRow
 }
 
-/** Live progress values written from scroll reports; read only by the top bar and Contents. */
-@Stable
-private class ReaderProgressState(
-    initialPercent: Int,
-    initialChapter: Int,
-    initialParagraph: Int
-) {
-    var percent by mutableIntStateOf(initialPercent)
-    var chapterIndex by mutableIntStateOf(initialChapter)
-    var paragraph by mutableIntStateOf(initialParagraph)
+/**
+ * Immutable mapping between paragraph indexes and the exact LazyColumn item that holds their
+ * text. Image rows are real rows here, so an unadjusted paragraph index is never a valid scroll
+ * target once an illustration appears earlier in the book.
+ */
+internal class ReaderRows internal constructor(val items: List<ReaderRow>) {
+    private val textItemByParagraph: Map<Int, Int> =
+        items.mapIndexedNotNull { index, row ->
+            (row as? ReaderRow.Text)?.let { it.paragraph to index }
+        }.toMap()
+
+    /** Paragraph numbers that own a text row, in reading order; used by the handle overlay. */
+    internal val textParagraphs: Set<Int> get() = textItemByParagraph.keys
+
+    /** Exact text-row index for [paragraph], or null when the paragraph has no text row. */
+    fun itemOf(paragraph: Int): Int? = textItemByParagraph[paragraph]
+
+    /** Text-row index for [paragraph], falling back to the nearest real text row. */
+    fun itemOfOrClamped(paragraph: Int): Int {
+        if (items.isEmpty()) return 0
+        itemOf(paragraph)?.let { return it }
+        val lastParagraph = textItemByParagraph.keys.maxOrNull() ?: return 0
+        val clamped = paragraph.coerceIn(0, lastParagraph)
+        return textItemByParagraph[clamped]
+            ?: items.indexOfFirst { it is ReaderRow.Text }.coerceAtLeast(0)
+    }
+
+    fun paragraphAt(itemIndex: Int): Int? = items.getOrNull(itemIndex)?.paragraph
+
+    fun isImageItem(itemIndex: Int): Boolean = items.getOrNull(itemIndex) is ReaderRow.Image
+
+    fun isTextItem(itemIndex: Int): Boolean = items.getOrNull(itemIndex) is ReaderRow.Text
+
+    /** True when at least one image row separates two text paragraphs. */
+    fun hasImageBetween(fromParagraph: Int, toParagraph: Int): Boolean {
+        val from = itemOf(fromParagraph) ?: return false
+        val to = itemOf(toParagraph) ?: return false
+        val first = minOf(from, to) + 1
+        val lastExclusive = maxOf(from, to)
+        if (lastExclusive <= first) return false
+        return (first until lastExclusive).any(::isImageItem)
+    }
 }
 
-private data class SavedAnchor(val paragraph: Int, val scrollOffset: Int)
-
-private class TtsFollowState {
-    var followedSentence: Int = -1
-    var wasSpeaking: Boolean = false
-    var job: Job? = null
+/** Builds the reading list in source order: before images, paragraph text, after images. */
+internal fun buildReaderRows(paragraphCount: Int, images: List<BookImage>): ReaderRows {
+    if (paragraphCount <= 0) return ReaderRows(emptyList())
+    val last = paragraphCount - 1
+    val before = HashMap<Int, MutableList<BookImage>>()
+    val after = HashMap<Int, MutableList<BookImage>>()
+    images.forEach { image ->
+        val paragraph = image.paragraphIndex.coerceIn(0, last)
+        val bucket = if (image.placement == ImagePlacement.After) after else before
+        bucket.getOrPut(paragraph) { ArrayList() } += image
+    }
+    val rows = ArrayList<ReaderRow>(paragraphCount + images.size)
+    for (paragraph in 0..last) {
+        before[paragraph].orEmpty().forEachIndexed { ordinal, image ->
+            rows += ReaderRow.Image(paragraph, image, ordinal)
+        }
+        rows += ReaderRow.Text(paragraph)
+        after[paragraph].orEmpty().forEachIndexed { ordinal, image ->
+            rows += ReaderRow.Image(paragraph, image, ordinal)
+        }
+    }
+    return ReaderRows(rows)
 }
-
-private data class QuoteShareRequest(
-    val quote: String,
-    val paragraph: Int,
-    val paragraphCount: Int
-)
 
 /**
  * Reading + listening surface.
  *
- * The reading page is Android's own TextView selection stack hosted in a [ReaderScrollView]:
- * contiguous prose runs are rendered into one selectable Spannable per section, so the OS
- * handles, magnifying glass, word snapping, edge auto-scroll and floating ActionMode toolbar all
- * behave exactly as they do in any native Android text view. Compose owns only the chrome,
- * settings, Contents sheet and dialogs around it.
+ * Layout: the whole book is presented as one continuously scrolling column (LazyColumn) so the
+ * visible paragraphs are the only ones composed at a time — a very long book stays flat in memory.
+ *
+ * Interaction:
+ *  - A SINGLE tap toggles the chrome (status bar, navigation bar, top header, bottom player), or
+ *    while a quote is active, adjusts the selected sentence range.
+ *  - A LONG press selects the whole sentence under the finger. No cursors or drag handles: every
+ *    later tap extends, trims or closes the range, and the LazyColumn always scrolls natively.
+ *  - A DOUBLE tap starts TTS from that exact sentence; TTS then advances sentence by sentence.
+ *    Single, double and long press are discriminated by [detectTapGestures], so one gesture can
+ *    never trigger two of them.
+ *
+ * Font scaling: reading text is drawn at a fixed size that ignores the device's dynamic system
+ * font scale (accessibility "font size") so the layout never distorts. We rescale `sp` by the
+ * inverse of the local font scale, yielding a constant physical size on every device setting.
  */
+/** Everything the reader needs from disk, produced off the main thread in one pass. */
+private class ReaderSource(
+    val paragraphs: List<String>,
+    val semantics: id.gerry.gbook.BookSemantics,
+    val sentenceIndex: SentenceIndex
+)
+
+/**
+ * Observable quote selection shared by the reader. One stable holder so a long-press or a
+ * sentence tap only invalidates the row highlights, the toolbar summary and the bottom pill,
+ * never the whole reader body.
+ *
+ * [sentences] is the index the selection was made against; a selection from another book (or a
+ * stale one after the text changed) is ignored instead of addressing the wrong sentence.
+ */
+@androidx.compose.runtime.Stable
+private class SelectionStore {
+    var value by mutableStateOf<SentenceSelection?>(null)
+    var sentences: SentenceIndex? = null
+    /** Derived off the main thread for long multi-paragraph quotes. */
+    var summary by mutableStateOf(QuoteSummary())
+
+    fun current(): SentenceSelection? {
+        val sel = value ?: return null
+        val index = sentences ?: return null
+        return sel.takeIf { it.end < index.size }
+    }
+}
+
+private data class QuoteSummary(
+    val wordCount: Int = 0,
+    val fitLabel: String = "",
+    val hasSelection: Boolean = false
+)
+
 @Composable
-@Suppress("ProduceStateDoesNotAssignValue")
+@Suppress("ProduceStateDoesNotAssignValue") // Both producers assign inside the lambda; lint cannot see the early return.
 internal fun ReaderScreen(
     sourceBook: Book,
     store: GBookStore,
@@ -250,12 +358,17 @@ internal fun ReaderScreen(
     onSystemUi: (overlayVisible: Boolean) -> Unit,
     onExitRequest: (updated: Book) -> Unit
 ) {
+    // TTS may have persisted a newer cursor while the activity was stopped. A reopened reader
+    // must initialize from that durable row, never from the activity's older in-memory snapshot.
+    // Start from the book handed over by the Library so the first frame needs no disk read. The
+    // durable cursor is refreshed on IO; a deleted or re-imported id simply keeps the snapshot.
     val book by produceState(initialValue = sourceBook, sourceBook.id) {
         value = withContext(Dispatchers.IO) {
             store.books().firstOrNull { it.id == sourceBook.id } ?: sourceBook
         }
     }
-    // Keep the display awake for the complete lifetime of the reading page.
+    // Keep the display awake for the complete lifetime of the reading page, including the
+    // initial content-loading state. Restore the view's previous setting when leaving Reader.
     val readerView = LocalView.current
     DisposableEffect(readerView) {
         val wasKeepingScreenOn = readerView.keepScreenOn
@@ -263,100 +376,152 @@ internal fun ReaderScreen(
         onDispose { readerView.keepScreenOn = wasKeepingScreenOn }
     }
 
+    // ---- appearance (read before the loading branch) ---------------------------------
+    // The "opening" screen must paint exactly the same paper as the page that follows. Otherwise
+    // high-contrast readers see a dark loading screen flash to white the instant text is ready,
+    // which reads as a blank frame rather than as a book opening.
     var settings by remember { mutableStateOf(store.readerSettings()) }
     var tts by remember { mutableStateOf(store.ttsSettings()) }
-    val palette = remember(settings.highContrast, settings.sepia) {
-        readerPalette(settings.highContrast, settings.sepia)
-    }
+    val paper = if (settings.highContrast) Color(0xFFFFFFFF) else Color(0xFF000000)
     val chromeInsets = rememberChromeSafeInsets()
     val reduceMotion = rememberReduceMotion()
 
     // ---- source data (parsed on a background thread) -------------------------------
+    // The loading page must own the very first frame after a tap. Wait one frame before starting
+    // the disk read, so a fast parse cannot finish before the loader has actually been painted.
     var loaderPainted by remember(book.id) { mutableStateOf(false) }
     LaunchedEffect(book.id) {
         withFrameNanos { }
         loaderPainted = true
     }
-    val paragraphs by produceState<List<String>?>(initialValue = null, book.id, book.textPath, loaderPainted) {
+    // Text split, semantic decoding and the whole-book sentence index are all CPU/IO work, so
+    // they are produced together on the IO dispatcher. Building the sentence index on Main after
+    // the text arrived was a visible opening hitch on long books.
+    val source by produceState<ReaderSource?>(
+        initialValue = null,
+        book.id,
+        book.textPath,
+        book.paragraphStyles,
+        book.inlineSpans,
+        book.listMarkers,
+        loaderPainted
+    ) {
         if (!loaderPainted) return@produceState
         value = withContext(Dispatchers.IO) {
-            runCatching {
-                val split = splitParagraphs(store.text(book))
-                split.ifEmpty { listOf(" ") }
-            }.getOrDefault(listOf(" "))
+            val split = runCatching { splitParagraphs(store.text(book)) }
+                .getOrNull().orEmpty().ifEmpty { listOf(" ") }
+            val decoded = runCatching { book.semantics() }
+                .getOrDefault(id.gerry.gbook.BookSemantics.EMPTY)
+            ReaderSource(
+                paragraphs = split,
+                semantics = decoded,
+                sentenceIndex = runCatching { buildSentenceIndex(split, decoded.styles) }
+                    .getOrDefault(SentenceIndex(emptyList()))
+            )
         }
     }
 
-    if (paragraphs == null) {
+    // ---- opening screen: parse phase -------------------------------------------------
+    // The book's text is a plain file on internal storage, so splitParagraphs() finishes in
+    // single-digit milliseconds — usually before the first frame is even drawn. The loader used
+    // to be gated on a timer alone, which meant it could be composed and torn down between two
+    // frames and never paint at all.
+    //
+    // It is now mounted for as long as it is needed and no longer: during this parse phase there
+    // is no reader to draw behind it, and once paragraphs exist the loader stays on top of the
+    // reader (see the hand-off further down) until the reading page has genuinely laid out.
+
+    if (source == null) {
         LoadingPage(
             book = book,
-            paper = palette.paper,
-            highContrast = palette.lightPaper,
+            paper = paper,
+            highContrast = settings.highContrast,
             chromeInsets = chromeInsets,
             fill = ZeroOpeningFill,
             exiting = false
         )
         return
     }
-    val bookParagraphs = paragraphs!!
-    val semantics = remember(book.id, book.paragraphStyles, book.inlineSpans, book.listMarkers) {
-        book.semantics()
+    val bookParagraphs = source!!.paragraphs
+    // Semantic metadata is decoded once per book alongside the text. It is a parallel layer over
+    // the stored plain text, so TTS offsets, chapter bounds and image anchors are unaffected.
+    val semantics = source!!.semantics
+    val quoteAccent = if (settings.highContrast) {
+        GBookColors.ReaderQuoteAccentContrast
+    } else {
+        GBookColors.ReaderQuoteAccent
     }
     val chapterSpan = remember(book.id, bookParagraphs.size) { ChapterSpan.from(book, bookParagraphs.size) }
-    val sentenceIndex = remember(
-        book.id, bookParagraphs, book.paragraphStyles, book.inlineSpans, book.listMarkers
-    ) {
-        buildSentenceIndex(bookParagraphs, semantics.styles)
+
+    // One explicit row per illustration and one per paragraph. Every scroll operation below goes
+    // through this mapping, so an image row is never mistaken for the paragraph that follows it.
+    val readerRows = remember(book.id, book.images, bookParagraphs.size) {
+        buildReaderRows(bookParagraphs.size, book.images)
     }
-    val chapterLabels = remember(chapterSpan) { chapterSpan.displayLabels() }
+    var viewerImage by remember(book.id) { mutableStateOf<BookImage?>(null) }
 
     // ---- reader state ----------------------------------------------------------------
     var chrome by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
     var showChapters by remember { mutableStateOf(false) }
-    var viewerImage by remember(book.id) { mutableStateOf<BookImage?>(null) }
-    var hasSelection by remember(book.id) { mutableStateOf(false) }
-    var quoteRequest by remember(book.id) { mutableStateOf<QuoteShareRequest?>(null) }
+
+    // Tap-to-select sentences (v1.4.5). A quote is a contiguous range of sentence indexes from
+    // the same SentenceIndex the one-sentence-per-line page and TTS use. There are no cursors,
+    // handles or character offsets: long-press a sentence to start, then tap sentences to
+    // expand, trim or shrink the range while the page keeps scrolling natively.
+    val selectionStore = remember(book.id) { SelectionStore() }
+    // Changes only when quote mode opens or closes, never when the range is adjusted.
+    val quoteMode by remember(book.id) { derivedStateOf { selectionStore.value != null } }
+
+    // The list state is the only owner of the top content padding.
+    val listState = rememberLazyListState()
+    val haptics = rememberHaptics()
+
     var voices by remember { mutableStateOf<List<android.speech.tts.Voice?>>(emptyList()) }
     var voicesLoading by remember { mutableStateOf(false) }
     var service by remember { mutableStateOf<ReaderPlaybackService?>(null) }
     val playback by ReaderPlaybackService.state.collectAsState()
 
+    val accent = GBookColors.ReaderAccent
+    // Warm off-white on true black: the default page for every reader, no toggle required.
+    val ink = if (settings.highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
+    val captionInk = remember(settings.highContrast) {
+        Color(IllustrationPalette.captionInkArgb(settings.highContrast).toInt())
+    }
+    val highlights = remember(settings.highContrast) { readerHighlights(settings.highContrast) }
+    // Same AMOLED shell as every sheet and dialog in the app, from one token.
+    val chromeBg = if (settings.highContrast) Color(0xFFF0EFF2) else GBookColors.SheetSurface
+
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val density = LocalDensity.current
+    val sentenceIndex = source!!.sentenceIndex
     val scope = rememberCoroutineScope()
-    val haptics = rememberHaptics()
-
-    var controller by remember(book.id) { mutableStateOf<NativeReaderController?>(null) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
     var readerViewport by remember { mutableStateOf(0f to 0f) }
+    // Measured chrome heights. The follower must never treat text under the top bar or behind the
+    // floating player as readable space; those are exactly the places where the highlight used to
+    // be clipped. The measurements change only when the chrome is shown or hidden, never per frame.
     var topChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
     var bottomChromeHeightPx by remember(book.id) { mutableStateOf(0f) }
-    var contentLaidOut by remember(book.id) { mutableStateOf(false) }
-    var resumeApplied by remember(book.id) { mutableStateOf(false) }
-
-    // ---- live progress and debounced position persistence ------------------------------
-    val initialProgress = remember(book.id, bookParagraphs.size) {
-        readingProgress(book, book.currentParagraph, bookParagraphs.size, book.finished)
+    // The selection pill replaces the player bar while a quote is active. Measuring it matters:
+    // the follower's safe area stops at the top of the pill so spoken lines are never hidden
+    // behind it.
+    var selectionBarHeightPx by remember(book.id) { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    val activeBottomChromePx = if (quoteMode) {
+        maxOf(selectionBarHeightPx, bottomChromeHeightPx)
+    } else {
+        bottomChromeHeightPx
     }
-    val progressState = remember(book.id) {
-        ReaderProgressState(
-            initialProgress.percent,
-            initialProgress.chapterIndex,
-            initialProgress.paragraph
-        )
-    }
-    val cachedWeights: ReadingWeights? = remember(book.id, book.charWeights, bookParagraphs.size) {
-        book.readingWeights(bookParagraphs.size)
-    }
-    val anchorFlow = remember(book.id) { MutableSharedFlow<SavedAnchor>(extraBufferCapacity = 1) }
-
-    val followState = remember(book.id) { TtsFollowState() }
-
+    // The list's content padding and the follower's safe area come from ONE calculation. They used
+    // to disagree: the list reserved 46dp at the top while the follower expected roughly 90dp. At
+    // the start of a book there is no scrollable content above the first paragraph, so no amount of
+    // scrolling could lift it to the focus line. It stayed under the header and looked clipped.
     val readerSafeArea = remember(
         readerViewport,
         topChromeHeightPx,
-        bottomChromeHeightPx,
+        activeBottomChromePx,
+        quoteMode,
         chromeInsets,
         density
     ) {
@@ -365,10 +530,12 @@ internal fun ReaderScreen(
                 viewportTop = readerViewport.first,
                 viewportBottom = readerViewport.second,
                 topChromePx = topChromeHeightPx,
-                bottomChromePx = bottomChromeHeightPx,
+                bottomChromePx = activeBottomChromePx,
                 topFallbackPx = (chromeInsets.top + 80.dp).toPx(),
                 bottomFallbackPx = 96.dp.toPx(),
                 chromeGapPx = 16.dp.toPx(),
+                // The true top anchor: about 7% of the usable viewport, capped at 20dp. The list's
+                // top padding uses the same number, so the first sentence can reach it at scroll 0.
                 focusInsetPx = minOf(
                     20.dp.toPx(),
                     (readerViewport.second - readerViewport.first).coerceAtLeast(0f) * ComfortZoneTopFraction
@@ -377,60 +544,25 @@ internal fun ReaderScreen(
             )
         }
     }
-
-    val readerStyle = remember(settings, palette, density, chromeInsets) {
+    val readerContentPadding = remember(readerSafeArea, density) {
         with(density) {
-            NativeReaderStyle(
-                textSizePx = settings.textSizeSp * density.density,
-                lineSpacingMult = settings.lineSpacing,
-                serif = settings.serif,
-                fontWeight = (400 + settings.fontWeight.coerceIn(0f, 1f) * 300f).roundToInt(),
-                centered = settings.centered,
-                ink = palette.ink.toArgb(),
-                captionInk = palette.captionInk.toArgb(),
-                accent = palette.accent.toArgb(),
-                highlightBg = palette.highlightBg.toArgb(),
-                paper = palette.paper.toArgb(),
-                sideMarginPx = settings.sideMarginDp.dp.roundToPx(),
-                insetLeftPx = chromeInsets.start.roundToPx(),
-                insetRightPx = chromeInsets.end.roundToPx(),
-                sectionGapPx = 8.dp.roundToPx(),
-                blockquoteIndentPx = QuoteBar.INDENT_DP.dp.roundToPx(),
-                blockquoteBarWidthPx = QuoteBar.widthPx(density.density),
-                density = density.density
+            androidx.compose.foundation.layout.PaddingValues(
+                top = readerSafeArea.contentTopPx.toDp(),
+                bottom = readerSafeArea.contentBottomPx.toDp()
             )
         }
     }
+    // Chrome changes resize the safe area without changing the spoken sentence. Read the latest
+    // value inside a follower without restarting it, so a tap that hides the top bar can no
+    // longer start a second scroll against the one already in flight.
+    val liveSafeArea = rememberUpdatedState(readerSafeArea)
+    var restoredSentenceRevealed by remember(book.id, book.currentSentence) { mutableStateOf(false) }
 
-    // Section text and spans are built off the main thread. A normal chapter is one section; a
-    // 12-book single XHTML is split at book/TOC boundaries and inline images.
-    val contentState by produceState<ReaderContentBundle?>(
-        initialValue = null,
-        book.id,
-        bookParagraphs,
-        semantics,
-        book.images,
-        chapterSpan,
-        readerStyle
-    ) {
-        value = withContext(Dispatchers.Default) {
-            val tocStarts = (0 until chapterSpan.count).map { chapterSpan.start(it) }
-            val sections = buildReaderSections(
-                paragraphs = bookParagraphs,
-                styles = semantics.styles,
-                images = book.images,
-                tocStarts = tocStarts,
-                semantics = semantics
-            )
-            val contents = buildSectionContents(bookParagraphs, semantics, sections)
-            val offsetMap = buildParagraphOffsetMap(bookParagraphs.size, contents)
-            val blocks = buildReaderBlocks(bookParagraphs.size, book.images, sections)
-            val spannables = contents.map { buildSectionSpannable(it, readerStyle) }
-            ReaderContentBundle(contents, offsetMap, blocks, spannables, readerStyle)
-        }
-    }
+    // Live layout coordinates of the active sentence. The follower asks this for the sentence's
+    // current root bounds instead of trusting a cached number from an earlier frame. That is the
+    // difference between "probably still there" and "measured where it is right now".
+    val activeSentenceGeometry = remember(book.id) { ActiveSentenceGeometry() }
 
-    // ---- TTS playback service ---------------------------------------------------------
     DisposableEffect(book.id) {
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -439,18 +571,11 @@ internal fun ReaderScreen(
                 playbackService?.loadBook(book.id, book.currentSentence)
                 playbackService?.applyTts(tts.voiceName, tts.rate, tts.pitch)
             }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                service = null
-            }
+            override fun onServiceDisconnected(name: ComponentName?) { service = null }
         }
         val intent = ReaderPlaybackService.intent(appContext, ReaderPlaybackService.ACTION_LOAD, book.id)
         appContext.startService(intent)
-        appContext.bindService(
-            Intent(appContext, ReaderPlaybackService::class.java),
-            connection,
-            Context.BIND_AUTO_CREATE
-        )
+        appContext.bindService(Intent(appContext, ReaderPlaybackService::class.java), connection, Context.BIND_AUTO_CREATE)
         onDispose {
             runCatching { service?.pause() }
             runCatching { appContext.unbindService(connection) }
@@ -458,10 +583,16 @@ internal fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    // The voice dropdown needs a *temporary* second TextToSpeech instance. Loading it while the
+    // reader opens competes with the real playback engine for the system service and made the
+    // first Play tap wait. Load it only when the Settings sheet is actually opened.
+    var voicesLoaded by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(showSettings, book.id) {
+        if (!showSettings || voicesLoaded) return@LaunchedEffect
         voicesLoading = true
         voices = TtsVoiceLoader.load(appContext)
         voicesLoading = false
+        voicesLoaded = true
     }
 
     DisposableEffect(tts) {
@@ -469,17 +600,142 @@ internal fun ReaderScreen(
         onDispose { }
     }
 
-    // ---- speech primitives ------------------------------------------------------------
+    // ---- speech primitives -------------------------------------------------------------
+    // All scroll helpers are launched on the UI [scope] so service-side TTS callbacks can keep
+    // the highlighted sentence visible without blocking composition.
+    // ---- TTS auto-follow -------------------------------------------------------------
+    // The page behaves like a page while listening, not like a teleprompter: the highlight walks
+    // DOWN the screen as speech advances, and the page only steps when the highlight reaches the
+    // bottom area. When it does step, the sentence it moved for is placed near the top of the
+    // page, so the eye travels back up to the first lines of the screen instead of chasing the
+    // bottom edge. That is the whole of the "highlight sits too low" fix.
+    //
+    // There is exactly ONE scroll mechanism for playback (the effect further down), plus one
+    // independent one for the reader's own hands (the drag/fling observer). The follower reacts
+    // only to a NEW spoken sentence, never to the page moving, which is what makes free scrolling
+    // possible while TTS is playing.
+    //
+    //  - `userScrollHoldUntil`: a short window after a touch-driven scroll. The follower waits it
+    //    out so it never yanks the page out from under a finger that is still dragging.
+    //  - Paused or stopped: the follower does nothing at all, so the reader can scroll anywhere.
+    //    Pressing play re-focuses the page on the sentence that is about to be spoken.
+    var userScrollHoldUntil by remember { mutableStateOf(0L) }
+
+    // The sentence the page has already been positioned for, so a redraw of the same sentence
+    // never re-scrolls. Reset whenever playback stops or resumes.
+    var followedSentence by remember(book.id) { mutableStateOf(-1) }
+
+    // Tracks the speaking edge so "play was just pressed" can be told apart from "still speaking".
+    var wasSpeaking by remember(book.id) { mutableStateOf(false) }
+    // Remembered by the late-layout net so a settled page is corrected at most once per state.
+    var lastLateCorrection by remember(book.id) { mutableStateOf("") }
+
+    // Any touch-driven scroll extends the hold. A NestedScrollConnection sees finger drags and
+    // flings but NOT our own animateScrollBy/scrollToItem calls, which is exactly the
+    // distinction needed — `isScrollInProgress` alone cannot tell them apart and would keep the
+    // hold permanently active once auto-follow started scrolling.
+    val userScrollHoldMillis = 700L
+    val scrollObserver = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == UserInput) {
+                    userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == UserInput && consumed.y != 0f) {
+                    userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                userScrollHoldUntil = SystemClock.elapsedRealtime() + userScrollHoldMillis
+                return Velocity.Zero
+            }
+        }
+    }
+
+    /**
+     * Jump to a paragraph and put it at the top of the page.
+     *
+     * Only explicit navigation uses this: a chapter pick, or the initial restore. Playback
+     * following is handled by [followSpokenSentence], which keeps the spoken sentence on a focus
+     * line rather than pinning paragraphs to the top. Two scroll mechanisms both claiming to know
+     * where the highlight belongs is what once made the page scroll on every sentence.
+     */
+    fun jumpToParagraph(index: Int, smooth: Boolean) {
+        if (index < 0) return
+        // Images are their own rows now, so the paragraph index is never a valid item index.
+        val item = readerRows.itemOf(index) ?: return
+        scrollJob?.cancel()
+        scrollJob = scope.launch {
+            runCatching {
+                if (smooth) listState.animateScrollToItem(item)
+                else listState.scrollToItem(item)
+            }
+        }
+    }
+
+    /**
+     * Places the sentence currently being spoken on the focus line.
+     *
+     * Called once per new spoken sentence, never while the page is only being dragged. Three cases
+     * matter, and they are the three behaviours the reading page promises:
+     *
+     *  1. The sentence is comfortably on screen and playback was already running: do nothing. The
+     *     highlight is allowed to walk down the page, which is what makes it read as a page.
+     *  2. The sentence has reached the bottom area: glide it back up to the focus line near the
+     *     top, so the reader's eye lands on the first lines of the page instead of at the very
+     *     bottom edge.
+     *  3. The reader scrolled away, or playback just resumed: bring the paragraph back if it left
+     *     the screen at all, then settle the sentence on the focus line.
+     *
+     * A drag that is still in progress wins. The follower backs off rather than fighting the
+     * finger; the next sentence will place the page again.
+     */
+    suspend fun followSpokenSentence(
+        sentence: Int,
+        paragraph: Int,
+        forceFocus: Boolean
+    ) {
+        val holdRemaining = userScrollHoldUntil - SystemClock.elapsedRealtime()
+        if (holdRemaining > 0) {
+            delay(holdRemaining)
+            if (SystemClock.elapsedRealtime() < userScrollHoldUntil) return
+        }
+
+        val area = liveSafeArea.value
+        if (area.viewport.bottom - area.viewport.top <= 0f) return
+
+        // The ONLY valid scroll target is the text row of this paragraph. If the mapping ever
+        // resolves to an image row, back off instead of dragging the art under the highlight.
+        val item = readerRows.itemOf(paragraph) ?: return
+        if (readerRows.isImageItem(item)) return
+
+        // Compose the row only when it is not there yet. A jolt to the focus line before
+        // measuring, plus a second animated scroll after it, was the source of the two competing
+        // animations after an inline image. Measuring the sentence where it actually is lets one
+        // absolute target do the whole move, even when a tall plate is still on screen.
+        val onScreen = listState.layoutInfo.visibleItemsInfo.any { it.index == item }
+        if (!onScreen) runCatching { listState.scrollToItem(item) }
+
+        var bounds = activeSentenceGeometry.await(sentence)
+        if (bounds == null && !onScreen) bounds = activeSentenceGeometry.await(sentence)
+        bounds = bounds ?: return
+
+        // One decision, one glide. A hold that arrived while the row was being composed wins here
+        // too, so the page never fights a finger that moved during the measurement.
+        val userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil
+        val target = sentenceFollowTarget(bounds, area, forceFocus, manualHold = userHeld) ?: return
+        runCatching { listState.animateScrollToItem(item, target) }
+    }
+
     fun startSentence(global: Int) {
         service?.speakSentence(global)
-            ?: appContext.startService(
-                ReaderPlaybackService.intent(
-                    appContext,
-                    ReaderPlaybackService.ACTION_PLAY_SENTENCE,
-                    book.id,
-                    global
-                )
-            )
+            ?: appContext.startService(ReaderPlaybackService.intent(appContext, ReaderPlaybackService.ACTION_PLAY_SENTENCE, book.id, global))
     }
 
     fun playPause() {
@@ -496,7 +752,7 @@ internal fun ReaderScreen(
             if (delta > 0) svc.nextSentence() else svc.prevSentence()
             return
         }
-        val visibleParagraph = controller?.currentReadingPosition()?.paragraph ?: 0
+        val visibleParagraph = readerRows.paragraphAt(listState.firstVisibleItemIndex) ?: 0
         val base = playback.activeSentence.takeIf { it >= 0 }
             ?: sentenceIndex.firstSentenceOf(visibleParagraph).takeIf { it >= 0 }
             ?: 0
@@ -504,9 +760,15 @@ internal fun ReaderScreen(
         startSentence(target)
     }
 
-    /** Quote work pauses speech so the highlight never moves under a selection. */
+    /**
+     * Quote mode takes over the screen, so any speech in progress has to yield. Without this the
+     * TTS highlight keeps advancing and auto-scrolling behind the highlighted sentences while the
+     * reader is choosing a quote.
+     */
     fun stopSpeechForQuote() {
         if (!playback.speaking) return
+        // Pause (not STOP): the cursor stays exactly where it was, so if the reader changes their
+        // mind after sharing they can press play and continue from the same sentence.
         val svc = service
         if (svc != null) {
             svc.pause()
@@ -524,26 +786,140 @@ internal fun ReaderScreen(
         }
     }
 
-    fun shareSelection(selection: SectionSelection) {
-        val bundle = contentState ?: return
-        val content = bundle.contents.getOrNull(selection.sectionIndex) ?: return
-        val quote = selectedQuoteText(content, selection)
-        if (quote.isBlank()) return
+    // ---- Tap-to-select sentences (v1.4.5) ----------------------------------------------
+    // One quote assembler feeds the word count, the card-fit label, Copy and Share. Building a
+    // long multi-paragraph quote and measuring it with Paint is too expensive to repeat on the
+    // main thread for every tap, so a flow computes the toolbar summary on Default.
+    fun currentSelectionText(): String {
+        val sel = selectionStore.current() ?: return ""
+        return sentenceQuote(sel, sentenceIndex)
+    }
+    LaunchedEffect(book.id, selectionStore, sentenceIndex, book.title, book.author) {
+        snapshotFlow { selectionStore.value }
+            .distinctUntilChanged()
+            .collectLatest { sel ->
+                if (sel == null || sel.end >= sentenceIndex.size) {
+                    selectionStore.summary = QuoteSummary()
+                    return@collectLatest
+                }
+                val computed = withContext(Dispatchers.Default) {
+                    val text = sentenceQuote(sel, sentenceIndex)
+                    if (text.isBlank()) {
+                        QuoteSummary()
+                    } else {
+                        QuoteSummary(
+                            wordCount = countWords(text),
+                            fitLabel = planForBody(
+                                kind = StoryCardKind.Quote,
+                                text = text,
+                                title = book.title,
+                                author = book.author,
+                                measurer = AndroidTextMeasurer
+                            ).statusLabel,
+                            hasSelection = true
+                        )
+                    }
+                }
+                if (selectionStore.value == sel) selectionStore.summary = computed
+            }
+    }
+    val quoteSummary = selectionStore.summary
+
+    /** Long-press handler: select the whole sentence under the finger and enter quote mode. */
+    fun beginSelection(globalSentence: Int) {
+        val sentence = sentenceIndex.sentences.getOrNull(globalSentence) ?: return
+        // A long-press enters quote mode, so it silences TTS for the same reason Share does:
+        // the spoken highlight must not keep advancing and scrolling behind the quote.
         stopSpeechForQuote()
-        store.saveQuote(book.id, quote)
-        val paragraph = paragraphIndexAt(content, selection.start)
-        quoteRequest = QuoteShareRequest(quote, paragraph, bookParagraphs.size)
-        haptics(HapticStyle.Medium)
+        selectionStore.sentences = sentenceIndex
+        selectionStore.value = SentenceSelection(globalSentence, globalSentence)
+        selectionStore.summary = QuoteSummary()
+        haptics(HapticStyle.Handle)
+        // Keep the long-pressed line clear of the pill that is about to appear.
+        val item = readerRows.itemOf(sentence.paraIndex) ?: return
+        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == item } ?: return
+        val safe = liveSafeArea.value.viewport
+        val pillTop = readerViewport.second - selectionBarHeightPx - activeBottomChromePx
+        if (visible.offset + visible.size > pillTop && pillTop > safe.top) {
+            scope.launch {
+                runCatching {
+                    listState.animateScrollBy((visible.offset + visible.size - pillTop).coerceAtMost(120f * density.density))
+                }
+            }
+        }
     }
 
-    fun copySelection(selection: SectionSelection) {
-        val bundle = contentState ?: return
-        val content = bundle.contents.getOrNull(selection.sectionIndex) ?: return
-        val quote = selectedQuoteText(content, selection)
+    /**
+     * Leaving quote mode. TTS is deliberately NOT resumed: the reader chose to stop listening in
+     * order to work on a quote, and restarting audio under their hands after they close the
+     * toolbar would be a surprise, not a convenience.
+     */
+    fun clearSelection() {
+        selectionStore.value = null
+        selectionStore.summary = QuoteSummary()
+    }
+
+    /**
+     * Single tap on a sentence while quote mode is active. The range rules live in
+     * [SentenceSelectionMath.tap]; a null result (tapping the only selected sentence) exits
+     * quote mode cleanly.
+     */
+    fun onSentenceTap(globalSentence: Int) {
+        val current = selectionStore.current() ?: return
+        val next = SentenceSelectionMath.tap(current, globalSentence)
+        if (next == null) {
+            clearSelection()
+        } else if (next != current && next.end < sentenceIndex.size) {
+            selectionStore.value = next
+            haptics(HapticStyle.Light)
+        }
+    }
+
+    /** Seeds a one-sentence quote from the sentence TTS is paused on, if any. */
+    fun seedSelectionFromTts(): Boolean {
+        val active = playback.activeSentence.takeIf { playback.bookId == book.id && it >= 0 }
+            ?: return false
+        if (active !in 0 until sentenceIndex.size) return false
+        stopSpeechForQuote()
+        selectionStore.sentences = sentenceIndex
+        selectionStore.value = SentenceSelection(active, active)
+        selectionStore.summary = QuoteSummary()
+        haptics(HapticStyle.Handle)
+        return true
+    }
+
+    fun shareSelectedQuote() {
+        val quote = currentSelectionText()
         if (quote.isBlank()) return
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        // Keep the last highlight with the book so a full archive can restore it. This is a
+        // single string in the books JSON, not a second copy of the source text.
+        store.saveQuote(book.id, quote)
+        val startSentence = selectionStore.current() ?: return
+        val paragraph = sentenceIndex.sentences.getOrNull(startSentence.start)?.paraIndex ?: 0
+        scope.launch {
+            shareQuote(
+                context = context,
+                book = book,
+                quote = quote,
+                // Live paragraph + live count, not the persisted snapshot: the quote card must
+                // report the chapter the reader is actually looking at. renderQuoteCards turns
+                // these into the same readingProgress() the Stats page and the progress card use,
+                // so all four surfaces agree on chapter number, chapter total and percentage.
+                paragraph = paragraph,
+                paragraphCount = bookParagraphs.size
+            )
+            haptics(HapticStyle.Medium)
+            clearSelection()
+        }
+    }
+
+    fun copySelectedQuote() {
+        val quote = currentSelectionText()
+        if (quote.isBlank()) return
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
         val copied = runCatching {
-            clipboard?.setPrimaryClip(ClipData.newPlainText("G-Book quote", quote))
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("G-Book quote", quote))
         }.isSuccess && clipboard != null
         if (copied) {
             haptics(HapticStyle.Confirm)
@@ -555,51 +931,205 @@ internal fun ReaderScreen(
 
     fun gotoChapter(i: Int) {
         val p = chapterSpan.start(i)
-        if (p < 0) return
-        controller?.dismissSelection()
-        val bundle = contentState
-        if (bundle != null) {
-            controller?.scrollToTarget(resolveParagraphTarget(bundle.offsetMap, p), smooth = false)
-        }
-        val chapterSentence = sentenceIndex.firstSentenceAtOrAfter(p)
-        if (chapterSentence >= 0) {
-            service?.seekToSentence(chapterSentence)
-                ?: appContext.startService(
-                    ReaderPlaybackService.intent(
-                        appContext,
-                        ReaderPlaybackService.ACTION_SEEK_SENTENCE,
-                        book.id,
-                        chapterSentence
+        if (p >= 0) {
+            // A quote belongs to the chapter it was made in. Leaving that chapter must not keep
+            // highlighting sentences in the new one, so the selection closes with the jump.
+            clearSelection()
+            val chapterSentence = sentenceIndex.firstSentenceAtOrAfter(p)
+            jumpToParagraph(p, smooth = false)
+            if (chapterSentence >= 0) {
+                service?.seekToSentence(chapterSentence)
+                    ?: appContext.startService(
+                        ReaderPlaybackService.intent(
+                            appContext,
+                            ReaderPlaybackService.ACTION_SEEK_SENTENCE,
+                            book.id,
+                            chapterSentence
+                        )
                     )
+            }
+            val latestBook = store.books().firstOrNull { it.id == book.id } ?: book
+            onProgressChange(
+                latestBook.copy(
+                    currentParagraph = p,
+                    currentSentence = chapterSentence.takeIf { it >= 0 }
+                        ?: latestBook.currentSentence,
+                    paragraphScrollOffset = 0,
+                    paragraphCount = bookParagraphs.size,
+                    finished = false,
+                    lastReadAt = System.currentTimeMillis(),
+                    // Read the id from `chapterSpan`, the same map the picker indexes and the same
+                    // one readingProgress() builds. This used to re-filter `book.chapters` inline,
+                    // which produces a different list whenever front matter is dropped — so index
+                    // `i` from the picker pointed at the wrong chapter and a bogus id was stored.
+                    currentChapterId = chapterSpan.navigationId(i).takeIf { it.isNotBlank() }
                 )
-        }
-        val latestBook = store.books().firstOrNull { it.id == book.id } ?: book
-        onProgressChange(
-            latestBook.copy(
-                currentParagraph = p,
-                currentSentence = chapterSentence.takeIf { it >= 0 } ?: latestBook.currentSentence,
-                paragraphScrollOffset = 0,
-                paragraphCount = bookParagraphs.size,
-                finished = false,
-                lastReadAt = System.currentTimeMillis(),
-                currentChapterId = chapterSpan.navigationId(i).takeIf { it.isNotBlank() }
             )
-        )
+        }
+    }
+
+    LaunchedEffect(book.id, sentenceIndex) {
+        // The saved paragraph is authoritative. A sentence number can be stale after a TOC
+        // reindex or an older import, and following it blindly used to drop a reader back to
+        // the cover. Use it only when it actually addresses the saved paragraph.
+        val savedParagraph = book.currentParagraph.coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
+        val savedSentence = sentenceIndex.sentences.getOrNull(book.currentSentence)
+            ?.takeIf { it.paraIndex == savedParagraph }
+        // First compose the sentence's paragraph. Its text-layout callback then performs the
+        // small line-level adjustment needed when the sentence sits deep inside a long paragraph.
+        val savedOffset = if (savedSentence == null) book.paragraphScrollOffset.coerceAtLeast(0) else 0
+        listState.scrollToItem(readerRows.itemOfOrClamped(savedParagraph), savedOffset)
+    }
+
+    // Auto-follow: react to a new spoken sentence, never to the page moving.
+    //
+    // Keying on the sentence (not on its measured bounds) is the important part. Bounds change on
+    // every scroll frame, so an effect keyed on them used to fight the reader's finger; keying on
+    // the sentence means the page is free while the voice reads the current sentence, and the
+    // moment the voice moves on the page glides back to it.
+    //
+    // The bounds are re-read after the row has laid out, because the previous sentence's numbers
+    // are stale the instant the highlight moves.
+    //
+    // Playback start/stop bookkeeping lives in the same effect so the two can never disagree:
+    // stopping clears the "already followed" mark, which is what gives free scrolling while
+    // paused, and starting clears it again and asks for a re-focus, which is what puts the page
+    // back on the highlight when play is pressed.
+    // Deliberately not keyed on readerSafeArea: a chrome tap resizes the safe area but must not
+    // restart the follower for a sentence it is already handling.
+    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId) {
+        if (!playback.speaking || playback.bookId != book.id) {
+            wasSpeaking = false
+            followedSentence = -1
+            return@LaunchedEffect
+        }
+        val sentence = playback.activeSentence
+        if (sentence < 0) return@LaunchedEffect
+        val area = liveSafeArea.value
+        val viewportHeight = area.viewport.bottom - area.viewport.top
+        if (viewportHeight <= 0f) return@LaunchedEffect
+
+        // A fresh play press always re-focuses, even when the highlight is already comfortable:
+        // the reader asked to listen, so the page should show what is being read. The edge is
+        // only consumed here, after the guards, so a not-yet-measured page cannot swallow it.
+        val resumed = !wasSpeaking
+        wasSpeaking = true
+        if (sentence == followedSentence && !resumed) return@LaunchedEffect
+
+        val previousParagraph = sentenceIndex.sentences.getOrNull(followedSentence)?.paraIndex ?: -1
+        // Force alignment once when the voice crosses an image row. The flag belongs to THIS
+        // utterance: latching it into Compose state let a later layout pass keep yanking the
+        // page back to the artwork even after the reader had moved to the highlighted text.
+        val imageTransition = followedSentence >= 0 &&
+            readerRows.hasImageBetween(previousParagraph, playback.activeParagraph)
+        followedSentence = sentence
+        val paragraph = playback.activeParagraph.coerceAtLeast(0)
+        val forceFocus = resumed || imageTransition
+
+        // A new utterance supersedes any correction still animating for the old one. Otherwise a
+        // long image row can keep the previous scroll running and pin the page to the artwork.
+        scrollJob?.cancel()
+        scrollJob = scope.launch {
+            runCatching {
+                followSpokenSentence(
+                    sentence = sentence,
+                    paragraph = paragraph,
+                    forceFocus = forceFocus
+                )
+            }
+        }
+    }
+
+    // Late-layout safety net.
+    //
+    // The follow effect above runs once per spoken sentence, which is the right cadence for
+    // scrolling. It cannot, by itself, notice a row that changes size after the follower has
+    // finished: an illustration finishing its decode reserves the same height it claimed, but a
+    // font that has only just finished asking for a reflow, or a measured row that was still
+    // settling when the follower's one settle pass ran, can still shift the active sentence. This
+    // effect watches the active row's measured size and corrects it once when it changes while TTS
+    // is speaking, so the sentence is dragged back on screen instead of drifting off it.
+    // It deliberately does not key on scroll position: that changes on every frame of a 120Hz
+    // animation and would start a second scroll fighting the one already in flight. A row's size
+    // only changes when something real in the layout changed, which is the signal we want.
+    // The correction is deduplicated by sentence, row size and focus line. Repeating it on an
+    // already settled page is exactly what used to shake the screen until the next sentence.
+    val activeTextItem = readerRows.itemOf(playback.activeParagraph) ?: -1
+    // layoutInfo changes on every scroll frame. Deriving only the one row size here keeps a
+    // 120 Hz scroll from recomposing the whole reader just to rediscover that the size is unchanged.
+    val activeRowSize by remember(activeTextItem, listState) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == activeTextItem }?.size ?: -1
+        }
+    }
+    val focusLineKey = readerSafeArea.focusTop.roundToInt()
+    LaunchedEffect(activeRowSize, playback.speaking, playback.bookId, playback.activeSentence, focusLineKey) {
+        if (!playback.speaking || playback.bookId != book.id) return@LaunchedEffect
+        val sentence = playback.activeSentence
+        if (sentence < 0) return@LaunchedEffect
+        val area = liveSafeArea.value
+        if (area.viewport.bottom - area.viewport.top <= 0f) return@LaunchedEffect
+
+        // Two frames and a fresh size check make sure a row that is still being measured cannot
+        // start a correction against a half-finished layout.
+        withFrameNanos { }
+        if (scrollJob?.isActive == true || listState.isScrollInProgress) return@LaunchedEffect
+        withFrameNanos { }
+        if (activeTextItem < 0 || readerRows.isImageItem(activeTextItem)) return@LaunchedEffect
+        val currentSize = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == activeTextItem }?.size ?: -1
+        if (currentSize != activeRowSize) return@LaunchedEffect
+        val settled = activeSentenceGeometry.measure(sentence) ?: return@LaunchedEffect
+        // A late layout pass only repairs geometry that actually moved. It never re-asserts the
+        // image-crossing focus, which used to drag the page back under the reader's finger.
+        val userHeld = SystemClock.elapsedRealtime() < userScrollHoldUntil
+        val target = sentenceFollowTarget(settled, area, force = false, manualHold = userHeld)
+        val key = lateCorrectionKey(sentence, activeRowSize, area.focusTop)
+        if (!shouldRunLateCorrection(
+                speaking = playback.speaking,
+                followActive = scrollJob?.isActive == true,
+                scrollInProgress = listState.isScrollInProgress,
+                userHeld = userHeld,
+                target = target,
+                key = key,
+                lastKey = lastLateCorrection
+            )
+        ) return@LaunchedEffect
+
+        // One owner, one absolute target, one correction for this layout state. Repeating the
+        // same key is what produced the up-and-down shake after an inline image.
+        lastLateCorrection = key
+        scrollJob = scope.launch {
+            runCatching {
+                val offset = sentenceFollowTarget(
+                    activeSentenceGeometry.measure(sentence) ?: settled,
+                    area,
+                    force = false,
+                    manualHold = SystemClock.elapsedRealtime() < userScrollHoldUntil
+                ) ?: return@launch
+                listState.animateScrollToItem(activeTextItem, offset)
+            }
+        }
     }
 
     fun exitToLibrary() {
-        controller?.dismissSelection()
-        followState.job?.cancel()
+        scrollJob?.cancel()
         service?.pause()
-        val saved = controller?.captureSavedPosition()
-        val paragraph = (saved?.first ?: progressState.paragraph)
-            .coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
-        val offset = saved?.second?.coerceAtLeast(0) ?: 0
+        val firstItem = listState.firstVisibleItemIndex
+        val paragraph = readerRows.paragraphAt(firstItem)?.coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
+            ?: 0
+        // An image row has no paragraph scroll offset of its own; the row above it is already
+        // completely off screen, so zero is the only meaningful saved offset.
+        val offset = if (readerRows.isImageItem(firstItem)) 0
+        else listState.firstVisibleItemScrollOffset.coerceAtLeast(0)
         val sentence = playback.activeSentence.takeIf {
             playback.bookId == book.id && it >= 0
         }
             ?: sentenceIndex.firstSentenceOf(paragraph).takeIf { it >= 0 }
             ?: book.currentSentence
+        // Pausing TTS can persist listening time. Merge the final reading position into that
+        // freshest stored book instead of overwriting it with an older Compose snapshot.
         val latestBook = store.books().firstOrNull { it.id == book.id } ?: book
         val finished = latestBook.finished || paragraph >= bookParagraphs.lastIndex
         onExitRequest(
@@ -609,79 +1139,18 @@ internal fun ReaderScreen(
                 paragraphScrollOffset = offset,
                 paragraphCount = bookParagraphs.size,
                 finished = finished,
+                // Keep the tab, the flag and the percentage in step: reaching the last
+                // paragraph must move the book to Finished, not just light up a badge.
                 category = if (finished) BookCategory.Finished else latestBook.category,
                 lastReadAt = System.currentTimeMillis()
             )
         )
     }
 
-    LaunchedEffect(book.id, bookParagraphs.size) {
-        anchorFlow.collectLatest { anchor ->
-            delay(250)
-            val paragraph = anchor.paragraph
-                .coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
-            val sentence = playback.activeSentence.takeIf {
-                playback.bookId == book.id && it >= 0
-            }
-                ?: sentenceIndex.firstSentenceOf(paragraph).takeIf { it >= 0 }
-                ?: book.currentSentence
-            val latestBook = store.books().firstOrNull { it.id == book.id } ?: book
-            if (
-                paragraph != latestBook.currentParagraph ||
-                anchor.scrollOffset != latestBook.paragraphScrollOffset ||
-                sentence != latestBook.currentSentence
-            ) {
-                val liveChapterId = chapterSpan
-                    .navigationId(chapterSpan.at(paragraph))
-                    .takeIf { it.isNotBlank() }
-                onProgressChange(
-                    latestBook.copy(
-                        currentParagraph = paragraph,
-                        currentSentence = sentence,
-                        paragraphScrollOffset = anchor.scrollOffset,
-                        paragraphCount = bookParagraphs.size,
-                        finished = latestBook.finished || paragraph >= bookParagraphs.lastIndex,
-                        lastReadAt = System.currentTimeMillis(),
-                        currentChapterId = liveChapterId
-                    )
-                )
-            }
-        }
-    }
-
-    // ---- TTS highlight and auto-follow -------------------------------------------------
-    LaunchedEffect(playback.activeSentence, playback.speaking, playback.bookId, contentState, controller) {
-        val ctrl = controller
-        val bundle = contentState
-        if (ctrl == null || bundle == null) return@LaunchedEffect
-        if (!playback.speaking || playback.bookId != book.id) {
-            followState.wasSpeaking = false
-            followState.followedSentence = -1
-            followState.job?.cancel()
-            ctrl.setTtsHighlight(null)
-            return@LaunchedEffect
-        }
-        val sentence = playback.activeSentence
-        if (sentence < 0) return@LaunchedEffect
-        val range = sentenceIndex.sentences.getOrNull(sentence)
-            ?.let { sentenceRangeInSection(bundle.offsetMap, it) }
-        ctrl.setTtsHighlight(range)
-        val resumed = !followState.wasSpeaking
-        followState.wasSpeaking = true
-        if (sentence == followState.followedSentence && !resumed) return@LaunchedEffect
-        followState.followedSentence = sentence
-        if (range == null) return@LaunchedEffect
-        followState.job?.cancel()
-        followState.job = scope.launch {
-            while (ctrl.isUserHolding()) delay(80)
-            ctrl.followTts(range, forceFocus = resumed)
-        }
-    }
-
-    // ---- back, bridge, settings changes ------------------------------------------------
+    // In quote mode Back leaves selection first, the same way X and Cancel do. It must not exit
+    // the book and discard the reader's position while they are adjusting a quote.
     BackHandler(onBack = {
-        val ctrl = controller
-        if (ctrl?.hasActiveSelection() == true) ctrl.dismissSelection() else exitToLibrary()
+        if (selectionStore.value != null) clearSelection() else exitToLibrary()
     })
 
     val latestPlayPause by rememberUpdatedState { playPause() }
@@ -694,14 +1163,109 @@ internal fun ReaderScreen(
     }
     DisposableEffect(bridgeController) {
         ReaderBridge.controller = bridgeController
+        // Only clear our own registration. A new reader may already have replaced it while this
+        // one was being disposed, and clearing that would silently break its volume keys.
         onDispose {
             if (ReaderBridge.controller === bridgeController) ReaderBridge.controller = null
         }
     }
 
-    // ---- opening hand-off ---------------------------------------------------------------
+    // Derive lightweight UI values from scroll state, but debounce disk persistence so a fast
+    // 120 Hz fling never performs storage work on every paragraph boundary/frame.
+    val liveProgressState = remember(book, bookParagraphs.size) {
+        derivedStateOf {
+            val visibleIndex = listState.firstVisibleItemIndex
+            val visibleInfo = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == visibleIndex }
+            // How far the visible block has been scrolled through. Character weights turn this
+            // into a real intra-chapter percentage instead of a count of TOC entries.
+            val blockFraction = if (visibleInfo != null && visibleInfo.size > 0) {
+                (listState.firstVisibleItemScrollOffset.toFloat() / visibleInfo.size)
+                    .coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            readingProgress(
+                book = book,
+                currentParagraph = readerRows.paragraphAt(visibleIndex) ?: 0,
+                paragraphCount = bookParagraphs.size,
+                finished = book.finished,
+                scrollFraction = blockFraction
+            )
+        }
+    }
+    // The top bar reads progress through its own derived values so a scroll pixel never
+    // recomposes the whole reader body. Only the chapter number (for the Contents sheet) is read
+    // here, and it changes only when the reader crosses a chapter boundary.
+    val chapterIdx by remember(book.id, liveProgressState) {
+        derivedStateOf { liveProgressState.value.chapterIndex }
+    }
+    // One list, two surfaces: the top bar and the Contents sheet both print these names.
+    val chapterLabels = remember(chapterSpan) { chapterSpan.displayLabels() }
+    val latestProgressChange by rememberUpdatedState(onProgressChange)
+    val latestBookSnapshot by rememberUpdatedState(book)
+
+    LaunchedEffect(book.id, bookParagraphs.size) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collectLatest { (visibleItem, visibleOffset) ->
+                delay(250)
+                val paragraph = (readerRows.paragraphAt(visibleItem) ?: 0)
+                    .coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
+                val offset = if (readerRows.isImageItem(visibleItem)) 0 else visibleOffset.coerceAtLeast(0)
+                val sentence = playback.activeSentence.takeIf {
+                    playback.bookId == book.id && it >= 0
+                }
+                    ?: sentenceIndex.firstSentenceOf(paragraph).takeIf { it >= 0 }
+                    ?: latestBookSnapshot.currentSentence
+                if (
+                    paragraph != latestBookSnapshot.currentParagraph ||
+                    offset != latestBookSnapshot.paragraphScrollOffset ||
+                    sentence != latestBookSnapshot.currentSentence
+                ) {
+                    val latestBook = store.books().firstOrNull { it.id == book.id } ?: latestBookSnapshot
+                    // Keep the stored chapter id in step with the stored paragraph. It used to be
+                    // written only by a chapter jump, so it went stale the moment the reader
+                    // scrolled out of that chapter — and since readingProgress() prefers a
+                    // matching id, Stats, the progress card and the backup export could all
+                    // disagree with the reader about which chapter was current.
+                    val liveChapterId = chapterSpan
+                        .navigationId(chapterSpan.at(paragraph))
+                        .takeIf { it.isNotBlank() }
+                    latestProgressChange(
+                        latestBook.copy(
+                            currentParagraph = paragraph,
+                            currentSentence = sentence,
+                            paragraphScrollOffset = offset,
+                            paragraphCount = bookParagraphs.size,
+                            finished = latestBook.finished || paragraph >= bookParagraphs.lastIndex,
+                            lastReadAt = System.currentTimeMillis(),
+                            currentChapterId = liveChapterId
+                        )
+                    )
+                }
+            }
+    }
+
+    // AppHost already locks LocalDensity.fontScale to 1f for the whole app. Keep the reader body
+    // controlled only by its own slider, never by Android's oversized system font setting.
+    val readSize = settings.textSizeSp
+
+    // ---- opening hand-off -------------------------------------------------------------
+    // The blank black frame came from ordering: the loader used to fade out on a timer, be
+    // removed, and only then did the reader compose and start its own fade-in — leaving a stretch
+    // of empty paper in between. Now the loader is drawn ON TOP of the reader and only leaves
+    // once the reader is genuinely ready, so the two cross-fade and the paper is never empty.
+    //
+    // "Ready" means both of these, not just the first:
+    //   1. the icon fill has run its course (the animation the reader was promised), and
+    //   2. the reading list has laid out real paragraphs. A timer alone cannot know this — on a
+    //      long book the list can still be empty when the fill finishes, which is exactly how the
+    //      black page appeared.
     var fillStart by remember(book.id) { mutableStateOf(false) }
     LaunchedEffect(book.id) { fillStart = true }
+    // State is passed down unread. Reading .value here would recompose this whole screen on every
+    // animation frame; the icon reads it inside its draw phase instead.
     val fillLevel = animateFloatAsState(
         targetValue = if (fillStart) 1f else 0f,
         animationSpec = tween(
@@ -710,17 +1274,34 @@ internal fun ReaderScreen(
         ),
         label = "openingFill"
     )
+
     var fillDone by remember(book.id) { mutableStateOf(false) }
+    var listLaidOut by remember(book.id) { mutableStateOf(false) }
     var loaderMounted by remember(book.id) { mutableStateOf(true) }
-    val contentReady = fillDone && contentLaidOut
+    val contentReady = fillDone && listLaidOut
 
     LaunchedEffect(book.id) {
         delay(if (reduceMotion) OpeningFillStaticMillis else OpeningFillMillis.toLong())
         fillDone = true
     }
+    LaunchedEffect(book.id, listState) {
+        // First non-zero layout pass means paragraphs are actually on screen. Then one more frame
+        // so the restored scroll position has been applied before we uncover it.
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+        withFrameNanos { }
+        listLaidOut = true
+    }
 
+    // The cross-fade is deliberately staggered rather than simultaneous.
+    //
+    // `contentReady` drives two things on different schedules: the reading page starts fading in
+    // immediately, while the loader waits [OpeningRevealLeadMillis] before it even begins to
+    // dissolve. That overlap is the whole point — if both ran at once the loader's opaque paper
+    // would still be fully covering the page for most of the fade, and the page would only appear
+    // in the final few frames, which reads as a cut rather than a transition.
     var revealStarted by remember(book.id) { mutableStateOf(false) }
     var loaderExiting by remember(book.id) { mutableStateOf(false) }
+
     LaunchedEffect(book.id, contentReady) {
         if (!contentReady) return@LaunchedEffect
         revealStarted = true
@@ -730,6 +1311,7 @@ internal fun ReaderScreen(
         loaderMounted = false
     }
 
+    // The reading page rises and fades in underneath the dissolving loader.
     val revealAlpha by animateFloatAsState(
         targetValue = if (revealStarted) 1f else 0f,
         animationSpec = tween(
@@ -747,111 +1329,133 @@ internal fun ReaderScreen(
         label = "openingRevealRise"
     )
 
-    // ---- native reading surface --------------------------------------------------------
-    Box(Modifier.fillMaxSize().background(palette.paper)) {
-        AndroidView(
-            factory = { ctx ->
-                val scrollView = ReaderScrollView(ctx)
-                val ctrl = NativeReaderController(ctx, scrollView, scope)
-                controller = ctrl
-                scrollView
-            },
-            update = { _ ->
-                val ctrl = controller ?: return@AndroidView
-                ctrl.listener = object : NativeReaderListener {
-                    override fun onSingleTap() {
-                        if (ctrl.hasActiveSelection()) {
-                            ctrl.dismissSelection()
-                        } else {
-                            chrome = !chrome
-                            onSystemUi(chrome)
-                        }
-                    }
-
-                    override fun onDoubleTap(sectionIndex: Int, charOffset: Int) {
-                        val bundle = contentState ?: return
-                        val content = bundle.contents.getOrNull(sectionIndex) ?: return
-                        val sentence = sentenceAtSectionOffset(content, sentenceIndex, charOffset)
-                        if (sentence >= 0) {
-                            ctrl.dismissSelection()
-                            startSentence(sentence)
-                        }
-                    }
-
-                    override fun onImageClick(image: BookImage) {
-                        viewerImage = image
-                    }
-
-                    override fun onSelectionChanged(active: Boolean) {
-                        hasSelection = active
-                    }
-
-                    override fun onShareSelection(selection: SectionSelection) {
-                        shareSelection(selection)
-                    }
-
-                    override fun onCopySelection(selection: SectionSelection) {
-                        copySelection(selection)
-                    }
-
-                    override fun onScrollReport(paragraph: Int, fraction: Float, scrollOffsetPx: Int) {
-                        val atEnd = bookParagraphs.size > 1 && paragraph >= bookParagraphs.lastIndex
-                        val finished = book.finished ||
-                            book.category == BookCategory.Finished || atEnd
-                        val totalFraction = if (finished) {
-                            1f
-                        } else {
-                            cachedWeights?.fractionAt(paragraph, fraction)
-                                ?: readingProgress(
-                                    book = book,
-                                    currentParagraph = paragraph,
-                                    paragraphCount = bookParagraphs.size,
-                                    finished = finished,
-                                    scrollFraction = fraction
-                                ).fraction
-                        }
-                        val percent = if (finished || totalFraction >= 0.999f) {
-                            100
-                        } else {
-                            (totalFraction * 100f).toInt().coerceIn(0, 99)
-                        }
-                        val chapter = chapterSpan.at(paragraph)
-                        if (percent != progressState.percent) progressState.percent = percent
-                        if (chapter != progressState.chapterIndex) progressState.chapterIndex = chapter
-                        progressState.paragraph = paragraph
-                        anchorFlow.tryEmit(SavedAnchor(paragraph, scrollOffsetPx))
-                    }
-
-                    override fun onContentLaidOut() {
-                        contentLaidOut = true
-                    }
+    // ---- reading surface -------------------------------------------------------------
+    // Single tap on a sentence toggles chrome, or adjusts the quote while quote mode is active.
+    // A long-press selects that whole sentence; a double tap starts TTS from it. Each paragraph
+    // owns a stable tap detector and consumes nothing else, so the LazyColumn always keeps its
+    // native scrolling — including while a quote is highlighted. There is no root pointer
+    // capture, no drag state and no handle overlay in this model.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(paper)
+    ) {
+        // The viewport is measured on a stable wrapper rather than on the animated LazyColumn:
+        // the opening reveal translates the list by a few pixels, and measuring the translated
+        // node would update readerViewport (and recompose the whole page) on every reveal frame.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coordinates ->
+                    val bounds = coordinates.boundsInRoot()
+                    readerViewport = bounds.top to bounds.bottom
                 }
-                ctrl.updateSafeArea(
-                    viewportTop = readerViewport.first,
-                    viewportBottom = readerViewport.second,
-                    focusTop = readerSafeArea.focusTop,
-                    contentTopPx = readerSafeArea.contentTopPx,
-                    contentBottomPx = readerSafeArea.contentBottomPx,
-                    preservePosition = resumeApplied
-                )
-            },
-            onRelease = {
-                controller?.dispose()
-                controller = null
-            },
+        ) {
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     alpha = revealAlpha
                     translationY = revealRise
                 }
-                .onGloballyPositioned { coordinates ->
-                    val bounds = coordinates.boundsInRoot()
-                    readerViewport = bounds.top to bounds.bottom
+                .nestedScroll(scrollObserver),
+            contentPadding = readerContentPadding
+        ) {
+            items(
+                items = readerRows.items,
+                key = { row ->
+                    when (row) {
+                        is ReaderRow.Text -> "text:${row.paragraph}"
+                        is ReaderRow.Image -> "image:${row.paragraph}:${row.ordinal}:${row.image.path}"
+                    }
+                },
+                contentType = { row -> if (row is ReaderRow.Text) "text" else "image" }
+            ) { row ->
+                when (row) {
+                    is ReaderRow.Image -> InlineBookImage(image = row.image) { viewerImage = it }
+                    is ReaderRow.Text -> {
+                        val i = row.paragraph
+                        val paraText = bookParagraphs.getOrNull(i).orEmpty()
+                        val activePara = if (playback.bookId == book.id) playback.activeParagraph else -1
+                        // Intersect the global quote with this paragraph's sentence range. This is
+                        // derived per row, so a tap repaints only the paragraphs whose highlight
+                        // actually changed and never touches rows outside the viewport.
+                        val paragraphSelection by remember(i) {
+                            derivedStateOf {
+                                selectionStore.value?.let { sel ->
+                                    SentenceSelectionMath.paragraphRange(
+                                        sel,
+                                        sentenceIndex.sentenceRangeOf(i)
+                                    )
+                                }
+                            }
+                        }
+                        ParagraphItem(
+                            text = paraText,
+                            index = i,
+                            fontSizeSansScale = readSize,
+                            fontWeight = settings.fontWeight,
+                            lineSpacing = settings.lineSpacing,
+                            serif = settings.serif,
+                            centered = settings.centered,
+                            ink = ink,
+                            captionInk = captionInk,
+                            highlights = highlights,
+                            // Quote mode owns the highlight. Leaving the TTS range in place would
+                            // paint a second colour under the selection and make the visible span
+                            // disagree with the text that gets copied.
+                            activeSentenceIndex = if (!quoteMode && activePara == i) {
+                                playback.activeSentence
+                            } else {
+                                -1
+                            },
+                            sentenceIndex = sentenceIndex,
+                            paraLower = paragraphLower(i, sentenceIndex),
+                            selectionRange = paragraphSelection,
+                            style = semantics.styleAt(i),
+                            inlineSpans = semantics.spansAt(i),
+                            marker = semantics.markerAt(i),
+                            quoteAccent = quoteAccent,
+                            quoteMode = quoteMode,
+                            activeSentenceGeometry = activeSentenceGeometry,
+                            needsActiveSentenceMeasure = !restoredSentenceRevealed && playback.bookId == book.id,
+                            onActiveSentenceLayout = { top, bottom ->
+                                if (!restoredSentenceRevealed && playback.bookId == book.id) {
+                                    restoredSentenceRevealed = true
+                                    scope.launch {
+                                        revealSentence(
+                                            listState,
+                                            readerSafeArea.viewport,
+                                            top,
+                                            bottom,
+                                            readerSafeArea.focusTop
+                                        )
+                                    }
+                                }
+                            },
+                            onSingleTap = {
+                                chrome = !chrome
+                                onSystemUi(chrome)
+                            },
+                            onSentenceTap = { g -> onSentenceTap(g) },
+                            onSentenceLongPress = { g -> beginSelection(g) },
+                            onDoubleTapSentence = { g -> clearSelection(); startSentence(g) }
+                        )
+                    }
                 }
-        )
+            }
+        }
+        }
 
-        // Chrome fades in place once the reading column has laid out.
+        // Chrome fades in place. A vertical slide would push the top bar partly off the top edge
+        // while the system bars are changing, which is exactly what cut the title and the Share /
+        // Settings buttons in half when fullscreen was toggled.
+        //
+        // Gated on `contentReady` as well as `chrome`: without it the bar is already visible on
+        // the reader's very first composition, so it snaps in at full opacity underneath the
+        // opening screen — a hard cut the instant that screen leaves. Waiting for the reveal lets
+        // the bar fade in alongside the text, so the whole page arrives as one movement.
         AnimatedVisibility(
             visible = chrome && contentReady,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
@@ -860,45 +1464,43 @@ internal fun ReaderScreen(
                 .align(Alignment.TopCenter)
                 .onGloballyPositioned { topChromeHeightPx = it.size.height.toFloat() }
         ) {
-            ReaderTopBarHost(
-                progressState = progressState,
+            TopBar(
                 book = book,
-                lightPaper = palette.lightPaper,
+                settings = settings,
                 chromeInsets = chromeInsets,
+                progressState = liveProgressState,
                 chapterLabels = chapterLabels,
-                chapterCount = chapterSpan.count,
-                chromeBg = palette.chromeBg,
-                hasSelection = hasSelection,
+                chromeBg = chromeBg,
                 onBack = { exitToLibrary() },
                 onOpenChapters = { showChapters = true },
-                onExitQuote = { controller?.dismissSelection() },
+                quoteMode = quoteMode,
+                onExitQuote = { clearSelection() },
                 onShare = {
-                    val selection = controller?.currentSelection()
-                    if (selection != null) {
-                        shareSelection(selection)
-                    } else {
-                        val active = playback.activeSentence
-                            .takeIf { playback.bookId == book.id && it >= 0 }
-                        val range = active
-                            ?.let { sentenceIndex.sentences.getOrNull(it) }
-                            ?.let { sentence ->
-                                contentState?.let { sentenceRangeInSection(it.offsetMap, sentence) }
-                            }
-                        val selected = range != null && controller?.selectRange(range) == true
-                        if (!selected) {
+                    when {
+                        // A selection already exists, so share exactly what is highlighted.
+                        selectionStore.value != null -> shareSelectedQuote()
+                        // Otherwise pick up where TTS is, so the common case is one tap.
+                        seedSelectionFromTts() -> {
+                            // The seeding helper pauses speech itself, so every entry into quote
+                            // mode uses the same exact offsets and the same highlight.
                             Toast.makeText(
                                 context,
-                                "Long-press any word to select and share a quote.",
+                                "Tap another sentence to extend the quote, then tap Share.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
+                        else -> Toast.makeText(
+                            context,
+                            "Long-press any sentence to start a quote.",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 },
                 onOpenSettings = { showSettings = true }
             )
         }
         AnimatedVisibility(
-            visible = chrome && contentReady,
+            visible = chrome && contentReady && !quoteMode,
             enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
             modifier = Modifier
@@ -908,7 +1510,7 @@ internal fun ReaderScreen(
             PlayerBar(
                 speaking = playback.speaking,
                 enabled = playback.engineReady,
-                accent = GBookColors.ReaderAccent,
+                accent = accent,
                 chromeInsets = chromeInsets,
                 onPrev = { skipSentence(-1) },
                 onNext = { skipSentence(+1) },
@@ -916,37 +1518,41 @@ internal fun ReaderScreen(
             )
         }
 
+        // Selection toolbar: replaces the player bar while a passage is highlighted.
+        AnimatedVisibility(
+            visible = quoteMode,
+            enter = if (reduceMotion) EnterTransition.None else GBookMotion.fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else GBookMotion.fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .onGloballyPositioned { selectionBarHeightPx = it.size.height.toFloat() }
+        ) {
+            SelectionToolbar(
+                accent = accent,
+                chromeInsets = chromeInsets,
+                selectedWordCount = quoteSummary.wordCount,
+                fitLabel = quoteSummary.fitLabel,
+                hasSelection = quoteSummary.hasSelection,
+                onShare = { shareSelectedQuote() },
+                onCopy = { copySelectedQuote() },
+                onCancel = { clearSelection() }
+            )
+        }
+
+        // The opening screen, drawn last so it sits above everything until the page is ready.
+        // It is deliberately a sibling of the reading surface rather than an early return: the
+        // reader has to be composing and laying out underneath it, otherwise there is nothing to
+        // reveal and the paper sits empty — which is the blank black page this replaces.
         if (loaderMounted) {
             LoadingPage(
                 book = book,
-                paper = palette.paper,
-                highContrast = palette.lightPaper,
+                paper = paper,
+                highContrast = settings.highContrast,
                 chromeInsets = chromeInsets,
                 fill = if (reduceMotion) FullOpeningFill else fillLevel,
                 exiting = loaderExiting
             )
         }
-    }
-
-    // Apply new section text/styles when the off-main build finishes. The first build restores the
-    // saved (paragraph, sentence, scrollOffset) anchor; later rebuilds keep the current line.
-    LaunchedEffect(contentState, controller) {
-        val ctrl = controller ?: return@LaunchedEffect
-        val bundle = contentState ?: return@LaunchedEffect
-        val target = if (!resumeApplied) {
-            resolveResumeTarget(
-                map = bundle.offsetMap,
-                sentenceIndex = sentenceIndex,
-                paragraph = book.currentParagraph,
-                sentence = book.currentSentence,
-                scrollOffset = book.paragraphScrollOffset
-            )
-        } else {
-            ctrl.captureCurrentTarget()
-        }
-        resumeApplied = true
-        contentLaidOut = false
-        ctrl.render(bundle, target)
     }
 
     if (showSettings) {
@@ -957,21 +1563,16 @@ internal fun ReaderScreen(
             voicesLoading = voicesLoading,
             engineError = playback.engineError,
             onSettings = { next -> settings = next; store.saveReaderSettings(next) },
-            onTts = { next ->
-                tts = next
-                store.saveTtsSettings(next)
-                service?.applyTts(next.voiceName, next.rate, next.pitch)
-            },
+            onTts = { next -> tts = next; store.saveTtsSettings(next); service?.applyTts(next.voiceName, next.rate, next.pitch) },
             onDismiss = { showSettings = false }
         )
     }
 
     if (showChapters) {
-        val currentChapter = progressState.chapterIndex
         ChaptersDialog(
             labels = chapterLabels,
             depths = (0 until chapterSpan.count).map { chapterSpan.depth(it) },
-            current = currentChapter,
+            current = chapterIdx,
             onPick = { i -> gotoChapter(i); showChapters = false },
             onDismiss = { showChapters = false }
         )
@@ -980,53 +1581,28 @@ internal fun ReaderScreen(
     viewerImage?.let { image ->
         ImageViewerDialog(image = image, onDismiss = { viewerImage = null })
     }
-
-    quoteRequest?.let { request ->
-        QuoteShareDialog(
-            context = context,
-            book = book,
-            quote = request.quote,
-            paragraph = request.paragraph,
-            paragraphCount = request.paragraphCount,
-            onDismiss = { quoteRequest = null }
-        )
-    }
 }
 
-/** Reads only the live progress values, so scroll updates never recompose the reading surface. */
-@Composable
-private fun ReaderTopBarHost(
-    progressState: ReaderProgressState,
-    book: Book,
-    lightPaper: Boolean,
-    chromeInsets: ChromeSafeInsets,
-    chapterLabels: List<String>,
-    chapterCount: Int,
-    chromeBg: Color,
-    hasSelection: Boolean,
-    onBack: () -> Unit,
-    onOpenChapters: () -> Unit,
-    onExitQuote: () -> Unit,
-    onShare: () -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    val percent = progressState.percent
-    val chapterIndex = progressState.chapterIndex
-    TopBar(
-        book = book,
-        lightPaper = lightPaper,
-        chapterCount = chapterCount,
-        chapterTitle = chapterLabels.getOrElse(chapterIndex) { "" },
-        progressPct = percent,
-        chromeBg = chromeBg,
-        chromeInsets = chromeInsets,
-        onBack = onBack,
-        onOpenChapters = onOpenChapters,
-        quoteMode = hasSelection,
-        onExitQuote = onExitQuote,
-        onShare = onShare,
-        onOpenSettings = onOpenSettings
-    )
+/**
+ * First flat [SentenceIndex] global belonging to [para], else the previous paragraph's head, else 0.
+ * Lets us map a scroll position to a playable sentence and keep double-tap within a paragraph coherent.
+ */
+private fun paragraphLower(
+    para: Int,
+    index: SentenceIndex
+): Int {
+    var g = index.firstSentenceOf(para)
+    if (g < 0) {
+        // Empty paragraph (spacer) -> play from the next sentence at/after this para.
+        // Binary search rather than a linear scan: this runs once per visible paragraph on every
+        // recomposition, so an O(n) scan over every sentence was costing real frames.
+        g = index.firstSentenceAtOrAfter(para)
+    }
+    if (g < 0) {
+        // Paragraphs with no sentences in the flat index at all -> fall back to the last globe.
+        g = (index.size - 1).coerceAtLeast(0)
+    }
+    return g
 }
 
 // ---- Opening state -------------------------------------------------------------
@@ -1357,6 +1933,658 @@ private fun rememberChromeSafeInsets(): ChromeSafeInsets {
     }
 }
 
+// ---- TTS follow geometry ---------------------------------------------------------
+
+/** Root-space bounds of the sentence being spoken, tagged with that sentence's flat index. */
+internal data class SpokenBounds(
+    val sentence: Int,
+    val top: Float,
+    val bottom: Float,
+    /** Root-space top of the whole LazyColumn item, read in the same layout pass as [top]. */
+    val itemTop: Float,
+    val version: Long = 0L
+)
+
+/**
+ * Absolute content offset for `LazyListState.animateScrollToItem` that puts a measured sentence
+ * at [targetTop]. `sentenceTop` and `itemTop` must be read in the same layout pass; the offset is
+ * the distance from the item's start to the sentence, plus the difference between the focus line
+ * and where the sentence is meant to end up.
+ */
+internal fun sentenceScrollOffset(
+    sentenceTop: Float,
+    itemTop: Float,
+    focusTop: Float,
+    targetTop: Float
+): Int = ((sentenceTop - itemTop) + (focusTop - targetTop)).roundToInt()
+
+/**
+ * One absolute scroll target for the active sentence, or null when the page is already correct.
+ *
+ * Both the follower and the late-layout safety net use this single calculation. That matters on an
+ * image crossing: two different formulas mean two different ideas of "correct", so the page can
+ * be pulled to one place by the follower and immediately back to another by the safety net. One
+ * formula plus an absolute target means every pass aims at the same spot instead of accumulating
+ * deltas.
+ */
+internal fun sentenceFollowTarget(
+    box: SpokenBounds,
+    area: ReaderSafeArea,
+    force: Boolean,
+    manualHold: Boolean = false
+): Int? {
+    val decision = comfortZoneDecision(
+        box = SentenceBox(box.top, box.bottom),
+        area = comfortZoneArea(area.viewport, area.focusTop),
+        force = force,
+        manualHold = manualHold
+    )
+    if (!decision.shouldScroll) return null
+    val delta = decision.delta
+    return sentenceScrollOffset(
+        sentenceTop = box.top,
+        itemTop = box.itemTop,
+        focusTop = area.focusTop,
+        targetTop = box.top - delta
+    )
+}
+
+/** Identity of one late-layout correction. Repeating it is oscillation, not a new fix. */
+internal fun lateCorrectionKey(sentence: Int, rowSize: Int, focusTop: Float): String =
+    "$sentence:$rowSize:${focusTop.roundToInt()}"
+
+/**
+ * Gate for the late-layout safety net.
+ *
+ * The safety net is allowed to move the page only when it is the sole owner: playback is active,
+ * no follower animation is running, the list is not already scrolling, the reader's finger is not
+ * held down, and this exact (sentence, row size, focus line) has not been corrected already. The
+ * last rule is the one that stops the shake after an EPUB image: a settled layout can publish the
+ * same size several times, and re-running the same correction each time produces visible
+ * up-and-down movement until the next sentence.
+ */
+internal fun shouldRunLateCorrection(
+    speaking: Boolean,
+    followActive: Boolean,
+    scrollInProgress: Boolean,
+    userHeld: Boolean,
+    target: Int?,
+    key: String,
+    lastKey: String
+): Boolean = speaking && !followActive && !scrollInProgress && !userHeld &&
+    target != null && key != lastKey
+
+/**
+ * Live layout geometry for the highlighted sentence.
+ *
+ * A cached top/bottom value is only true for the frame that produced it. Holding the actual
+ * [LayoutCoordinates] and [TextLayoutResult] instead lets the follower ask for the sentence's
+ * current root bounds at the moment it decides, and again after it scrolls. The shared flow is
+ * only a wake-up signal waiting for a sentence that has not laid out yet, never a source of
+ * position values and never a frame counter.
+ */
+private class ActiveSentenceGeometry {
+    private var sentence: Int = -1
+    private var coordinates: LayoutCoordinates? = null
+    private var itemCoordinates: LayoutCoordinates? = null
+    private var layout: TextLayoutResult? = null
+    private var range: IntRange? = null
+    private var textLength: Int = 0
+    private var version: Long = 0L
+    private val published = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    // Fields are updated in place: onGloballyPositioned fires on every scroll frame for the
+    // active paragraph, and allocating a measurement object per frame was pure GC churn.
+    fun publish(
+        sentence: Int,
+        coordinates: LayoutCoordinates,
+        itemCoordinates: LayoutCoordinates,
+        layout: TextLayoutResult,
+        range: IntRange,
+        textLength: Int
+    ) {
+        this.sentence = sentence
+        this.coordinates = coordinates
+        this.itemCoordinates = itemCoordinates
+        this.layout = layout
+        this.range = range
+        this.textLength = textLength
+        version += 1L
+        published.tryEmit(Unit)
+    }
+
+    /** Current rendered bounds, or null when this sentence has no attached layout yet. */
+    fun measure(sentence: Int): SpokenBounds? {
+        if (this.sentence != sentence) return null
+        val coordinates = coordinates ?: return null
+        if (!coordinates.isAttached) return null
+        val itemCoordinates = itemCoordinates ?: return null
+        val layout = layout ?: return null
+        val range = range ?: return null
+        if (layout.lineCount <= 0) return null
+        val firstLine = layout.getLineForOffset(range.first.coerceIn(0, textLength))
+        val lastLine = layout.getLineForOffset(range.last.coerceIn(0, textLength))
+        // Read both bounds in one pass. The scroll offset subtracts the row top from the sentence
+        // top, so those two numbers have to describe the same frame. Reading the row top later
+        // made an in-flight image scroll contribute its own displacement to the offset and left
+        // the highlight stranded below the artwork.
+        val textTop = coordinates.boundsInRoot().top
+        val rowTop = itemCoordinates.boundsInRoot().top
+        return SpokenBounds(
+            sentence = sentence,
+            top = textTop + layout.getLineTop(firstLine),
+            bottom = textTop + layout.getLineBottom(lastLine),
+            itemTop = rowTop,
+            version = version
+        )
+    }
+
+    /** Wait for the first real layout of [sentence], without polling frames. */
+    suspend fun await(sentence: Int): SpokenBounds? {
+        measure(sentence)?.let { return it }
+        return runCatching {
+            withTimeout(1_000L) {
+                published.first { measure(sentence) != null }
+                measure(sentence)
+            }
+        }.getOrNull()
+    }
+}
+
+/** The part of the root coordinate space where text is not covered by reader chrome. */
+internal data class SentenceViewport(val top: Float, val bottom: Float)
+
+/** Vertical bounds of one highlighted sentence in root coordinates. */
+internal data class SentenceBox(val top: Float, val bottom: Float)
+
+/**
+ * Whether a step between two spoken paragraphs crosses an inline illustration.
+ *
+ * An image stored After a paragraph sits between that paragraph's last sentence and the next
+ * row's first sentence. An image stored Before a paragraph sits above its first sentence. In both
+ * cases the follower must place the new sentence explicitly instead of letting the artwork hold
+ * the viewport in place. Sentences inside the same row never cross an image.
+ */
+internal fun imageFocusRequired(
+    previousParagraph: Int,
+    activeParagraph: Int,
+    images: Map<Int, List<BookImage>>
+): Boolean {
+    if (activeParagraph < 0 || previousParagraph == activeParagraph) return false
+    if (images[activeParagraph].orEmpty().any { it.placement == ImagePlacement.Before }) return true
+    if (previousParagraph < 0) return false
+    return images[previousParagraph].orEmpty().any { it.placement == ImagePlacement.After }
+}
+
+/** One consistent set of numbers for the list padding and the TTS follower. */
+internal data class ReaderSafeArea(
+    val viewport: SentenceViewport,
+    val focusTop: Float,
+    val contentTopPx: Float,
+    val contentBottomPx: Float
+)
+
+/**
+ * Derive both the list's content padding and the follower's safe area from the same measurements.
+ *
+ * Keeping these separate caused the top clipping bug at the start of a book. The list only reserved
+ * 46dp above the first paragraph while the follower wanted the first line around 90dp down. At
+ * scroll offset zero there is no content above that paragraph, so the follower could not scroll it
+ * down any further and the highlight stayed under the header. Here the top padding equals the
+ * focus line, so the very first sentence can always reach it.
+ */
+internal fun readerSafeArea(
+    viewportTop: Float,
+    viewportBottom: Float,
+    topChromePx: Float,
+    bottomChromePx: Float,
+    topFallbackPx: Float,
+    bottomFallbackPx: Float,
+    chromeGapPx: Float,
+    focusInsetPx: Float,
+    contentGapPx: Float
+): ReaderSafeArea {
+    val topInset = maxOf(topChromePx + chromeGapPx, topFallbackPx)
+    val bottomInset = maxOf(bottomChromePx + chromeGapPx, bottomFallbackPx)
+    return ReaderSafeArea(
+        viewport = SentenceViewport(viewportTop + topInset, viewportBottom - bottomInset),
+        focusTop = viewportTop + topInset + focusInsetPx,
+        contentTopPx = topInset + focusInsetPx,
+        contentBottomPx = bottomInset + contentGapPx
+    )
+}
+
+/**
+ * Scroll delta for a highlighted sentence, in root pixels.
+ *
+ * The policy itself lives in [comfortZoneDecision] so every branch can be tested on the JVM. A
+ * positive result moves the page forward and a negative one moves it back. Zero means the page
+ * stays exactly where the reader put it.
+ */
+internal fun sentenceScrollDelta(
+    box: SentenceBox,
+    viewport: SentenceViewport,
+    focusTop: Float,
+    force: Boolean = false,
+    manualHold: Boolean = false
+): Float = comfortZoneDecision(
+    box = box,
+    area = comfortZoneArea(viewport, focusTop),
+    force = force,
+    manualHold = manualHold
+).delta
+
+/**
+ * Quiet scene divider. The stored paragraph still exists for progress and illustration anchors;
+ * this row only draws it. Muted purple on AMOLED black matches the quote accent without turning
+ * the break into a bright rule.
+ */
+@Composable
+private fun SceneBreakItem(
+    fontSizeSansScale: Float,
+    accent: Color,
+    onSingleTap: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = (fontSizeSansScale * 1.15f).dp)
+            .pointerInput(onSingleTap) {
+                detectTapGestures(onTap = { onSingleTap() })
+            },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = EpubText.SCENE_BREAK_TEXT,
+            color = accent.copy(alpha = 0.78f),
+            fontSize = (fontSizeSansScale * 0.82f).sp,
+            letterSpacing = (fontSizeSansScale * 0.22f).sp,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+// ---- A single paragraph = one scrollable row with double-tap-to-speak -------------
+@Composable
+private fun ParagraphItem(
+    text: String,
+    index: Int,
+    fontSizeSansScale: Float,
+    fontWeight: Float,
+    lineSpacing: Float,
+    serif: Boolean,
+    centered: Boolean,
+    ink: Color,
+    captionInk: Color,
+    highlights: ReaderHighlights,
+    activeSentenceIndex: Int,
+    sentenceIndex: SentenceIndex,
+    paraLower: Int,
+    selectionRange: IntRange?,
+    style: ParagraphStyle,
+    inlineSpans: List<InlineSpan>,
+    marker: String,
+    quoteAccent: Color,
+    quoteMode: Boolean,
+    activeSentenceGeometry: ActiveSentenceGeometry,
+    onActiveSentenceLayout: (topInRoot: Float, bottomInRoot: Float) -> Unit,
+    needsActiveSentenceMeasure: Boolean,
+    onSingleTap: () -> Unit,
+    onSentenceTap: (Int) -> Unit,
+    onSentenceLongPress: (Int) -> Unit,
+    onDoubleTapSentence: (Int) -> Unit
+) {
+    // A scene break is a divider, not a sentence. It keeps its paragraph row so chapter and image
+    // anchors stay put, but it has no speech range and no selection geometry.
+    if (style == ParagraphStyle.SCENE_BREAK) {
+        SceneBreakItem(
+            fontSizeSansScale = fontSizeSansScale,
+            accent = quoteAccent,
+            onSingleTap = onSingleTap
+        )
+        return
+    }
+    if (text.isBlank()) {
+        // Blank/structural paragraph -> visual gap; single tap still toggles chrome. Illustrations
+        // anchored here are their own rows, so this row is always plain text geometry.
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height((fontSizeSansScale * 1.6f).dp)
+                    .pointerInput(onSingleTap) {
+                        detectTapGestures(onTap = { onSingleTap() })
+                    }
+            )
+        }
+        return
+    }
+    val fontFamily = if (serif) FontFamily.Serif else FontFamily.Default
+    val isCaption = style == ParagraphStyle.CAPTION
+    val typeScale = if (isCaption) IllustrationPalette.CAPTION_SIZE_SCALE else 1f
+    val paragraphInk = if (isCaption) captionInk else ink
+    val lineHeight = (fontSizeSansScale * typeScale * lineSpacing).sp
+    val size = (fontSizeSansScale * typeScale).sp
+    val headGlobal = remember(sentenceIndex, index) { sentenceIndex.firstSentenceOf(index) }
+    val speakFrom = if (headGlobal >= 0) headGlobal else paraLower
+    val paragraphSentences = remember(sentenceIndex, index) {
+        // Only this paragraph's sentences are needed, so ask the index for their range instead of
+        // scanning the whole book's sentence list. The old filter iterated EVERY sentence in the
+        // book for every visible paragraph, on every recomposition — with a few thousand sentences
+        // that is tens of thousands of comparisons per frame while scrolling.
+        //
+        // The ranges come straight out of the sentence index. Re-deriving them with `indexOf` here
+        // meant a repeated line ("Yes." twice in one paragraph) could resolve to the earlier
+        // occurrence and shift the highlight and the quote onto the wrong sentence.
+        val range = sentenceIndex.sentenceRangeOf(index)
+        if (range.isEmpty()) {
+            emptyList()
+        } else {
+            range.map { globalIndex ->
+                val sentence = sentenceIndex.sentences[globalIndex]
+                globalIndex to (sentence.start until sentence.endExclusive)
+            }
+        }
+    }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Root coordinates of this paragraph's LazyColumn row, which is what `animateScrollToItem`
+    // measures against. Illustrations are separate rows, so this is the text row's own top and
+    // never the top of an image above the highlighted sentence.
+    var itemCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestSingleTap by rememberUpdatedState(onSingleTap)
+    val latestDoubleTap by rememberUpdatedState(onDoubleTapSentence)
+    val latestActiveSentenceLayout by rememberUpdatedState(onActiveSentenceLayout)
+    val latestNeedsActiveSentenceMeasure by rememberUpdatedState(needsActiveSentenceMeasure)
+    val latestSentenceTap by rememberUpdatedState(onSentenceTap)
+    val latestSentenceLongPress by rememberUpdatedState(onSentenceLongPress)
+    val quoteModeState = rememberUpdatedState(quoteMode)
+    val hapticView = LocalView.current
+
+    // One sentence per line. The paragraph keeps its original text everywhere else (TTS ranges,
+    // selection, share quotes, progress), and this view holds the display string plus the offset
+    // mapping between the two.
+    // A list marker is display-only: it shifts the page but never a TTS, selection or quote
+    // offset. The hanging indent lives on the Text itself, so wrapped lines align under the
+    // words rather than under the bullet.
+    val displayPrefix = if (style == ParagraphStyle.LIST_ITEM && marker.isNotBlank()) marker else ""
+    val lines = remember(text, paragraphSentences, displayPrefix) {
+        SentenceLineLayout.of(text, paragraphSentences.map { it.second }, displayPrefix)
+    }
+    // Resolve a touch to one global sentence. The reader lays each sentence out on its own line,
+    // so the tapped character always identifies exactly one sentence; the fallback covers the
+    // inserted line break and the paragraph's leading marker.
+    fun globalSentenceAt(position: Offset): Int {
+        val characterOffset = lines.originalOffset(textLayout?.getOffsetForPosition(position) ?: 0)
+        return paragraphSentences.firstOrNull { characterOffset in it.second }?.first
+            ?: paragraphSentences.lastOrNull { it.second.first <= characterOffset }?.first
+            ?: headGlobal
+    }
+    val hangingIndent = if (displayPrefix.isEmpty()) {
+        0.sp
+    } else {
+        (fontSizeSansScale * (displayPrefix.length + 2) * 0.52f).sp
+    }
+    // Display-space range of the sentence being spoken, so the highlight always starts at the
+    // left margin of its own line instead of wherever the sentence happened to begin inline.
+    val activeRange = remember(lines, paragraphSentences, activeSentenceIndex) {
+        paragraphSentences.firstOrNull { it.first == activeSentenceIndex }
+            ?.let { lines.displayRange(it.second.first, it.second.last + 1) }
+    }
+    // Translate the selected GLOBAL sentence range into this paragraph's display text. There is
+    // no remember: a recycled row can be handed a different paragraph, and two array reads per
+    // selected sentence are cheaper than one frame with a stale highlight.
+    val selectionDisplayRange = resolveSelectionDisplayRange(selectionRange, paragraphSentences, lines)
+    // Emphasis is translated from original paragraph offsets into the one-sentence-per-line view.
+    // The characters themselves are never changed, so a highlight or quote still lands on the
+    // same character the TTS sentence index addresses.
+    val displayInline = remember(lines, inlineSpans) {
+        inlineSpans.mapNotNull { span ->
+            lines.displayRange(span.start, span.endExclusive)?.let { it to span.emphasis }
+        }
+    }
+
+    fun publishActiveSentenceLayout(
+        layout: TextLayoutResult?,
+        coordinates: LayoutCoordinates?,
+        itemCoords: LayoutCoordinates?
+    ) {
+        val range = activeRange ?: return
+        val result = layout ?: return
+        val coords = coordinates ?: return
+        val item = itemCoords ?: return
+        if (result.lineCount <= 0) return
+        activeSentenceGeometry.publish(
+            activeSentenceIndex,
+            coords,
+            item,
+            result,
+            range,
+            lines.length
+        )
+        // The restored-position reveal still needs one concrete measurement, and only until it
+        // has fired once. Skipping the allocation afterwards keeps scroll frames clean.
+        if (latestNeedsActiveSentenceMeasure) {
+            activeSentenceGeometry.measure(activeSentenceIndex)?.let { measured ->
+                latestActiveSentenceLayout(measured.top, measured.bottom)
+            }
+        }
+    }
+
+    // Block quotes keep their own row and their own accent. The accent is painted behind the
+    // paragraph rather than placed beside it, which is what makes it reliable: a sibling Box with
+    // fillMaxHeight() inside a lazy item measures against an unbounded max height, so fillMaxHeight
+    // is a no-op and the empty bar collapses to 0dp. drawBehind has no layout at all, so the bar
+    // is exactly the height Compose gave this paragraph, in the same frame, with no extra pass.
+    // It is drawn before the start padding, so it sits in the gutter and the text is untouched.
+    // Resolved once per density change, not per frame: the bar metrics are constants in dp.
+    val quoteDensity = LocalDensity.current
+    val quoteBarWidth = with(quoteDensity) { QuoteBar.widthPx(density) }
+    val quoteBarCorner = with(quoteDensity) { QuoteBar.cornerRadiusPx(density) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (style == ParagraphStyle.BLOCKQUOTE) {
+                    Modifier.drawBehind {
+                        // The draw scope reports the exact size Compose laid this paragraph out
+                        // at, so the bar can never disagree with the text beside it. Read through
+                        // `this` because a bare `size` here resolves to the Size companion.
+                        val barHeight = this.size.height
+                        drawRoundRect(
+                            color = quoteAccent,
+                            topLeft = Offset.Zero,
+                            size = Size(quoteBarWidth, barHeight),
+                            cornerRadius = CornerRadius(quoteBarCorner)
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (style == ParagraphStyle.BLOCKQUOTE) Modifier.padding(start = QuoteBar.INDENT_DP.dp) else Modifier)
+                .onGloballyPositioned { coordinates ->
+                    itemCoordinates = coordinates
+                    publishActiveSentenceLayout(textLayout, textCoordinates, coordinates)
+                }
+        ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                // Paragraph gap scales with the type size. With one sentence per line a paragraph
+                // is a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and
+                // read as a hole at 16sp. 0.26 of the type size is the same 6dp the page has
+                // always used at the default size. A caption hugs the illustration above it with
+                // a much smaller top gap, but keeps the ordinary gap below.
+                .padding(
+                    top = (
+                        fontSizeSansScale * if (isCaption) {
+                            IllustrationPalette.CAPTION_TOP_SPACE_SCALE
+                        } else {
+                            IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE
+                        }
+                        ).dp,
+                    bottom = (fontSizeSansScale * IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE).dp
+                )
+                // Keyed on the line layout only: unrelated reader state must not restart every
+                // visible paragraph's gesture detector during a fling.
+                .pointerInput(lines) {
+                    detectTapGestures(
+                        onTap = { position ->
+                            hapticView.performHaptic(HapticStyle.Light)
+                            // In quote mode a tap is a sentence selection operation. Outside it,
+                            // the tap toggles the reader chrome as before.
+                            if (quoteModeState.value) {
+                                latestSentenceTap(globalSentenceAt(position))
+                            } else {
+                                latestSingleTap()
+                            }
+                        },
+                        onDoubleTap = { position ->
+                            hapticView.performHaptic(HapticStyle.Light)
+                            latestDoubleTap(globalSentenceAt(position))
+                        },
+                        onLongPress = { position ->
+                            val global = globalSentenceAt(position)
+                            if (global >= 0) {
+                                hapticView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                latestSentenceLongPress(global)
+                            }
+                        }
+                    )
+                }
+        ) {
+            // TTS highlight first, then the selection overlay on top of it. Both are addressed in
+            // the display string, which is the text Compose actually lays out.
+            val displayText = remember(
+                lines,
+                displayInline,
+                activeRange,
+                selectionDisplayRange,
+                highlights
+            ) {
+                buildParagraphText(
+                    paragraph = lines.text,
+                    inline = displayInline,
+                    activeRange = activeRange,
+                    selection = selectionDisplayRange,
+                    highlights = highlights
+                )
+            }
+            Text(
+                displayText,
+                color = paragraphInk,
+                fontSize = size,
+                lineHeight = lineHeight,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                style = TextStyle(textIndent = TextIndent(firstLine = 0.sp, restLine = hangingIndent)),
+                onTextLayout = {
+                    textLayout = it
+                    publishActiveSentenceLayout(it, textCoordinates, itemCoordinates)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coordinates ->
+                        textCoordinates = coordinates
+                        publishActiveSentenceLayout(textLayout, coordinates, itemCoordinates)
+                    }
+            )
+        }
+        }
+    }
+}
+
+/** Longest an illustration may be drawn inside the reading flow, so a tall plate cannot fill the page. */
+private val InlineImageMaxHeight = 460.dp
+
+/**
+ * One illustration in the reading flow.
+ *
+ * The bitmap is decoded off the main thread at the width it will actually be drawn at, and the
+ * space is reserved before it arrives so the page does not jump under the reader's eye while an
+ * image loads. Tapping opens the full-screen viewer; the tap is consumed here so it never also
+ * toggles the reader chrome.
+ */
+@Composable
+@Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
+private fun InlineBookImage(
+    image: BookImage,
+    onOpen: (BookImage) -> Unit
+) {
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val targetWidthPx = remember(configuration.screenWidthDp, density) {
+        with(density) { configuration.screenWidthDp.dp.toPx() }.toInt().coerceAtLeast(1)
+    }
+    val bitmap by produceState(
+        initialValue = InlineImageLoader.cached(image.path, targetWidthPx),
+        image.path,
+        targetWidthPx
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetWidthPx) }
+        }
+    }
+    // Opaque photographs sit directly on the true-black page. Only artwork with an alpha channel
+    // gets the warm wash, because dark line art would otherwise disappear into the black.
+    val backdrop = IllustrationPalette.backdropArgb(image.hasTransparency)?.let { Color(it.toInt()) }
+    val backdropModifier = if (backdrop != null) Modifier.background(backdrop) else Modifier
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // One bounded calculation, shared with the JVM tests, so a lazy row never collapses to
+        // zero height while the bitmap is still decoding.
+        val (widthDp, heightDp) = ImageSampling.fitWithin(
+            ratio = image.aspectRatio,
+            maxWidth = maxWidth.value,
+            maxHeight = InlineImageMaxHeight.value
+        )
+        val width = widthDp.dp
+        val height = heightDp.dp
+        val current = bitmap
+        val illustrationStyle = Modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(10.dp))
+            .then(backdropModifier)
+        if (current != null) {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = image.alt.ifBlank { "Illustration" },
+                contentScale = ContentScale.Fit,
+                modifier = illustrationStyle.pointerInput(image.path) {
+                    detectTapGestures(onTap = { onOpen(image) })
+                }
+            )
+        } else {
+            Box(illustrationStyle)
+        }
+    }
+}
+
+/**
+ * Fullscreen illustration viewer.
+ *
+ * One `pointerInput` owns every gesture in this dialog. The old stack stacked Telephoto's
+ * `zoomable()` on top of `FlickToDismiss` and a tap clickable; on a real phone the first finger
+ * was claimed by the outer detector before the second arrived, so the first pinch did nothing and
+ * the second one worked. Here a single `awaitEachGesture` loop follows whichever pointers are
+ * actually down, so a staggered second finger joins the same gesture 30-200 ms later.
+ *
+ * The modifier is keyed on the image path only. Scale and pan are `MutableState` values read
+ * inside the coroutine, so writing a zoom frame cannot restart the gesture that produced it.
+ * All clamping and centroid maths lives in [ImageViewerMath] and runs on primitives, which keeps
+ * the loop allocation-free at 120 Hz and lets the first-frame bounds bug be tested on the JVM.
+ */
 @Composable
 @Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
 private fun ImageViewerDialog(image: BookImage, onDismiss: () -> Unit) {
@@ -1723,6 +2951,105 @@ private class ViewerTapState {
     var y = 0f
 }
 
+/** Scroll only as far as needed to place the restored sentence inside the readable viewport. */
+private suspend fun revealSentence(
+    listState: LazyListState,
+    viewport: SentenceViewport,
+    sentenceTop: Float,
+    sentenceBottom: Float,
+    focusTop: Float
+) {
+    val delta = sentenceScrollDelta(
+        box = SentenceBox(sentenceTop, sentenceBottom),
+        viewport = viewport,
+        focusTop = focusTop
+    )
+    if (delta != 0f) listState.scrollBy(delta)
+}
+
+/**
+ * Display range of the selected global sentences inside one paragraph.
+ *
+ * [selection] is in global sentence indexes; [sentences] lists this paragraph's global index and
+ * original character range. Only whole sentences are painted, so the highlight always starts at
+ * the left edge of a line and ends at the edge of another. Returns null when none of the selected
+ * sentences belongs to this paragraph.
+ */
+internal fun resolveSelectionDisplayRange(
+    selection: IntRange?,
+    sentences: List<Pair<Int, IntRange>>,
+    lines: SentenceLineLayout
+): IntRange? {
+    if (selection == null || selection.isEmpty()) return null
+    var from = Int.MAX_VALUE
+    var toExclusive = -1
+    for ((global, original) in sentences) {
+        if (global !in selection) continue
+        val display = lines.displayRange(original.first, original.last + 1) ?: continue
+        if (display.first < from) from = display.first
+        if (display.last + 1 > toExclusive) toExclusive = display.last + 1
+    }
+    return if (toExclusive > from) from until toExclusive else null
+}
+
+/**
+ * Builds one paragraph's styled text.
+ *
+ * Three independent layers, applied in order so the later one wins:
+ *  1. inline emphasis from the source EPUB, as display-space character ranges;
+ *  2. the TTS highlight for the sentence currently being spoken;
+ *  3. the quote highlight for whole sentences selected by long-press and taps.
+ *
+ * The two highlight layers come from [ReaderHighlights], resolved once for the paper in use. Their
+ * spans merge over the emphasis spans without replacing font style or weight, so a spoken italic
+ * word stays italic.
+ */
+private fun buildParagraphText(
+    paragraph: String,
+    inline: List<Pair<IntRange, InlineEmphasis>>,
+    activeRange: IntRange?,
+    selection: IntRange?,
+    highlights: ReaderHighlights
+) = buildAnnotatedString {
+    append(paragraph)
+
+    inline.forEach { (range, emphasis) ->
+        val from = range.first.coerceIn(0, paragraph.length)
+        val to = (range.last + 1).coerceIn(from, paragraph.length)
+        if (to > from) {
+            addStyle(
+                when (emphasis) {
+                    InlineEmphasis.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                    InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                },
+                from,
+                to
+            )
+        }
+    }
+
+    if (activeRange != null && activeRange.first >= 0 && activeRange.last < paragraph.length) {
+        // Always paint the whole active sentence so next/previous sentence movement is clean.
+        addStyle(
+            SpanStyle(color = highlights.activeInk, background = highlights.active),
+            activeRange.first,
+            activeRange.last + 1
+        )
+    }
+
+    if (selection != null) {
+        val from = selection.first.coerceIn(0, paragraph.length)
+        val to = (selection.last + 1).coerceIn(0, paragraph.length)
+        if (to > from) {
+            addStyle(
+                SpanStyle(background = highlights.selection, color = highlights.selectionInk),
+                from,
+                to
+            )
+        }
+    }
+}
+
 // ---- Top header -----------------------------------------------------------------
 
 /**
@@ -1744,10 +3071,9 @@ private val MarqueeVelocity = 30.dp
 @Composable
 private fun TopBar(
     book: Book,
-    lightPaper: Boolean,
-    chapterCount: Int,
-    chapterTitle: String,
-    progressPct: Int,
+    settings: ReaderSettings,
+    progressState: State<id.gerry.gbook.ReadingProgress>,
+    chapterLabels: List<String>,
     chromeBg: Color,
     chromeInsets: ChromeSafeInsets,
     onBack: () -> Unit,
@@ -1758,9 +3084,23 @@ private fun TopBar(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val fg = if (lightPaper) Color(0xFF17171A) else GBookColors.ReaderInk
-    val sub = if (lightPaper) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
+    val fg = if (settings.highContrast) Color(0xFF17171A) else GBookColors.ReaderInk
+    val sub = if (settings.highContrast) Color(0xFF4A4A55) else Color(0xFFB8AEBF)
     val accent = GBookColors.ReaderAccent
+    // Derived inside the top bar: scrolling recomposes only the two small Texts whose displayed
+    // value actually changed, never the reader body or the LazyColumn.
+    val progressPct by remember(progressState) {
+        derivedStateOf { progressState.value.percent }
+    }
+    val chapterCount by remember(progressState) {
+        derivedStateOf { progressState.value.chapterCount }
+    }
+    val chapterTitle by remember(progressState, chapterLabels) {
+        derivedStateOf {
+            val progress = progressState.value
+            chapterLabels.getOrElse(progress.chapterIndex) { progress.chapterTitle }
+        }
+    }
 
     Surface(color = chromeBg, modifier = modifier.fillMaxWidth()) {
         Row(
@@ -1911,6 +3251,61 @@ private fun FloatingBottomCapsule(
     }
 }
 
+/** Floating Copy / Share / Cancel controls shown while a passage is highlighted. */
+@Composable
+private fun SelectionToolbar(
+    accent: Color,
+    chromeInsets: ChromeSafeInsets,
+    selectedWordCount: Int,
+    fitLabel: String,
+    hasSelection: Boolean,
+    onShare: () -> Unit,
+    onCopy: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FloatingBottomCapsule(accent, chromeInsets, modifier) {
+        TextButton(onClick = rememberHapticAction(HapticStyle.Light, onCancel)) {
+            Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(
+            // statusLabel already reports "N words · Fits on 1 card" with the exact count used
+            // by the share cards, so the pill never computes a second, divergent count.
+            text = if (hasSelection && fitLabel.isNotBlank()) {
+                fitLabel
+            } else if (hasSelection) {
+                "$selectedWordCount ${if (selectedWordCount == 1) "word" else "words"}"
+            } else {
+                "Tap a sentence"
+            },
+            color = accent,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = rememberHapticAction(HapticStyle.Light, onCopy),
+            enabled = hasSelection
+        ) {
+            Text(
+                "Copy",
+                color = if (hasSelection) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            )
+        }
+        TextButton(
+            onClick = rememberHapticAction(HapticStyle.Medium, onShare),
+            enabled = hasSelection
+        ) {
+            Text(
+                "Share",
+                color = if (hasSelection) accent else accent.copy(alpha = 0.4f)
+            )
+        }
+    }
+}
+
 /** Floating TTS transport: previous sentence, play or pause, next sentence. */
 @Composable
 private fun PlayerBar(
@@ -1981,7 +3376,6 @@ private fun SettingsDialog(
     var textSizeTick by remember { mutableStateOf((pendingSettings.textSizeSp * 4f).toInt()) }
     var fontWeightTick by remember { mutableStateOf((pendingSettings.fontWeight * 4f).toInt()) }
     var spacingTick by remember { mutableStateOf((pendingSettings.lineSpacing * 4f).toInt()) }
-    var marginTick by remember { mutableStateOf((pendingSettings.sideMarginDp * 2f).toInt()) }
     var speechRateTick by remember { mutableStateOf((pendingTts.rate * 4f).toInt()) }
     var speechPitchTick by remember { mutableStateOf((pendingTts.pitch * 4f).toInt()) }
     var selectedTab by remember { mutableStateOf(SettingsTab.Page) }
@@ -2092,17 +3486,6 @@ private fun SettingsDialog(
                                     steps = 7
                                 )
 
-                                SettingSliderLabel("Side margin", "${pendingSettings.sideMarginDp.quarterLabel()} dp")
-                                Slider(
-                                    value = pendingSettings.sideMarginDp,
-                                    onValueChange = {
-                                        tickIfChanged((it * 2f).toInt(), marginTick) { next -> marginTick = next }
-                                        pendingSettings = pendingSettings.withSideMargin(it)
-                                    },
-                                    valueRange = 8f..48f,
-                                    steps = 19
-                                )
-
                                 SettingSwitchRow(
                                     label = "Serif font",
                                     checked = pendingSettings.serif,
@@ -2114,26 +3497,9 @@ private fun SettingsDialog(
                                     onCheckedChange = { pendingSettings = pendingSettings.copy(centered = it) }
                                 )
                                 SettingSwitchRow(
-                                    label = "Sepia paper",
-                                    checked = pendingSettings.sepia && !pendingSettings.highContrast,
-                                    onCheckedChange = { on ->
-                                        pendingSettings = if (on) {
-                                            pendingSettings.copy(sepia = true, highContrast = false)
-                                        } else {
-                                            pendingSettings.copy(sepia = false)
-                                        }
-                                    }
-                                )
-                                SettingSwitchRow(
                                     label = "High contrast paper",
                                     checked = pendingSettings.highContrast,
-                                    onCheckedChange = { on ->
-                                        pendingSettings = if (on) {
-                                            pendingSettings.copy(highContrast = true, sepia = false)
-                                        } else {
-                                            pendingSettings.copy(highContrast = false)
-                                        }
-                                    }
+                                    onCheckedChange = { pendingSettings = pendingSettings.copy(highContrast = it) }
                                 )
                             }
 
@@ -2352,6 +3718,17 @@ private fun SettingSwitchRow(
     }
 }
 
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.primary,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+    )
+}
+
 // ---- Chapter picker -------------------------------------------------------------
 @Composable
 private fun ChaptersDialog(
@@ -2407,3 +3784,4 @@ private fun ChaptersDialog(
         confirmButton = { TextButton(onClick = rememberLightHapticAction(onDismiss)) { Text("Close") } }
     )
 }
+

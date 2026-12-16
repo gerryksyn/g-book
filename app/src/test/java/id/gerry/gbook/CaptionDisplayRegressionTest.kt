@@ -1,8 +1,7 @@
 package id.gerry.gbook
 
+import id.gerry.gbook.ui.reader.SentenceLineLayout
 import id.gerry.gbook.ui.reader.TextSentences
-import id.gerry.gbook.ui.reader.buildReaderSections
-import id.gerry.gbook.ui.reader.buildSectionContents
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,15 +27,6 @@ class CaptionDisplayRegressionTest {
     """.trimIndent()
 
     private val expectedCaption = "9. Poster dramatizing the prisoners, 1910."
-
-    private fun displayOf(
-        paragraphs: List<String>,
-        semantics: BookSemantics,
-        index: Int
-    ): String {
-        val sections = listOf(id.gerry.gbook.ui.reader.ReaderSection(0, index, index + 1))
-        return buildSectionContents(paragraphs, semantics, sections).single().text
-    }
 
     @Test
     fun theWholePipelineStoresOneCaptionWithItsImageAboveIt() {
@@ -73,10 +63,9 @@ class CaptionDisplayRegressionTest {
         val sentences = TextSentences.ranges(caption)
         assertEquals(1, sentences.size)
         assertEquals(expectedCaption, caption.substring(sentences.single()))
-        val semantics = result.annotation.semanticsMatching(result.document.paragraphs.joinToString("\n\n"))
-        val display = displayOf(result.document.paragraphs, semantics, 1)
-        assertEquals(expectedCaption, display)
-        assertTrue("no line break may remain inside the caption", '\n' !in display)
+        val display = SentenceLineLayout.of(caption, sentences)
+        assertEquals(expectedCaption, display.text)
+        assertTrue("no line break may remain inside the caption", '\n' !in display.text)
     }
 
     @Test
@@ -96,11 +85,10 @@ class CaptionDisplayRegressionTest {
         )
         assertEquals(0, result.document.images[0].anchor)
         assertEquals(1, result.document.images[1].anchor)
-        val semantics = result.annotation.semanticsMatching(result.document.paragraphs.joinToString("\n\n"))
-        result.document.paragraphs.forEachIndexed { index, paragraph ->
+        result.document.paragraphs.forEach { paragraph ->
             val sentences = TextSentences.ranges(paragraph)
             assertEquals(1, sentences.size)
-            assertEquals(paragraph, displayOf(result.document.paragraphs, semantics, index))
+            assertEquals(paragraph, SentenceLineLayout.of(paragraph, sentences).text)
         }
     }
 }

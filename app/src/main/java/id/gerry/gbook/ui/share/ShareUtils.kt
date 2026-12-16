@@ -29,6 +29,8 @@ import id.gerry.gbook.snapRating
 import id.gerry.gbook.ui.theme.RatingStarEmptyArgb
 import id.gerry.gbook.ui.theme.RatingStarGoldArgb
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -300,17 +302,16 @@ internal fun renderStoryPreviewBitmap(
     progress: ReadingProgress,
     plan: ShareCardPlan? = null,
     slide: ShareSlide? = null,
-    scale: Float = 0.5f,
-    kind: StoryCardKind? = null
+    scale: Float = 0.5f
 ): Bitmap? = runCatching {
-    val cardKind = kind ?: when {
+    val kind = when {
         !bookIsComplete(book, progress) -> StoryCardKind.Progress
         else -> StoryCardKind.Finished
     }
     val cover = CoverImageLoader.load(book.coverPath, HERO_COVER_TARGET_PX)
     val full = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
     try {
-        drawStoryCanvas(context, Canvas(full), book, cardKind, progress, plan, slide, cover)
+        drawStoryCanvas(context, Canvas(full), book, kind, progress, plan, slide, cover)
         val targetW = (WIDTH * scale).toInt().coerceAtLeast(1)
         val targetH = (HEIGHT * scale).toInt().coerceAtLeast(1)
         Bitmap.createScaledBitmap(full, targetW, targetH, true)
@@ -319,8 +320,11 @@ internal fun renderStoryPreviewBitmap(
     }
 }.getOrNull()
 
-internal fun shareProgress(context: Context, book: Book, review: String? = null) {
-    val files = renderReviewCards(context, book, review)
+internal suspend fun shareProgress(context: Context, book: Book, review: String? = null) {
+    // Bitmap drawing and PNG compression are heavy enough to drop frames if run on Main, and a
+    // long paginated review renders several 1080x1920 cards. Render on the default pool, then
+    // dispatch the chooser back on Main.
+    val files = withContext(Dispatchers.Default) { renderReviewCards(context, book, review) }
     if (files.isEmpty()) return
     val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
     val shareText = if (review != null && review.isNotBlank()) {
@@ -403,7 +407,7 @@ internal fun renderQuoteCards(
 }
 
 /** Generates the quote cards and opens Android's native share picker with all of them. */
-internal fun shareQuote(
+internal suspend fun shareQuote(
     context: Context,
     book: Book,
     quote: String,
@@ -411,7 +415,9 @@ internal fun shareQuote(
     paragraphCount: Int
 ) {
     if (quote.isBlank()) return
-    val files = renderQuoteCards(context, book, quote, paragraph, paragraphCount)
+    val files = withContext(Dispatchers.Default) {
+        renderQuoteCards(context, book, quote, paragraph, paragraphCount)
+    }
     if (files.isEmpty()) return
     val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
     dispatchShare(

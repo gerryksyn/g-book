@@ -1,7 +1,7 @@
 package id.gerry.gbook
 
-import id.gerry.gbook.ui.reader.buildReaderSections
-import id.gerry.gbook.ui.reader.buildSectionContents
+import id.gerry.gbook.ui.reader.SentenceLineLayout
+import id.gerry.gbook.ui.reader.TextSentences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,19 +86,19 @@ class EpubSemanticsTest {
     }
 
     @Test
-    fun emphasisSpansLandOnTheExactSectionText() {
-        val annotated = EpubText.annotated(bookHtml)
-        val paragraphs = splitParagraphs(annotated.text)
-        val semantics = annotated.semanticsFor(paragraphRanges(annotated.text))
-        val sections = listOf(id.gerry.gbook.ui.reader.ReaderSection(0, 6, 7))
-        val content = buildSectionContents(paragraphs, semantics, sections).single()
-        val span = content.emphasis.first()
+    fun spansSurviveTheOneSentencePerLineDisplayMapping() {
+        val paragraphs = EpubText.annotated(bookHtml).semanticParagraphs()
+        val original = paragraphs[6].text
+        val sentenceRanges = TextSentences.ranges(original)
+        val layout = SentenceLineLayout.of(original, sentenceRanges)
+        val span = paragraphs[6].spans.first()
 
-        assertEquals("bold", content.text.substring(span.start, span.endExclusive))
+        val display = layout.displayRange(span.start, span.endExclusive)
+        assertTrue(display != null)
+        assertEquals("bold", layout.text.substring(display!!.first, display.last + 1))
         // TTS still addresses the untouched original characters, not the display string.
-        val original = paragraphs[6]
-        val originalSpan = semantics.spansAt(6).first()
-        assertEquals("bold", original.substring(originalSpan.start, originalSpan.endExclusive))
+        assertEquals("bold", original.substring(span.start, span.endExclusive))
+        assertEquals(original.length, layout.originalOffset(layout.length))
     }
 
     @Test

@@ -62,17 +62,57 @@ internal class ReadingWeights private constructor(
         fun encode(weights: ReadingWeights): String =
             weights.counts.joinToString(",")
 
+        /**
+         * Decodes a saved weight string once per (string instance, paragraph count).
+         *
+         * The reader recomputes progress on every scroll frame, and progress needs these weights.
+         * Splitting a several-thousand-entry CSV and allocating two arrays on each of those frames
+         * was a measurable 120 Hz cost. [Book] copies keep the same String reference, so identity
+         * is a safe, O(1) cache key; a changed value or a different book misses and recomputes.
+         */
+        private class DecodeKey(val encoded: String, val paragraphCount: Int) {
+            override fun equals(other: Any?): Boolean =
+                other is DecodeKey && encoded === other.encoded && paragraphCount == other.paragraphCount
+
+            override fun hashCode(): Int = 31 * System.identityHashCode(encoded) + paragraphCount
+        }
+
+        private val decodeCache = object : java.util.LinkedHashMap<DecodeKey, Any>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DecodeKey, Any>): Boolean =
+                size > 8
+        }
+
         /** Returns null for legacy or corrupt values; the caller then falls back safely. */
         fun decode(encoded: String?, paragraphCount: Int): ReadingWeights? {
             if (encoded.isNullOrBlank() || paragraphCount <= 0) return null
-            val parts = encoded.split(',')
-            if (parts.size != paragraphCount) return null
-            val values = IntArray(paragraphCount)
-            for (index in parts.indices) {
-                values[index] = parts[index].trim().toIntOrNull()?.coerceAtLeast(0) ?: return null
+            val key = DecodeKey(encoded, paragraphCount)
+            synchronized(decodeCache) {
+                decodeCache[key]?.let { return it as? ReadingWeights }
             }
-            return fromCounts(values)
+            val parts = encoded.split(',')
+            val decoded = if (parts.size != paragraphCount) {
+                null
+            } else {
+                val values = IntArray(paragraphCount)
+                var valid = true
+                for (index in parts.indices) {
+                    val value = parts[index].trim().toIntOrNull()
+                    if (value == null) {
+                        valid = false
+                        break
+                    }
+                    values[index] = value.coerceAtLeast(0)
+                }
+                if (valid) fromCounts(values) else null
+            }
+            synchronized(decodeCache) {
+                decodeCache[key] = decoded ?: INVALID
+            }
+            return decoded
         }
+
+        /** Sentinel so a corrupt weight string is not re-parsed on every frame either. */
+        private val INVALID = Any()
     }
 }
 

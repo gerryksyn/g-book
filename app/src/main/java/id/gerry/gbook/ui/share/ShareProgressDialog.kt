@@ -15,6 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import id.gerry.gbook.Book
 import id.gerry.gbook.ui.rememberLightHapticAction
 import id.gerry.gbook.ui.theme.GBookDialog
+import kotlinx.coroutines.launch
 
 /**
  * Dialog that previews the generated social-media share card for one book. The graphic is
@@ -35,6 +37,7 @@ internal fun ShareProgressDialog(context: Context, book: Book, onDismiss: () -> 
     // The activity already holds the latest book; a fresh store read here could race with
     // SharedPreferences.apply() and show an older percentage than the library tile that was tapped.
     val source = book
+    val scope = rememberCoroutineScope()
     GBookDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -63,8 +66,12 @@ internal fun ShareProgressDialog(context: Context, book: Book, onDismiss: () -> 
         confirmButton = {
             TextButton(
                 onClick = rememberLightHapticAction {
-                    onDismiss()
-                    shareProgress(context, source)
+                    // Keep the dialog (and its composition scope) alive while the card renders
+                    // off the main thread, then dismiss as the share sheet opens.
+                    scope.launch {
+                        shareProgress(context, source)
+                        onDismiss()
+                    }
                 }
             ) { Text("Share…", color = MaterialTheme.colorScheme.primary) }
         },

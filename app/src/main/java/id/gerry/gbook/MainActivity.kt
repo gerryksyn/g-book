@@ -404,7 +404,7 @@ private fun AppHost(
                     rating = rating
                 )
                 persist(books.map { if (it.id == target.id) updated else it })
-                shareProgress(activity, updated, review)
+                archiveScope.launch { shareProgress(activity, updated, review) }
             }
         )
     }
@@ -609,7 +609,7 @@ private fun AppHost(
                                                 // Finished books: show the review dialog before sharing.
                                                 reviewShareTarget = book
                                             } else {
-                                                shareProgress(activity, book)
+                                                archiveScope.launch { shareProgress(activity, book) }
                                             }
                                         }
                                     )

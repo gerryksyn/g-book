@@ -10,12 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Binder
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -97,6 +95,15 @@ class ReaderPlaybackService : Service() {
     private var sessionStartMs = 0L
     /** Discards background persistence results that a newer sentence has already superseded. */
     private var persistToken = 0L
+    /** A Play tap that arrived before the book finished loading; honoured as soon as it is ready. */
+    private var pendingPlayOnLoad = false
+    /** One foreground notification build at a time; never built on the Main thread. */
+    private var foregroundPending = false
+    /** Wall clock of the last Play tap, for the boot-to-audio measurement in logcat. */
+    private var lastPlayTapMs = 0L
+
+    /** Kept next to the tag so every TTS timing line uses the same filter. */
+    private val ttsLogTag = "GBookTts"
 
     inner class LocalBinder : Binder() {
         fun service(): ReaderPlaybackService = this@ReaderPlaybackService
@@ -106,6 +113,10 @@ class ReaderPlaybackService : Service() {
         super.onCreate()
         store = GBookStore(applicationContext)
         engine = TtsEngine(applicationContext)
+        // Bind the system TTS service now, on the engine's own thread. Nothing here requests
+        // audio focus, starts the foreground notification or mutates playback state; the first
+        // Play tap only has to enqueue SPEAK instead of waiting for a 1-3 s cold bind.
+        engine.prefetch()
         background.execute {
             val saved = runCatching { store.ttsSettings() }.getOrNull()
             handler.post {
@@ -114,7 +125,17 @@ class ReaderPlaybackService : Service() {
         }
         engine.listener = object : TtsEngine.Listener {
             override fun onSpeechStart() {
-                if (sessionStartMs == 0L) sessionStartMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                if (sessionStartMs == 0L) sessionStartMs = now
+                // Measured on a real device with: adb logcat -s GBookTts. PlayTap is written on
+                // Main at the tap; onStart arrives from the engine's utterance callback via Main.
+                if (lastPlayTapMs > 0L) {
+                    android.util.Log.d(
+                        ttsLogTag,
+                        "onStart +${now - lastPlayTapMs}ms after PlayTap"
+                    )
+                    lastPlayTapMs = 0L
+                }
                 setSpeaking(true)
             }
 
@@ -134,8 +155,10 @@ class ReaderPlaybackService : Service() {
             }
 
             override fun onReadyChanged(ready: Boolean) {
+                // Foreground setup never waits for this callback: a slow system engine could take
+                // longer than Android's 5s foreground-service window. The ready flag only changes
+                // the player's enabled state; the engine already owns the queued first utterance.
                 publishState(Companion.state.value.speaking)
-                if (ready) pendingSentenceUntilReady?.let { speakSentence(it) }
             }
         }
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
@@ -214,6 +237,10 @@ class ReaderPlaybackService : Service() {
                 publishState(false)
                 updateMediaSession(false)
                 afterLoad?.invoke()
+                if (pendingPlayOnLoad) {
+                    pendingPlayOnLoad = false
+                    speakSentence(activeSentence.coerceAtLeast(0))
+                }
             }
         }
     }
@@ -225,7 +252,17 @@ class ReaderPlaybackService : Service() {
 
     fun playPause() {
         if (!taps.allowTap("playPause")) return
-        if (Companion.state.value.speaking) pause() else speakSentence(activeSentence.coerceAtLeast(0))
+        if (Companion.state.value.speaking) {
+            pause()
+            return
+        }
+        if (book == null || sentenceIndex.size == 0) {
+            // The reader binds this service before its background book read has finished. A tap
+            // in that window used to be silently dropped and felt like a long dead pause.
+            pendingPlayOnLoad = true
+            return
+        }
+        speakSentence(activeSentence.coerceAtLeast(0))
     }
 
     fun pause() = stopPlayback(clearSentence = false)
@@ -269,19 +306,47 @@ class ReaderPlaybackService : Service() {
         val sentence = sentenceIndex.sentences[safe]
         val sourceBook = book ?: return
         activeSentence = safe
+        activeUtteranceId = "${++utteranceGeneration}:$safe"
+        lastPlayTapMs = System.currentTimeMillis()
+        android.util.Log.d(ttsLogTag, "PlayTap sentence=$safe ready=${engine.ready}")
+        // Enqueue synthesis FIRST. Persisting a cursor, publishing state, building RemoteViews
+        // and talking to the MediaSession are all bookkeeping; none of them may sit between the
+        // Play tap and tts.speak(). The engine owns the first utterance when it is still binding.
+        engine.speak(sentence.text, activeUtteranceId!!)
+        pendingSentenceUntilReady = null
         persistActivePosition(sourceBook, sentence)
         publishState(engine.ready)
         updateMediaSession(engine.ready)
-        if (!engine.ready) {
-            pendingSentenceUntilReady = safe
-            return
+        // The foreground service starts on this Play tap, independently of engine readiness and
+        // without decoding a cover or inflating RemoteViews on Main.
+        startForegroundForPlayback(sourceBook)
+    }
+
+    /**
+     * Starts (or refreshes) the foreground notification after the tap, off the Main thread.
+     *
+     * A cold engine can take seconds to initialise. Waiting for it before calling startForeground
+     * risks Android killing the service outside its 5s window; building the notification on Main
+     * risks a frame stall right after Play. One background job does the cover lookup and the
+     * RemoteViews inflation, then Main only performs the binder call.
+     */
+    private fun startForegroundForPlayback(source: Book) {
+        if (foregroundPending) return
+        foregroundPending = true
+        background.execute {
+            val cover = cachedCover(source.coverPath)
+                ?: runCatching { loadCoverBitmap(source.coverPath) }.getOrNull()
+            val notification = runCatching { buildNotification(true, cover) }.getOrNull()
+            handler.post {
+                foregroundPending = false
+                if (book?.id != source.id) return@post
+                if (notification != null) {
+                    runCatching { startForeground(NOTIFICATION_ID, notification) }
+                }
+                requestAudioFocus()
+                acquirePlaybackWakeLock()
+            }
         }
-        pendingSentenceUntilReady = null
-        requestAudioFocus()
-        startForeground(NOTIFICATION_ID, buildNotification(true, cachedCover(sourceBook.coverPath)))
-        acquirePlaybackWakeLock()
-        activeUtteranceId = "${++utteranceGeneration}:$safe"
-        engine.speak(sentence.text, activeUtteranceId!!)
     }
 
     private fun cachedCover(path: String?): Bitmap? =
@@ -290,28 +355,19 @@ class ReaderPlaybackService : Service() {
     private fun requestAudioFocus() {
         if (audioFocusHeld) return
         audioFocusHeld = true
+        // minSdk is 26, so the modern audio-focus request is always available.
         runCatching {
-            if (Build.VERSION.SDK_INT >= 26) {
-                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setOnAudioFocusChangeListener(focusListener)
-                    .build()
-                focusRequest = request
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(request)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
-                    focusListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
                 )
-            }
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+            focusRequest = request
+            audioManager.requestAudioFocus(request)
         }
     }
 
@@ -319,11 +375,7 @@ class ReaderPlaybackService : Service() {
         if (!audioFocusHeld) return
         audioFocusHeld = false
         runCatching {
-            if (Build.VERSION.SDK_INT >= 26) {
-                focusRequest?.let { @Suppress("DEPRECATION") audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION") audioManager.abandonAudioFocus(focusListener)
-            }
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         }
         focusRequest = null
     }
@@ -331,6 +383,8 @@ class ReaderPlaybackService : Service() {
     private fun stopPlayback(clearSentence: Boolean) {
         activeUtteranceId = null
         pendingSentenceUntilReady = null
+        pendingPlayOnLoad = false
+        foregroundPending = false
         engine.stop()
         abandonAudioFocus()
         releasePlaybackWakeLock()
@@ -340,7 +394,7 @@ class ReaderPlaybackService : Service() {
         }
         publishState(false)
         updateMediaSession(false)
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_DETACH) else @Suppress("DEPRECATION") stopForeground(false)
+        stopForeground(STOP_FOREGROUND_DETACH)
         val b = book
         if (clearSentence || b == null) stopSelf()
     }
@@ -500,19 +554,20 @@ class ReaderPlaybackService : Service() {
 
     private fun notifyPlayback() {
         val source = book ?: return
-        fun publish(cover: Bitmap?) {
-            if (Companion.state.value.speaking && book?.id == source.id) {
-                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
-                    .notify(NOTIFICATION_ID, buildNotification(true, cover))
-            }
-        }
-        val cached = cachedCover(source.coverPath)
-        if (cached != null) {
-            publish(cached)
-        } else {
-            background.execute {
-                val cover = runCatching { loadCoverBitmap(source.coverPath) }.getOrNull()
-                handler.post { publish(cover) }
+        // RemoteViews inflation is not free. Keep it off Main even when the cover is already
+        // cached, so a sentence transition cannot drop a reader frame.
+        background.execute {
+            val cover = cachedCover(source.coverPath)
+                ?: runCatching { loadCoverBitmap(source.coverPath) }.getOrNull()
+            val notification = runCatching { buildNotification(true, cover) }.getOrNull()
+                ?: return@execute
+            handler.post {
+                if (Companion.state.value.speaking && book?.id == source.id) {
+                    runCatching {
+                        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                            .notify(NOTIFICATION_ID, notification)
+                    }
+                }
             }
         }
     }
@@ -596,11 +651,9 @@ class ReaderPlaybackService : Service() {
         CoverImageLoader.load(path, NOTIFICATION_COVER_TARGET_PX)
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "G-Book playback", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "Reader text-to-speech playback controls"
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(CHANNEL_ID, "G-Book playback", NotificationManager.IMPORTANCE_LOW)
+        channel.description = "Reader text-to-speech playback controls"
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
     }
 
     override fun onDestroy() {

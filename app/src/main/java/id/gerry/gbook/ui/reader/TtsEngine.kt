@@ -64,6 +64,9 @@ internal class TtsEngine(context: Context) {
     private var desiredRate = 1f
     private var desiredPitch = 1f
     private var defaultVoice: Voice? = null
+    /** Queried once at init; every later voice decision is a pure in-memory lookup. */
+    private var cachedVoices: List<Voice>? = null
+    private val configCache = TtsConfigCache()
     private var maxInputLength = TtsPipelineConfig().defaultMaxSpeechInputLength
 
     private var pendingSpeak: Pair<String, String>? = null
@@ -102,13 +105,18 @@ internal class TtsEngine(context: Context) {
     fun prefetch() = enqueue(TtsCommandKind.INIT)
 
     fun selectVoice(name: String?) {
-        desiredVoiceName = name
+        val next = name?.takeIf { it.isNotBlank() }
+        if (desiredVoiceName == next) return
+        desiredVoiceName = next
         enqueue(TtsCommandKind.VOICE)
     }
 
     fun setSpeechParams(rate: Float, pitch: Float) {
-        desiredRate = rate.coerceIn(0.5f, 2f)
-        desiredPitch = pitch.coerceIn(0.5f, 2f)
+        val nextRate = rate.coerceIn(0.5f, 2f)
+        val nextPitch = pitch.coerceIn(0.5f, 2f)
+        if (desiredRate == nextRate && desiredPitch == nextPitch) return
+        desiredRate = nextRate
+        desiredPitch = nextPitch
         enqueue(TtsCommandKind.PARAMS)
     }
 
@@ -183,12 +191,16 @@ internal class TtsEngine(context: Context) {
             initFailedLocked("No usable text-to-speech engine found.")
             return
         }
-        // Voice, language and rate queries are binder calls. They stay on this thread, never Main.
+        // Voice, language and rate queries are binder calls. They stay on this thread, never Main,
+        // and happen once at init rather than on every speak. Caching the voice list here is what
+        // lets the first Play skip a slow voices query before tts.speak().
         runCatching { tts?.language = Locale.ENGLISH }
-        runCatching { defaultVoice = tts?.defaultVoice }
+        defaultVoice = runCatching { tts?.defaultVoice }.getOrNull()
+        cachedVoices = runCatching { tts?.voices?.filterNotNull() }.getOrNull()
         maxInputLength = runCatching { TextToSpeech.getMaxSpeechInputLength() }
             .getOrDefault(TtsPipelineConfig().defaultMaxSpeechInputLength)
         runCatching { tts?.setOnUtteranceProgressListener(progressListener) }
+        configCache.reset()
         pipeline.markInitSucceeded()
         ready = true
         applyDesiredParamsLocked()
@@ -215,21 +227,37 @@ internal class TtsEngine(context: Context) {
         clearUtteranceLocked()
         runCatching { tts?.shutdown() }
         tts = null
+        cachedVoices = null
+        defaultVoice = null
+        configCache.reset()
         notifyReady(false)
         notifyError(reason)
     }
 
     private fun applyDesiredParamsLocked() {
         val engine = tts ?: return
-        val name = desiredVoiceName
-        if (!name.isNullOrBlank()) {
-            val voice = runCatching { engine.voices?.firstOrNull { it?.name == name } }.getOrNull()
-            if (voice != null) runCatching { engine.voice = voice }
-        } else {
-            defaultVoice?.let { runCatching { engine.voice = it } }
+        val voices = cachedVoices.orEmpty()
+        val infos = voices.map { voice ->
+            VoiceInfo(
+                name = voice.name,
+                language = voice.locale?.language.orEmpty(),
+                country = voice.locale?.country.orEmpty(),
+                // getVoices() only reports voices the platform can address; network-backed ones
+                // are filtered by isOfflineReady through networkRequired.
+                networkRequired = voice.isNetworkConnectionRequired,
+                installed = true
+            )
         }
-        runCatching { engine.setSpeechRate(desiredRate) }
-        runCatching { engine.setPitch(desiredPitch) }
+        val chosen = TtsVoicePolicy.preferred(infos, desiredVoiceName, defaultVoice?.name)
+        val chosenName = chosen?.name
+        val plan = configCache.plan(chosenName, desiredRate, desiredPitch)
+        // The chosen Voice came from the cached list, so no second binder lookup is needed here.
+        if (plan.setVoice && chosen != null) {
+            val voice = infos.zip(voices).firstOrNull { (info, _) -> info.name == chosen.name }?.second
+            if (voice != null) runCatching { engine.voice = voice }
+        }
+        if (plan.setRate) runCatching { engine.setSpeechRate(desiredRate) }
+        if (plan.setPitch) runCatching { engine.setPitch(desiredPitch) }
     }
 
     private fun speakLocked(text: String, utteranceId: String) {
@@ -287,6 +315,9 @@ internal class TtsEngine(context: Context) {
         if (failedId == currentChunkId) finishActiveUtteranceLocked()
         runCatching { tts?.shutdown() }
         tts = null
+        cachedVoices = null
+        defaultVoice = null
+        configCache.reset()
         ready = false
         pipeline.markEngineError(reason)
         notifyReady(false)
@@ -357,6 +388,9 @@ internal class TtsEngine(context: Context) {
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null
+        cachedVoices = null
+        defaultVoice = null
+        configCache.reset()
         ready = false
         listener = null
         worker.post { thread.quitSafely() }

@@ -83,9 +83,7 @@ class GBookStore(private val context: Context) : LibraryState {
             lineSpacing = prefs.getFloat("reader_line_spacing", 1.5f).nearestQuarter().coerceIn(1f, 3f),
             serif = prefs.getBoolean("reader_serif", false),
             centered = prefs.getBoolean("reader_centered", false),
-            highContrast = prefs.getBoolean("reader_high_contrast", false),
-            sepia = prefs.getBoolean("reader_sepia", false),
-            sideMarginDp = prefs.getFloat("reader_side_margin", 22f).coerceIn(8f, 48f)
+            highContrast = prefs.getBoolean("reader_high_contrast", false)
         )
 
     fun saveReaderSettings(settings: id.gerry.gbook.ui.reader.model.ReaderSettings) {
@@ -96,8 +94,6 @@ class GBookStore(private val context: Context) : LibraryState {
             .putBoolean("reader_serif", settings.serif)
             .putBoolean("reader_centered", settings.centered)
             .putBoolean("reader_high_contrast", settings.highContrast)
-            .putBoolean("reader_sepia", settings.sepia)
-            .putFloat("reader_side_margin", settings.sideMarginDp.coerceIn(8f, 48f))
             .apply()
     }
 
@@ -609,8 +605,25 @@ class GBookStore(private val context: Context) : LibraryState {
         )
     }
 
-    private fun readBooksLocked(): List<Book> = runCatching {
-        val data = JSONArray(prefs.getString("books", "[]"))
+    // Last parsed library, keyed by the exact SharedPreferences String instance. Preferences
+    // return the same instance until the value is replaced, so identity is an O(1) validity
+    // check. The reader asks for the current book after every debounced scroll stop and on exit;
+    // re-parsing the whole JSON library (including per-image File.exists calls) each time was
+    // main-thread work that belonged to the UI thread only once per real library change.
+    private var cachedRawBooks: String? = null
+    private var cachedBooks: List<Book>? = null
+
+    private fun readBooksLocked(): List<Book> {
+        val raw = prefs.getString("books", "[]") ?: "[]"
+        cachedBooks?.let { hit -> if (cachedRawBooks === raw) return hit }
+        val parsed = parseBooksLocked(raw)
+        cachedRawBooks = raw
+        cachedBooks = parsed
+        return parsed
+    }
+
+    private fun parseBooksLocked(raw: String): List<Book> = runCatching {
+        val data = JSONArray(raw)
         (0 until data.length()).map { i ->
             val o = data.getJSONObject(i)
             val finished = o.optBoolean("finished")
@@ -791,7 +804,8 @@ class GBookStore(private val context: Context) : LibraryState {
                 })
             })
         }
-        val editor = prefs.edit().putString("books", array.toString())
+        val encoded = array.toString()
+        val editor = prefs.edit().putString("books", encoded)
         if (markParserVersion) {
             editor.putInt(PARAGRAPH_PARSER_VERSION, PARAGRAPH_PARSER_VERSION_CURRENT)
         }
@@ -807,8 +821,17 @@ class GBookStore(private val context: Context) : LibraryState {
         if (markNavigationVersion) {
             editor.putInt(EPUB_NAVIGATION_VERSION, EPUB_NAVIGATION_VERSION_CURRENT)
         }
-        return if (synchronous) editor.commit() else {
+        return if (synchronous) {
+            editor.commit().also { ok ->
+                if (ok) {
+                    cachedRawBooks = encoded
+                    cachedBooks = books
+                }
+            }
+        } else {
             editor.apply()
+            cachedRawBooks = encoded
+            cachedBooks = books
             true
         }
     }
