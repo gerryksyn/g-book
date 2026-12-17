@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.5.apk](docs/assets/apk/G-Book-v1.4.5.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.4.6.apk](docs/assets/apk/G-Book-v1.4.6.apk) · 12.1 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -89,7 +89,7 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.5 (versionCode 77) |
+| Version | 1.4.6 (versionCode 78) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
@@ -205,6 +205,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.6**: Fixed a real-device TTS crash in the comfort-zone follower. Large reader text made the top and bottom chrome taller than a short landscape or split-screen window, so the usable viewport became 390 down to -312 and `coerceIn` was called with a minimum greater than its maximum. Insets are now scaled to fit the measured window, and the pure scroll policy collapses non-positive, inverted, NaN or infinite geometry into a safe no-op. A sentence taller than the viewport still aligns its first line to the fixed top anchor, and every dynamic coercion in that path is total. The app-wide audit found the same empty-range pattern in the share-card preview, which is now guarded, and confirmed that other range, indexing, canvas, lifecycle and resource paths were already protected. 525 JVM tests pass with 0 failures and lint reports 0 errors. The signed APK carries CN=Gerry, versionCode 78, and is not debuggable. On an emulator at maximum text size, a synthetic multi-screen sentence played with TTS while its first line stayed under the top bar, rapid Next and Prev taps and short-window resizes produced no crashes or ANRs, and TTS `onStart` landed 2 to 185 ms after the tap. The app is portrait-locked, so a true landscape rotation was not possible; short-window resizes were used instead. Published directly with emulator verification, so a manual phone check is still pending.
 
 **1.4.5**: Quote selection now works by tapping sentences instead of dragging character handles. A long-press selects a whole sentence, later taps extend, trim or close the range, and the reader scrolls natively throughout. The purple wash covers whole lines, and the live word count and card fit come from the same text that Copy and Share export. The old handle geometry, drag controller, gesture-exclusion rects and their tests are removed. The TTS delay was traced to the v1.3.4 Play path: speech waited for engine readiness and then re-ran persistence, state, MediaSession, cover and notification work before synthesis, while initialization repeated voice, rate and pitch binder calls. TTS is now pre-warmed on reader open, the first utterance is enqueued immediately, configuration is cached, offline voices are preferred, and there is no `stop()` before `QUEUE_FLUSH`. Notification work happens off Main. 519 JVM tests pass and lint reports 0 errors. On an emulator, tap to `onStart` was 13 ms on the first Play, 2 to 3 ms on later sentences and at most 177 ms during rapid transport taps, with no crashes or ANRs. The signed APK carries CN=Gerry, versionCode 77, and is not debuggable. Published directly with emulator verification, so a manual phone check is still pending.
 

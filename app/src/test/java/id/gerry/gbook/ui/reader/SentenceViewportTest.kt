@@ -160,4 +160,47 @@ class SentenceViewportTest {
             0f
         )
     }
+
+    @Test
+    fun chromeTallerThanAShortWindowKeepsTheViewportUpright() {
+        // Portrait-derived chrome heights applied to a landscape window at maximum font size.
+        val area = readerSafeArea(
+            viewportTop = 0f,
+            viewportBottom = 390f,
+            topChromePx = 700f,
+            bottomChromePx = 500f,
+            topFallbackPx = 80f,
+            bottomFallbackPx = 96f,
+            chromeGapPx = 16f,
+            focusInsetPx = 12f,
+            contentGapPx = 12f
+        )
+        assertTrue(area.viewport.bottom >= area.viewport.top)
+        assertTrue(area.focusTop.isFinite())
+        assertTrue(area.contentTopPx >= 0f)
+        assertTrue(area.contentBottomPx >= 0f)
+        assertEquals(0f, sentenceScrollDelta(SentenceBox(0f, 900f), area.viewport, area.focusTop), 0f)
+    }
+
+    @Test
+    fun unmeasuredAndNonFiniteWindowsNeverProduceAnInvertedViewport() {
+        listOf(0f, -40f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+            .forEach { broken ->
+                val area = readerSafeArea(
+                    viewportTop = broken,
+                    viewportBottom = broken,
+                    topChromePx = 120f,
+                    bottomChromePx = 100f,
+                    topFallbackPx = 80f,
+                    bottomFallbackPx = 96f,
+                    chromeGapPx = 16f,
+                    focusInsetPx = 12f,
+                    contentGapPx = 12f
+                )
+                assertTrue(area.viewport.bottom >= area.viewport.top)
+                assertTrue(area.focusTop.isFinite())
+                assertTrue(area.contentTopPx >= 0f)
+                assertTrue(area.contentBottomPx >= 0f)
+            }
+    }
 }

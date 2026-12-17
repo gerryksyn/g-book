@@ -29,12 +29,45 @@ internal data class ComfortZoneArea(
     val height: Float get() = viewport.bottom - viewport.top
 }
 
-internal fun comfortZoneArea(viewport: SentenceViewport, anchor: Float): ComfortZoneArea =
-    ComfortZoneArea(
-        viewport = viewport,
-        anchor = anchor.coerceIn(viewport.top, viewport.bottom),
-        comfortBottom = viewport.top + (viewport.bottom - viewport.top) * ComfortZoneBottomFraction
+/**
+ * Resolves the usable area for one decision.
+ *
+ * A viewport can be inverted while the chrome is being measured: the reader subtracts the top
+ * and bottom bars from a short window, and large text makes those bars taller than the window.
+ * Passing that pair straight to `coerceIn` throws on "maximum < minimum", so an unusable or
+ * non-finite viewport collapses to a zero-height area at a finite top. Every caller then sees a
+ * legitimate no-op instead of an exception. A healthy viewport is untouched, including the
+ * existing clipping of an anchor outside its bounds.
+ */
+internal fun comfortZoneArea(viewport: SentenceViewport, anchor: Float): ComfortZoneArea {
+    val top = viewport.top
+    val bottom = viewport.bottom
+    val usable = top.isFinite() && bottom.isFinite() && bottom > top
+    val safeTop = if (top.isFinite()) top else 0f
+    val safeBottom = if (usable) bottom else safeTop
+    val safeViewport = SentenceViewport(safeTop, safeBottom)
+    val safeAnchor = when {
+        !anchor.isFinite() -> safeTop
+        usable -> anchor.coerceIn(safeTop, safeBottom)
+        else -> safeTop
+    }
+    return ComfortZoneArea(
+        viewport = safeViewport,
+        anchor = safeAnchor,
+        comfortBottom = safeTop + (safeBottom - safeTop) * ComfortZoneBottomFraction
     )
+}
+
+/**
+ * Clamp to a range that may be empty, non-finite, or produced by a still-changing layout.
+ * Returns a finite minimum rather than throwing or propagating NaN into scroll offsets.
+ */
+internal fun safeCoerce(value: Float, minimum: Float, maximum: Float): Float {
+    if (!value.isFinite() || !minimum.isFinite() || !maximum.isFinite() || maximum < minimum) {
+        return if (minimum.isFinite()) minimum else 0f
+    }
+    return value.coerceIn(minimum, maximum)
+}
 
 internal enum class ScrollCause {
     NONE,
@@ -71,11 +104,19 @@ internal fun comfortZoneDecision(
     manualHold: Boolean = false
 ): ScrollDecision {
     val sentenceHeight = box.bottom - box.top
-    if (area.height <= 0f || sentenceHeight <= 0f) return ScrollDecision(0f, ScrollCause.NONE)
+    if (!box.top.isFinite() || !box.bottom.isFinite() || !sentenceHeight.isFinite() ||
+        !area.height.isFinite() || area.height <= 0f || sentenceHeight <= 0f
+    ) {
+        return ScrollDecision(0f, ScrollCause.NONE)
+    }
     if (manualHold) return ScrollDecision(0f, ScrollCause.MANUAL_HOLD)
 
+    // A sentence taller than the zone keeps its first line on the fixed top anchor. The
+    // short-sentence branch has a strictly positive range; safeCoerce makes that guarantee
+    // explicit instead of trusting every future caller to have validated the geometry.
     val oversized = sentenceHeight >= area.height
-    val desiredTop = if (oversized) area.anchor else area.anchor.coerceIn(
+    val desiredTop = if (oversized) area.anchor else safeCoerce(
+        area.anchor,
         area.viewport.top,
         area.viewport.bottom - sentenceHeight
     )

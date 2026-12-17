@@ -109,4 +109,60 @@ class ComfortZoneScrollTest {
             ).cause
         )
     }
+
+    @Test
+    fun invertedViewportFromTallChromeNeverThrows() {
+        // Exact reproduction of the v1.4.5 real-device crash: chrome insets exceeded a short
+        // landscape window, so coerceIn was called with min=390 and max=-312.
+        val inverted = SentenceViewport(top = 390f, bottom = -312f)
+        val resolved = comfortZoneArea(inverted, anchor = 420f)
+        assertTrue(resolved.height >= 0f)
+        assertTrue(resolved.anchor.isFinite())
+        assertEquals(
+            0f,
+            comfortZoneDecision(SentenceBox(380f, 2_200f), resolved, force = true).delta,
+            0f
+        )
+        assertEquals(0f, sentenceScrollDelta(SentenceBox(380f, 2_200f), inverted, 420f), 0f)
+    }
+
+    @Test
+    fun aSentenceTallerThanTheEntireViewportAlignsItsFirstLine() {
+        val tiny = SentenceViewport(180f, 400f)
+        val box = SentenceBox(100f, 2_400f)
+        assertEquals(box.top - 180f, sentenceScrollDelta(box, tiny, 180f), 0f)
+        // Once settled, the same oversized sentence does not move again.
+        val settled = box.copy(top = 180f, bottom = 2_480f)
+        assertEquals(0f, sentenceScrollDelta(settled, tiny, 180f), 0f)
+    }
+
+    @Test
+    fun zeroTinyAndNonFiniteGeometryNeverThrowsOrPropagatesNaN() {
+        listOf(0f, 1f, -1f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+            .forEach { broken ->
+                val viewport = SentenceViewport(broken, broken)
+                val resolved = comfortZoneArea(viewport, broken)
+                assertTrue(resolved.anchor.isFinite())
+                assertTrue(resolved.comfortBottom.isFinite())
+                assertEquals(
+                    0f,
+                    comfortZoneDecision(SentenceBox(broken, 140f), resolved).delta,
+                    0f
+                )
+                assertEquals(0f, sentenceScrollDelta(SentenceBox(0f, 140f), viewport, broken), 0f)
+            }
+        val shifted = comfortZoneArea(SentenceViewport(Float.NaN, 900f), 400f)
+        assertTrue(shifted.anchor.isFinite())
+        assertEquals(0f, shifted.anchor, 0f)
+    }
+
+    @Test
+    fun safeCoerceNeverThrowsOnEmptyOrNonFiniteRanges() {
+        assertEquals(5f, safeCoerce(7f, 0f, 5f), 0f)
+        assertEquals(2f, safeCoerce(1f, 2f, 1f), 0f)
+        assertEquals(2f, safeCoerce(3f, 2f, 1f), 0f)
+        assertEquals(0f, safeCoerce(Float.NaN, Float.NaN, 4f), 0f)
+        assertEquals(2f, safeCoerce(Float.NaN, 2f, Float.POSITIVE_INFINITY), 0f)
+        assertTrue(safeCoerce(1f, 0f, Float.NaN).isFinite())
+    }
 }

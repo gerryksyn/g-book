@@ -2144,13 +2144,42 @@ internal fun readerSafeArea(
     focusInsetPx: Float,
     contentGapPx: Float
 ): ReaderSafeArea {
-    val topInset = maxOf(topChromePx + chromeGapPx, topFallbackPx)
-    val bottomInset = maxOf(bottomChromePx + chromeGapPx, bottomFallbackPx)
+    // During rotation, split-screen changes and the first unmeasured frame, the raw window can
+    // be empty, inverted or non-finite. Large text makes the two chrome bars taller than a short
+    // landscape window; subtracting them used to produce a viewport of 390..-312, which threw in
+    // comfortZoneArea(). Scale the two insets to fit instead, so the usable area is never
+    // inverted even before the follower gets a chance to skip the frame.
+    val top = if (viewportTop.isFinite()) viewportTop else 0f
+    val height = if (viewportBottom.isFinite()) (viewportBottom - top).coerceAtLeast(0f) else 0f
+    val gap = if (chromeGapPx.isFinite()) chromeGapPx.coerceAtLeast(0f) else 0f
+    val rawTopInset = maxOf(
+        if (topChromePx.isFinite()) topChromePx.coerceAtLeast(0f) + gap else 0f,
+        if (topFallbackPx.isFinite()) topFallbackPx.coerceAtLeast(0f) else 0f
+    )
+    val rawBottomInset = maxOf(
+        if (bottomChromePx.isFinite()) bottomChromePx.coerceAtLeast(0f) + gap else 0f,
+        if (bottomFallbackPx.isFinite()) bottomFallbackPx.coerceAtLeast(0f) else 0f
+    )
+    val insetTotal = rawTopInset + rawBottomInset
+    val scale = if (insetTotal > 0f && (height <= 0f || insetTotal > height)) {
+        height / insetTotal
+    } else 1f
+    val topInset = rawTopInset * scale
+    val bottomInset = rawBottomInset * scale
+    val safeTop = top + topInset
+    // maxOf/safeCoerce avoid a one-ULP inverted range when the scaled insets exactly fill the
+    // window. Float rounding must never be the difference between a no-op and a crash.
+    val safeBottom = maxOf(safeTop, top + height - bottomInset)
+    val focusInset = if (focusInsetPx.isFinite()) focusInsetPx.coerceAtLeast(0f) else 0f
+    val focusTop = safeCoerce(safeTop + focusInset, safeTop, safeBottom)
+    val contentTop = (topInset + focusInset).coerceAtMost(height)
+    val contentBottom = (bottomInset + if (contentGapPx.isFinite()) contentGapPx.coerceAtLeast(0f) else 0f)
+        .coerceAtMost(height - contentTop)
     return ReaderSafeArea(
-        viewport = SentenceViewport(viewportTop + topInset, viewportBottom - bottomInset),
-        focusTop = viewportTop + topInset + focusInsetPx,
-        contentTopPx = topInset + focusInsetPx,
-        contentBottomPx = bottomInset + contentGapPx
+        viewport = SentenceViewport(safeTop, safeBottom),
+        focusTop = focusTop,
+        contentTopPx = contentTop,
+        contentBottomPx = contentBottom
     )
 }
 

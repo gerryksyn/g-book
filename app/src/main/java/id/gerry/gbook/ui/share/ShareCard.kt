@@ -69,7 +69,10 @@ internal fun ShareProgressCard(book: Book, review: String? = null) {
         } else null
     }
     var page by remember(reviewBody) { mutableStateOf(0) }
-    val slide = plan?.slides?.getOrNull(page.coerceIn(0, plan.slides.lastIndex))
+    // A plan with no slides is legitimate while a very short review is being measured. Never
+    // coerce against lastIndex here: an empty list makes it -1 and throws on the preview frame.
+    val slides = plan?.slides.orEmpty()
+    val slide = slides.getOrNull(page.coerceIn(0, slides.lastIndex.coerceAtLeast(0)))
     val preview by produceState<Bitmap?>(
         initialValue = null,
         finished,
