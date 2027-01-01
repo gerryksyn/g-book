@@ -82,11 +82,12 @@ object GBookColors {
      *
      * `#FFFFFF` on true black is the highest contrast a screen can draw, and that is the problem.
      * The eye reads the edge of a white glyph on black as a halo, and after a few pages the page
-     * itself looks like it is vibrating. `#CFCBC4` keeps a warm cast, drops the glare, and still
-     * measures about 13:1 against `#000000`, which is far above the 7:1 that large body text
-     * needs. It is the default for every reader, new or upgrading, with no toggle to find.
+     * itself looks like it is vibrating. `#E4E4E4` keeps a calm off-white without going pure
+     * white, and its extra lift over the old warm grey keeps Source Serif 4's finer hairlines
+     * crisp on a phone page while still measuring about 15:1 against `#000000`. It is the default
+     * for every reader, new or upgrading, with no toggle to find.
      */
-    val ReaderInk = Color(0xFFCFCBC4)
+    val ReaderInk = Color(0xFFE4E4E4)
 
     /**
      * The sentence being spoken: a violet wash rather than a lit block.

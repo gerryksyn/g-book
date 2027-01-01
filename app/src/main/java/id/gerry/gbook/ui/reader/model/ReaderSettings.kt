@@ -3,7 +3,7 @@ package id.gerry.gbook.ui.reader.model
 /**
  * User-configurable reading surface options, persisted through [ReaderSettingsPrefs].
  *
- * Literata is the one reading typeface and prose is always left-aligned, so there is no font
+ * Source Serif 4 is the one reading typeface and prose is always left-aligned, so there is no font
  * family or alignment switch. The remaining controls are the ones that actually tune comfort:
  * text size, weight, line spacing, side margins and paper contrast.
  */
@@ -12,7 +12,7 @@ data class ReaderSettings(
     // ignores the device's dynamic system font-size (accessibility) setting, so this base value is
     // what actually appears on screen regardless of the phone's font-scale preference.
     val textSizeSp: Float = 23f,
-    val fontWeight: Float = 0f,          // 0 = regular (380 on Literata's wght axis), 1 = bold (620)
+    val fontWeight: Float = 0f,          // 0 = regular (320 on Source Serif 4's wght axis), 1 = bold (560)
     val lineSpacing: Float = 1.5f,
     val sideMarginsDp: Float = DEFAULT_SIDE_MARGINS_DP,
     val highContrast: Boolean = false    // ink-on-paper vs. AMOLED black

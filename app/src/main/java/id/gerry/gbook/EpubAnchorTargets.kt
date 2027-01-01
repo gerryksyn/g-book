@@ -1,79 +1,145 @@
 package id.gerry.gbook
 
 /**
- * Maps one authored `#fragment` to the block that carries it.
+ * Resolves an authored `#fragment` to the paragraph it points at.
  *
- * A table-of-contents link can point at an empty `<a id="..."/>`, at the heading itself, or at a
- * span inside a heading. Counting paragraphs in the source text *before the anchor tag* was enough
- * when anchors always preceded their heading text, but `<h2>I<a id="v"/></h2>` then skipped past
- * the visible heading and landed on the first body paragraph. The anchor belongs to the enclosing
- * block, so the cutoff is the start of that block: both shapes now land on the heading the reader
- * can actually see.
+ * Anchors are collected by the extractor itself ([EpubText.annotatedWithAnchors]), so every name
+ * maps onto the stored paragraph space directly: an `id`, a legacy `<a name="...">`, an `xml:id`,
+ * a marker placed before, inside or after its heading, an empty `<a id="..."/>` / `<span id="...">`
+ * or a wrapper such as `<div id>`, `<section id>` or `<hgroup id>` all resolve to the paragraph
+ * that actually carries them. Names and fragments are URL-decoded and compared case-insensitively.
+ *
+ * When a fragment cannot be found at all (a converter renamed it, or it only survives in the NCX),
+ * [fallbackIndex] matches it against the heading blocks of the target spine document in monotonic
+ * document order, normalising roman numerals, chapter labels and whitespace. A document-order
+ * cursor advances with every resolved entry, so a run of broken fragments can never stack several
+ * chapters on paragraph 0 and hijack active-chapter detection.
  *
  * Pure JVM code only. It runs before any image or chapter state exists, so it cannot shift a saved
  * position or an illustration anchor.
  */
 internal object EpubAnchorTargets {
 
-    private val TAG = Regex("<(/?)([A-Za-z][A-Za-z0-9:_-]*)\\b([^>]*)>", RegexOption.IGNORE_CASE)
+    /** Normalised key for an anchor name or `#fragment`: decoded, trimmed, case-folded. */
+    fun key(raw: String): String? =
+        EpubPaths.decode(raw).trim().trimStart('#').trim().lowercase().ifEmpty { null }
 
-    /** Block elements that own a paragraph in [EpubText]'s walk. */
-    private val BLOCK_TAGS = setOf(
-        "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt",
-        "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
-        "header", "hr", "li", "ol", "p", "pre", "section", "table", "tbody",
-        "td", "tfoot", "th", "thead", "tr", "ul"
-    )
+    /** Anchor map of one content document: normalised name -> paragraph index. */
+    fun anchors(source: String): Map<String, Int> =
+        anchorsOf(extractEpubDocument(source).document.anchors)
+
+    /** Anchor map from the extractor's anchors; the first occurrence of a duplicate id wins. */
+    fun anchorsOf(anchors: List<EpubNamedAnchor>): Map<String, Int> {
+        if (anchors.isEmpty()) return emptyMap()
+        val map = HashMap<String, Int>(anchors.size * 2)
+        anchors.forEach { anchor ->
+            val key = key(anchor.name) ?: return@forEach
+            if (!map.containsKey(key)) map[key] = anchor.paragraph
+        }
+        return map
+    }
+
+    /** Paragraph index for [fragment] inside the document that produced [anchors], or null. */
+    fun lookup(anchors: Map<String, Int>, fragment: String): Int? {
+        val wanted = key(fragment) ?: return null
+        return anchors[wanted]
+    }
 
     /**
      * Paragraph index of [fragment] in the text the importer stores, or null when the anchor does
      * not exist in this document. Callers add the document's own paragraph start.
      */
-    fun paragraphIndex(source: String, fragment: String): Int? {
-        val wanted = fragment.trim().ifEmpty { return null }
-        val anchor = TAG.findAll(source).firstOrNull { match ->
-            attribute(match.groupValues[3], "id") == wanted ||
-                attribute(match.groupValues[3], "name") == wanted
-        } ?: return null
-        val blockStart = enclosingBlockStart(source, anchor.range.first)
-        val before = source.substring(0, blockStart)
-        return splitParagraphs(normalizeText(EpubText.toText(before))).size
+    fun paragraphIndex(source: String, fragment: String): Int? = lookup(anchors(source), fragment)
+
+    /**
+     * Heading paragraphs of one document: styled headings when the document has any, otherwise
+     * short heading-like paragraphs, so legacy markup that bolds a title inside `<p>` still works.
+     */
+    fun headingIndexes(paragraphs: List<String>, annotation: AnnotatedText): List<Int> {
+        if (paragraphs.isEmpty()) return emptyList()
+        val semantics = annotation.semanticsFor(paragraphRanges(annotation.text))
+        val styled = paragraphs.indices.filter { semantics.styleAt(it) == ParagraphStyle.HEADING }
+        return styled.ifEmpty { paragraphs.indices.filter { EpubText.isHeadingLike(paragraphs[it]) } }
+    }
+
+    // ---- fallback matching ------------------------------------------------------------
+
+    /** What a fragment or heading says: its letters/digits and, when present, its chapter number. */
+    internal data class FragmentKey(val text: String, val number: Int?)
+
+    private val SEPARATORS = Regex("[\\s_.\\-–—:]+")
+    private val NON_ALNUM = Regex("[^a-z0-9]")
+    private val TOKEN_SPLIT = Regex("[\\s.:_#-]+")
+    private val LEADING_DIGITS = Regex("^(\\d+)")
+
+    /** Leading label words such as "chapter 3", "ch03", "section-2" or "part_iv". */
+    private val LABEL_WORDS = Regex(
+        "^(?:(?:chapter|chap|ch|section|sec|part|book|volume|vol|act|unit|lesson|text)" +
+            "(?=[\\s.:_#-]|\\d|$)[\\s.:_#-]*)+"
+    )
+
+    /** Parses a fragment or heading into a comparable key. */
+    internal fun fragmentKey(raw: String): FragmentKey? {
+        val decoded = EpubPaths.decode(raw).trim().trimStart('#').lowercase()
+        if (decoded.isEmpty()) return null
+        val cleaned = SEPARATORS.replace(decoded, " ").trim()
+        val text = NON_ALNUM.replace(cleaned, "")
+        val stripped = LABEL_WORDS.replace(cleaned, "").trim()
+        val number = leadingNumber(stripped)
+        return if (text.isEmpty() && number == null) null else FragmentKey(text, number)
+    }
+
+    private fun leadingNumber(text: String): Int? {
+        if (text.isEmpty()) return null
+        val token = text.split(TOKEN_SPLIT).firstOrNull { it.isNotEmpty() } ?: return null
+        token.toIntOrNull()?.let { return it }
+        ChapterTitles.romanValueOrNull(token)?.let { return it }
+        LEADING_DIGITS.find(token)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        return null
+    }
+
+    /** True when [heading] names the same chapter as [key] by number or by exact words. */
+    internal fun headingMatches(heading: String, key: FragmentKey): Boolean {
+        val candidate = fragmentKey(ChapterTitles.clean(heading)) ?: return false
+        if (key.number != null && candidate.number == key.number) return true
+        return key.text.isNotEmpty() && candidate.text == key.text
     }
 
     /**
-     * Start of the block that owns the tag at [tagStart]. If that tag is itself a block, it owns
-     * the anchor; otherwise the innermost still-open block does. A self-closing block such as
-     * `<hr/>` never becomes an owner.
+     * Paragraph index for a fragment that has no matching anchor in its document.
+     *
+     * Only headings after [after] are considered, and a heading that matches by chapter number or
+     * words wins; otherwise the next heading after the cursor is used, and if no heading remains,
+     * the paragraph right after the cursor. The result is always at or after `after + 1`, so a run
+     * of unresolved entries walks forward through the document instead of collapsing onto
+     * paragraph 0.
      */
-    private fun enclosingBlockStart(source: String, tagStart: Int): Int {
-        val own = TAG.find(source, tagStart)?.takeIf { it.range.first == tagStart }
-        if (own != null && own.groupValues[1].isEmpty() &&
-            own.groupValues[2].lowercase() in BLOCK_TAGS &&
-            !own.groupValues[3].trimEnd().endsWith("/")
-        ) return tagStart
-
-        val open = ArrayList<Pair<String, Int>>(4)
-        TAG.findAll(source, 0).takeWhile { it.range.first < tagStart }.forEach { match ->
-            val closing = match.groupValues[1] == "/"
-            val tag = match.groupValues[2].lowercase()
-            if (tag !in BLOCK_TAGS) return@forEach
-            if (closing) {
-                for (i in open.indices.reversed()) {
-                    if (open[i].first == tag) {
-                        open.subList(i, open.size).clear()
-                        break
-                    }
-                }
-            } else if (!match.groupValues[3].trimEnd().endsWith("/")) {
-                open += tag to match.range.first
+    fun fallbackIndex(
+        paragraphs: List<String>,
+        headingIndexes: List<Int>,
+        fragment: String,
+        after: Int = -1
+    ): Int? {
+        if (paragraphs.isEmpty()) return null
+        val last = paragraphs.lastIndex
+        val cursor = after.coerceIn(-1, last)
+        if (cursor >= last) return last
+        val candidates = headingIndexes.filter { it in (cursor + 1)..last }.ifEmpty {
+            if (headingIndexes.isEmpty()) {
+                ((cursor + 1)..last).filter { EpubText.isHeadingLike(paragraphs[it]) }
+            } else {
+                emptyList()
             }
         }
-        return open.lastOrNull()?.second ?: tagStart
+        val key = fragmentKey(fragment)
+        if (key != null) {
+            candidates.firstOrNull { headingMatches(paragraphs[it], key) }?.let { return it }
+        }
+        candidates.firstOrNull()?.let { return it }
+        // With no heading left to land on, step to the paragraph after the cursor. The very first
+        // unresolved entry of a heading-less document skips paragraph 0 so broken fragments can
+        // never stack on the first paragraph and hijack active-chapter detection.
+        val next = (cursor + 1).coerceAtMost(last)
+        return if (cursor < 0 && next == 0 && last > 0) 1 else next
     }
-
-    /** Attribute by local name, independent of quote style and XML namespace prefixes. */
-    private fun attribute(attrs: String, name: String): String? =
-        Regex("(?:^|\\s)(?:[A-Za-z0-9_]+:)?${Regex.escape(name)}\\s*=\\s*[\"']([^\"']+)[\"']",
-            RegexOption.IGNORE_CASE)
-            .find(attrs)?.groupValues?.get(1)?.let(EpubPaths::decode)?.trim()
 }

@@ -55,15 +55,15 @@ internal data class AnnotatedText(
     }
 
     /** Applies book-text normalisation, keeping every range aligned. */
-    fun normalized(): AnnotatedText {
-        val mapped = normalizeMapped(text, objectReplacement = true)
-        return AnnotatedText(
-            text = mapped.text,
-            blocks = remapRanges(blocks, mapped),
-            inline = remapRanges(inline, mapped),
-            listMarkers = remapRanges(listMarkers, mapped)
-        )
-    }
+    fun normalized(): AnnotatedText = remapped(normalizeMapped(text, objectReplacement = true))
+
+    /** Rebuilds this text through [mapped], moving every range with it. */
+    fun remapped(mapped: MappedText): AnnotatedText = AnnotatedText(
+        text = mapped.text,
+        blocks = remapRanges(blocks, mapped),
+        inline = remapRanges(inline, mapped),
+        listMarkers = remapRanges(listMarkers, mapped)
+    )
 
     /**
      * Keeps only [ranges] of this text, joined with a blank line, dropping everything else.

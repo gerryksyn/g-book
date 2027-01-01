@@ -116,6 +116,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -142,7 +144,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -161,9 +162,12 @@ import id.gerry.gbook.BookImage
 import id.gerry.gbook.EpubText
 import id.gerry.gbook.ImagePlacement
 import id.gerry.gbook.ImageSampling
+import id.gerry.gbook.ImageTone
+import id.gerry.gbook.ImageToneMeter
 import id.gerry.gbook.IllustrationPalette
 import id.gerry.gbook.InlineEmphasis
 import id.gerry.gbook.InlineImageLoader
+import id.gerry.gbook.InlineImageTreatment
 import id.gerry.gbook.InlineSpan
 import id.gerry.gbook.ParagraphStyle
 import id.gerry.gbook.semantics
@@ -1404,7 +1408,10 @@ internal fun ReaderScreen(
                 contentType = { row -> if (row is ReaderRow.Text) "text" else "image" }
             ) { row ->
                 when (row) {
-                    is ReaderRow.Image -> InlineBookImage(image = row.image) { viewerImage = it }
+                    is ReaderRow.Image -> InlineBookImage(
+                        image = row.image,
+                        highContrast = settings.highContrast
+                    ) { viewerImage = it }
                     is ReaderRow.Text -> {
                         val i = row.paragraph
                         val paraText = bookParagraphs.getOrNull(i).orEmpty()
@@ -2326,13 +2333,13 @@ private fun ParagraphItem(
     val paragraphInk = if (isCaption) captionInk else ink
     val bodySize = fontSizeSansScale * typeScale
 
-    // Editorial Minimal typography. Literata is the one reading face; every weight below lands on
-    // a registered wght step, so no glyph is ever synthetically emboldened. Headline and eyebrow
-    // sizes are capped so long titles stay balanced at 30 sp and at the 44 sp maximum.
-    val bodyWeight = LiterataWeights.bodyWeight(fontWeight)
+    // Editorial Minimal typography. Source Serif 4 is the one reading face; every weight below
+    // lands on a registered wght step, so no glyph is ever synthetically emboldened. Headline and
+    // eyebrow sizes are capped so long titles stay balanced at 30 sp and at the 44 sp maximum.
+    val bodyWeight = SourceSerif4Weights.bodyWeight(fontWeight)
     val textWeight = when (headingRole) {
-        HeadingRole.EYEBROW -> LiterataWeights.eyebrowWeight(fontWeight)
-        HeadingRole.HEADLINE, HeadingRole.SUBHEADING -> LiterataWeights.headingWeight(fontWeight)
+        HeadingRole.EYEBROW -> SourceSerif4Weights.eyebrowWeight(fontWeight)
+        HeadingRole.HEADLINE, HeadingRole.SUBHEADING -> SourceSerif4Weights.headingWeight(fontWeight)
         HeadingRole.NONE -> bodyWeight
     }
     val displaySize = when (headingRole) {
@@ -2353,9 +2360,9 @@ private fun ParagraphItem(
     val textInk = if (headingRole == HeadingRole.EYEBROW) headingAccent else paragraphInk
     val letterSpacing = if (headingRole == HeadingRole.EYEBROW) (displaySize * 0.12f).sp else 0.sp
     val inlineBoldWeight = if (headingRole == HeadingRole.NONE) {
-        LiterataWeights.inlineBoldWeight(fontWeight)
+        SourceSerif4Weights.inlineBoldWeight(fontWeight)
     } else {
-        LiterataWeights.inlineBoldWeightFor(textWeight)
+        SourceSerif4Weights.inlineBoldWeightFor(textWeight)
     }
     val baseGap = fontSizeSansScale * IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE
     val topSpace = when (headingRole) {
@@ -2580,15 +2587,15 @@ private fun ParagraphItem(
                 color = textInk,
                 fontSize = size,
                 lineHeight = lineHeight,
-                fontFamily = LiterataFont.Family,
+                fontFamily = SourceSerif4Font.Family,
                 fontWeight = FontWeight(textWeight),
                 letterSpacing = letterSpacing,
                 textAlign = TextAlign.Start,
                 style = TextStyle(
                     textIndent = TextIndent(firstLine = 0.sp, restLine = hangingIndent),
                     // Real italic and every used weight are bundled; synthesis would only smear
-                    // Literata's outlines and flatten its calligraphic italics.
-                    fontSynthesis = FontSynthesis.None
+                    // Source Serif 4's outlines and flatten its true italics.
+                    fontSynthesis = SourceSerif4Font.Synthesis
                 ),
                 onTextLayout = {
                     textLayout = it
@@ -2625,21 +2632,45 @@ private fun ParagraphItem(
 private fun headingLineFactor(lineSpacing: Float): Float =
     (1.12f + (lineSpacing.coerceIn(1f, 3f) - 1f) * 0.22f).coerceIn(1.10f, 1.60f)
 
-/** Longest an illustration may be drawn inside the reading flow, so a tall plate cannot fill the page. */
-private val InlineImageMaxHeight = 460.dp
+/** Rounded corners for an illustration's wash, in dp, resolved once for the reader. */
+private val InlineImageCorner = IllustrationPalette.ALPHA_BACKDROP_CORNER_DP.dp
+
+/** Padding between a dark-ink illustration and the edge of its wash. */
+private val InlineImageWashPadding = IllustrationPalette.ALPHA_BACKDROP_PADDING_DP.dp
+
+/** Brightness softening for harsh all-white plates in dark mode: neutral RGB scale, alpha intact. */
+private val WhitePlateSoftening: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix().apply {
+        setToScale(
+            IllustrationPalette.WHITE_PLATE_BRIGHTNESS,
+            IllustrationPalette.WHITE_PLATE_BRIGHTNESS,
+            IllustrationPalette.WHITE_PLATE_BRIGHTNESS,
+            1f
+        )
+    }
+)
 
 /**
  * One illustration in the reading flow.
  *
- * The bitmap is decoded off the main thread at the width it will actually be drawn at, and the
- * space is reserved before it arrives so the page does not jump under the reader's eye while an
- * image loads. Tapping opens the full-screen viewer; the tap is consumed here so it never also
- * toggles the reader chrome.
+ * The box is sized once from the illustration's natural aspect ratio ([ImageSampling.fitInline]):
+ * a wide banner spans the column at full width and height, a small ornament stops at its own
+ * intrinsic size instead of being blown up, and only an extreme portrait plate is bounded by a
+ * share of the viewport height, with its width shrinking so nothing is ever cropped. The bitmap is
+ * drawn with [ContentScale.Fit] inside that box, decoded off the main thread at the width it will
+ * actually occupy, and the space is reserved before it arrives so the page does not jump.
+ *
+ * Dark mode presentation depends on what the artwork actually looks like ([ImageToneMeter]):
+ * opaque plates sit directly on the black page (harsh all-white plates are dimmed slightly),
+ * transparent dark-ink artwork gets a small low-glare wash so black lines stay visible, and light
+ * ink on transparency gets no box at all. High contrast paper is always drawn faithfully. Tapping
+ * opens the full-screen viewer; the tap is consumed here so it never also toggles reader chrome.
  */
 @Composable
 @Suppress("ProduceStateDoesNotAssignValue") // The cached bitmap is a valid initial value; the loader assigns when needed.
 private fun InlineBookImage(
     image: BookImage,
+    highContrast: Boolean,
     onOpen: (BookImage) -> Unit
 ) {
     val density = LocalDensity.current
@@ -2656,10 +2687,17 @@ private fun InlineBookImage(
             value = withContext(Dispatchers.IO) { InlineImageLoader.load(image.path, targetWidthPx) }
         }
     }
-    // Opaque photographs sit directly on the true-black page. Only artwork with an alpha channel
-    // gets the warm wash, because dark line art would otherwise disappear into the black.
-    val backdrop = IllustrationPalette.backdropArgb(image.hasTransparency)?.let { Color(it.toInt()) }
-    val backdropModifier = if (backdrop != null) Modifier.background(backdrop) else Modifier
+    val current = bitmap
+    // A 24x24 sample grid over the decoded bitmap; remembered per bitmap so scrolling never
+    // re-measures the same illustration.
+    val tone = remember(current) { if (current == null) ImageTone.UNKNOWN else ImageToneMeter.measure(current) }
+    val treatment = IllustrationPalette.treatment(
+        highContrast = highContrast,
+        hasTransparency = image.hasTransparency,
+        tone = tone
+    )
+    val washed = treatment == InlineImageTreatment.LOW_GLARE_BACKDROP
+    val soften = treatment == InlineImageTreatment.SOFTENED_WHITE_PLATE
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
@@ -2668,30 +2706,63 @@ private fun InlineBookImage(
     ) {
         // One bounded calculation, shared with the JVM tests, so a lazy row never collapses to
         // zero height while the bitmap is still decoding.
-        val (widthDp, heightDp) = ImageSampling.fitWithin(
+        val viewportHeightDp = configuration.screenHeightDp.toFloat()
+        val heightCap = ImageSampling.inlineHeightCap(viewportHeightDp)
+        val washPadding = if (image.hasTransparency) InlineImageWashPadding.value else 0f
+        val contentMaxWidth = (maxWidth.value - washPadding * 2f).coerceAtLeast(1f)
+        val intrinsicWidthDp = remember(image.width, density) {
+            if (image.width > 0) with(density) { image.width.toDp().value } else 0f
+        }
+        val (widthDp, heightDp) = ImageSampling.fitInline(
             ratio = image.aspectRatio,
-            maxWidth = maxWidth.value,
-            maxHeight = InlineImageMaxHeight.value
+            maxWidth = contentMaxWidth,
+            maxHeight = heightCap,
+            intrinsicWidthDp = intrinsicWidthDp
         )
-        val width = widthDp.dp
-        val height = heightDp.dp
-        val current = bitmap
-        val illustrationStyle = Modifier
-            .width(width)
-            .height(height)
-            .clip(RoundedCornerShape(10.dp))
-            .then(backdropModifier)
+        val illustration = Modifier
+            .width(widthDp.dp)
+            .height(heightDp.dp)
         if (current != null) {
-            Image(
-                bitmap = current.asImageBitmap(),
-                contentDescription = image.alt.ifBlank { "Illustration" },
-                contentScale = ContentScale.Fit,
-                modifier = illustrationStyle.pointerInput(image.path) {
-                    detectTapGestures(onTap = { onOpen(image) })
+            if (washed) {
+                Box(
+                    modifier = Modifier
+                        .width((widthDp + washPadding * 2f).dp)
+                        .height((heightDp + washPadding * 2f).dp)
+                        .clip(RoundedCornerShape(InlineImageCorner))
+                        .background(Color(IllustrationPalette.ALPHA_BACKDROP_ARGB.toInt()))
+                        .pointerInput(image.path) {
+                            detectTapGestures(onTap = { onOpen(image) })
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = current.asImageBitmap(),
+                        contentDescription = image.alt.ifBlank { "Illustration" },
+                        contentScale = ContentScale.Fit,
+                        modifier = illustration
+                    )
                 }
+            } else {
+                Image(
+                    bitmap = current.asImageBitmap(),
+                    contentDescription = image.alt.ifBlank { "Illustration" },
+                    contentScale = ContentScale.Fit,
+                    colorFilter = if (soften) WhitePlateSoftening else null,
+                    modifier = illustration.pointerInput(image.path) {
+                        detectTapGestures(onTap = { onOpen(image) })
+                    }
+                )
+            }
+        } else if (washed) {
+            Box(
+                modifier = Modifier
+                    .width((widthDp + washPadding * 2f).dp)
+                    .height((heightDp + washPadding * 2f).dp)
+                    .clip(RoundedCornerShape(InlineImageCorner))
+                    .background(Color(IllustrationPalette.ALPHA_BACKDROP_ARGB.toInt()))
             )
         } else {
-            Box(illustrationStyle)
+            Box(illustration)
         }
     }
 }
@@ -3146,9 +3217,9 @@ private fun buildParagraphText(
             addStyle(
                 when (emphasis) {
                     InlineEmphasis.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-                    // Stepped from the paragraph's own weight on Literata's wght axis, so <b> and
-                    // <strong> stay visibly heavier than bold prose and never fall lighter than a
-                    // bold headline.
+                    // Stepped from the paragraph's own weight on Source Serif 4's wght axis, so
+                    // <b> and <strong> stay visibly heavier than bold prose and never fall
+                    // lighter than a bold headline.
                     InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight(boldWeight))
                 },
                 from,

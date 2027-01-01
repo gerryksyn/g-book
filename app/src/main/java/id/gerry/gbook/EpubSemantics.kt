@@ -17,8 +17,10 @@ internal data class EpubDocumentSemantics(
 
 internal fun extractEpubDocument(sourceHtml: String): EpubDocumentSemantics {
     val marked = EpubImages.mark(sourceHtml)
-    val annotated = EpubText.annotated(marked.html).normalized()
-    val document = EpubImages.split(annotated.text, annotated.captionTexts())
+    // The walk already returns normalised text, with anchors in that same coordinate space.
+    val walked = EpubText.annotatedWithAnchors(marked.html)
+    val annotated = walked.text
+    val document = EpubImages.split(annotated.text, annotated.captionTexts(), walked.anchors)
     val kept = rangesOfParagraphs(annotated.text, document.paragraphs)
     return EpubDocumentSemantics(document, marked.refs, annotated.keeping(kept))
 }

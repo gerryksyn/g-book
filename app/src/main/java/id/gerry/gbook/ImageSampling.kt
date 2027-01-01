@@ -21,6 +21,9 @@ internal object ImageSampling {
     /** Smallest ratio accepted as real; a wider strip still renders, but not as a thin line. */
     private const val MIN_RATIO = 0.05f
 
+    /** Tallest a portrait illustration may be drawn in the reading flow, as a share of the viewport. */
+    const val MAX_PORTRAIT_VIEWPORT_FRACTION = 0.70f
+
     /** Power-of-two sample size that leaves [source] at or just above [target]. */
     fun sampleSizeFor(source: Int, target: Int): Int {
         if (source <= 0 || target <= 0 || source <= target) return 1
@@ -33,15 +36,43 @@ internal object ImageSampling {
     fun sampleSizeForEdges(width: Int, height: Int, maxEdge: Int = MAX_STORED_EDGE): Int =
         maxOf(sampleSizeFor(width, maxEdge), sampleSizeFor(height, maxEdge))
 
-    /** Width and height for one illustration, bounded so a lazy row can never collapse. */
-    fun fitWithin(ratio: Float, maxWidth: Float, maxHeight: Float): Pair<Float, Float> {
+    /**
+     * Width and height for one inline illustration, in dp, at its natural aspect ratio.
+     *
+     * The rules, in order:
+     *  - a wide banner fills the column width and keeps its natural ratio, so it is never cropped;
+     *  - a small ornament (a divider, a vignette) stops at its intrinsic width instead of being
+     *    stretched to the column and blown up pixelated; [intrinsicWidthDp] of 0 means "unknown",
+     *    which falls back to the column width for old records without dimensions;
+     *  - only an extreme portrait plate is bounded, by [maxHeight], and its width shrinks with it
+     *    so the whole image still fits inside its box with nothing cut off.
+     *
+     * The returned size is always positive, so a lazy row never collapses while a bitmap decodes.
+     */
+    fun fitInline(
+        ratio: Float,
+        maxWidth: Float,
+        maxHeight: Float,
+        intrinsicWidthDp: Float = 0f
+    ): Pair<Float, Float> {
         val safeRatio = if (ratio.isFinite() && ratio > MIN_RATIO) ratio else FALLBACK_RATIO
-        val height = (maxWidth / safeRatio)
-            .coerceAtLeast(1f)
-            .coerceAtMost(maxHeight.coerceAtLeast(1f))
-        val width = (height * safeRatio)
-            .coerceAtMost(maxWidth.coerceAtLeast(1f))
-            .coerceAtLeast(1f)
-        return width to height
+        val widthLimit = maxWidth.coerceAtLeast(1f)
+        val heightLimit = maxHeight.coerceAtLeast(1f)
+        val naturalWidth = if (intrinsicWidthDp.isFinite() && intrinsicWidthDp > 0f) {
+            minOf(widthLimit, intrinsicWidthDp)
+        } else {
+            widthLimit
+        }
+        var width = naturalWidth
+        var height = width / safeRatio
+        if (height > heightLimit) {
+            height = heightLimit
+            width = height * safeRatio
+        }
+        return width.coerceAtLeast(1f) to height.coerceAtLeast(1f)
     }
+
+    /** Height cap for an inline illustration on a viewport of [viewportHeightDp]. */
+    fun inlineHeightCap(viewportHeightDp: Float): Float =
+        (viewportHeightDp.coerceAtLeast(1f) * MAX_PORTRAIT_VIEWPORT_FRACTION).coerceAtLeast(1f)
 }

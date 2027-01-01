@@ -127,13 +127,17 @@ class ReaderPlaybackService : Service() {
             override fun onSpeechStart() {
                 val now = System.currentTimeMillis()
                 if (sessionStartMs == 0L) sessionStartMs = now
-                // Measured on a real device with: adb logcat -s GBookTts. PlayTap is written on
-                // Main at the tap; onStart arrives from the engine's utterance callback via Main.
+                // Measured on a real device with: adb shell setprop log.tag.GBookTts DEBUG and
+                // adb logcat -s GBookTts. PlayTap is written on Main at the tap; onStart arrives
+                // from the engine's utterance callback via Main. The probe is silent in normal
+                // release use because debug logging for the tag is off unless explicitly enabled.
                 if (lastPlayTapMs > 0L) {
-                    android.util.Log.d(
-                        ttsLogTag,
-                        "onStart +${now - lastPlayTapMs}ms after PlayTap"
-                    )
+                    if (android.util.Log.isLoggable(ttsLogTag, android.util.Log.DEBUG)) {
+                        android.util.Log.d(
+                            ttsLogTag,
+                            "onStart +${now - lastPlayTapMs}ms after PlayTap"
+                        )
+                    }
                     lastPlayTapMs = 0L
                 }
                 setSpeaking(true)
@@ -308,7 +312,9 @@ class ReaderPlaybackService : Service() {
         activeSentence = safe
         activeUtteranceId = "${++utteranceGeneration}:$safe"
         lastPlayTapMs = System.currentTimeMillis()
-        android.util.Log.d(ttsLogTag, "PlayTap sentence=$safe ready=${engine.ready}")
+        if (android.util.Log.isLoggable(ttsLogTag, android.util.Log.DEBUG)) {
+            android.util.Log.d(ttsLogTag, "PlayTap sentence=$safe ready=${engine.ready}")
+        }
         // Enqueue synthesis FIRST. Persisting a cursor, publishing state, building RemoteViews
         // and talking to the MediaSession are all bookkeeping; none of them may sit between the
         // Play tap and tts.speak(). The engine owns the first utterance when it is still binding.

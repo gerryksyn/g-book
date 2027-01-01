@@ -17,8 +17,15 @@ internal data class EpubMarkedDocument(val html: String, val refs: List<EpubImag
 /** An image anchored to a paragraph index inside one document. */
 internal data class EpubAnchoredImage(val refIndex: Int, val anchor: Int)
 
-/** A document's paragraphs and the images that belong between them. */
-internal data class EpubDocumentText(val paragraphs: List<String>, val images: List<EpubAnchoredImage>)
+/** One named anchor (`id`, `name` or `xml:id`) and the paragraph index it points at. */
+internal data class EpubNamedAnchor(val name: String, val paragraph: Int)
+
+/** A document's paragraphs, the images between them, and its named anchors. */
+internal data class EpubDocumentText(
+    val paragraphs: List<String>,
+    val images: List<EpubAnchoredImage>,
+    val anchors: List<EpubNamedAnchor> = emptyList()
+)
 
 /**
  * Extracts inline illustrations from an EPUB document without disturbing the text pipeline.
@@ -108,7 +115,11 @@ internal object EpubImages {
      * paragraphs: a real caption that happens to be a single short word must survive the
      * placeholder filter that removes converter fallbacks such as "Unknown".
      */
-    fun split(text: String, protected: Set<String> = emptySet()): EpubDocumentText {
+    fun split(
+        text: String,
+        protected: Set<String> = emptySet(),
+        anchors: List<TaggedRange<String>> = emptyList()
+    ): EpubDocumentText {
         val paragraphs = ArrayList<String>(64)
         val images = ArrayList<EpubAnchoredImage>(8)
         for (block in splitParagraphs(text)) {
@@ -130,7 +141,29 @@ internal object EpubImages {
             }
             addParagraph(paragraphs, block.substring(cursor), protected)
         }
-        return EpubDocumentText(paragraphs, images)
+        return EpubDocumentText(paragraphs, images, placeAnchors(text, paragraphs, anchors))
+    }
+
+    /**
+     * Maps each anchor's offset in [text] onto the paragraph that carries it.
+     *
+     * The paragraph list comes from the same text, so its ranges are found in order. An anchor
+     * that falls inside a dropped paragraph (a placeholder or doubled heading) or in the gap
+     * between paragraphs lands on the next surviving paragraph, which is exactly the carry-forward
+     * rule the walk already applies to empty markers.
+     */
+    private fun placeAnchors(
+        text: String,
+        paragraphs: List<String>,
+        anchors: List<TaggedRange<String>>
+    ): List<EpubNamedAnchor> {
+        if (anchors.isEmpty() || paragraphs.isEmpty()) return emptyList()
+        val ranges = rangesOfParagraphs(text, paragraphs)
+        if (ranges.size != paragraphs.size) return emptyList()
+        return anchors.map { anchor ->
+            val index = ranges.indexOfFirst { it.last >= anchor.start }
+            EpubNamedAnchor(anchor.value, if (index < 0) paragraphs.size else index)
+        }
     }
 
     /** Keeps prose and captions; drops blank blocks, converter placeholders and doubled titles. */

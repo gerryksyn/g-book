@@ -314,6 +314,10 @@ internal object ChapterCatalog {
         val second = ChapterTitles.clean(b).lowercase()
         if (first.isEmpty() || second.isEmpty()) return false
         if (first == second) return true
+        // A bare roman numeral is a complete chapter name. "I" is a prefix of "I Am a Book" or
+        // "I, Robot" character-wise, but those are a book title and a different entry, so a roman
+        // label only ever pairs with another roman label (or an identical title above).
+        if (ChapterTitles.isRomanNavLabel(a) != ChapterTitles.isRomanNavLabel(b)) return false
         if (second.startsWith(first) && first.length < second.length) {
             return !second[first.length].isLetterOrDigit()
         }

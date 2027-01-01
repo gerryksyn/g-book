@@ -3,7 +3,6 @@ package id.gerry.gbook
 import id.gerry.gbook.ui.reader.buildSentenceIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -127,10 +126,21 @@ class IllustrationCaptionTest {
             ) >= 4.5
         )
         assertEquals(0.85f, IllustrationPalette.CAPTION_SIZE_SCALE, 0f)
-        assertNull(IllustrationPalette.backdropArgb(false))
         assertEquals(
-            IllustrationPalette.ALPHA_BACKDROP_ARGB,
-            IllustrationPalette.backdropArgb(true)
+            InlineImageTreatment.PLAIN,
+            IllustrationPalette.treatment(
+                highContrast = false,
+                hasTransparency = false,
+                tone = ImageTone(meanLuminance = 0.5f, whiteShare = 0.1f, coverage = 1f)
+            )
+        )
+        assertEquals(
+            InlineImageTreatment.LOW_GLARE_BACKDROP,
+            IllustrationPalette.treatment(
+                highContrast = false,
+                hasTransparency = true,
+                tone = ImageTone(meanLuminance = 0.1f, whiteShare = 0f, coverage = 0.3f)
+            )
         )
     }
 
@@ -149,11 +159,12 @@ class IllustrationCaptionTest {
         assertEquals(4, ImageSampling.sampleSizeFor(3200, 800))
         assertEquals(2, ImageSampling.sampleSizeForEdges(1600, 1200, 800))
 
-        val (wideWidth, wideHeight) = ImageSampling.fitWithin(0.2f, 400f, 460f)
+        // An extreme portrait plate is bounded by the height cap, and its width shrinks with it.
+        val (wideWidth, wideHeight) = ImageSampling.fitInline(0.2f, 400f, 460f)
         assertEquals(460f, wideHeight, 0.01f)
         assertTrue(wideWidth > 0f && wideWidth < 400f)
 
-        val (fallbackWidth, fallbackHeight) = ImageSampling.fitWithin(Float.NaN, 400f, 460f)
+        val (fallbackWidth, fallbackHeight) = ImageSampling.fitInline(Float.NaN, 400f, 460f)
         assertEquals(400f, fallbackWidth, 0.01f)
         assertTrue(fallbackHeight > 0f && fallbackHeight <= 460f)
     }

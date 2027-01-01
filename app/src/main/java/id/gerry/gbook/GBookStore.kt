@@ -1192,6 +1192,9 @@ class GBookStore(private val context: Context) : LibraryState {
                 val orderedDocuments = resolveSpineDocuments(entries, opfEntry, opf)
                 val documentStarts = mutableMapOf<String, Int>()
                 val documentSources = mutableMapOf<String, String>()
+                val tocDocuments = LinkedHashMap<String, EpubTocResolver.EpubTocDocument>()
+                val bookParagraphs = mutableListOf<String>()
+                val bookHeadings = mutableListOf<Int>()
                 var paragraphStart = 0
                 orderedDocuments.forEach { entry ->
                     val sourceHtml = zip.getInputStream(entry).use { it.bufferedReader().readText() }
@@ -1200,6 +1203,15 @@ class GBookStore(private val context: Context) : LibraryState {
                     if (document.paragraphs.isNotEmpty()) {
                         documentStarts[entry.name] = paragraphStart
                         documentSources[entry.name] = sourceHtml
+                        val headings = EpubAnchorTargets.headingIndexes(document.paragraphs, annotation)
+                        tocDocuments[entry.name] = EpubTocResolver.EpubTocDocument(
+                            startParagraph = paragraphStart,
+                            paragraphs = document.paragraphs,
+                            anchors = EpubAnchorTargets.anchorsOf(document.anchors),
+                            headings = headings
+                        )
+                        headings.forEach { bookHeadings += paragraphStart + it }
+                        bookParagraphs += document.paragraphs
                         html += document.paragraphs.joinToString("\n\n")
                         saveDocumentImages(document, refs, entry.name, paragraphStart)
                         paragraphStart += document.paragraphs.size
@@ -1210,10 +1222,13 @@ class GBookStore(private val context: Context) : LibraryState {
                 }
 
                 val navigation = resolveEpubNavigation(zip, entries, opfEntry, opf)
-                chapters += navigation.mapNotNull { point ->
-                    val target = resolveNavigationTarget(point.href, documentStarts, documentSources)
-                        ?: return@mapNotNull null
-                    val chapterIndex = chapters.size
+                // One resolver per import: anchors resolve directly, broken fragments fall back
+                // to headings in document order, and every entry advances the document cursor.
+                val resolver = EpubTocResolver(tocDocuments)
+                var resolvedIndex = 0
+                val resolved = navigation.mapNotNull { point ->
+                    val target = resolver.resolve(point.href) ?: return@mapNotNull null
+                    val chapterIndex = resolvedIndex++
                     // A nav label of "001" or "chapter_04" carries no information. Try the
                     // document's own heading before settling for the generated "Chapter N".
                     val chapterTitle = when {
@@ -1228,14 +1243,14 @@ class GBookStore(private val context: Context) : LibraryState {
                         else -> point.title
                     }
                     Chapter(chapterTitle, target, target, point.depth, point.navigationId)
-                }.let { points ->
-                    points.mapIndexed { index, chapter ->
-                        val nextStart = points.drop(index + 1)
-                            .firstOrNull { it.startParagraph > chapter.startParagraph }
-                            ?.startParagraph
-                            ?: paragraphStart
-                        chapter.copy(endParagraph = (nextStart - 1).coerceAtLeast(chapter.startParagraph))
-                    }
+                }
+                val reconciled = EpubTocReconciliation.reconcile(resolved, bookParagraphs, bookHeadings)
+                chapters += reconciled.mapIndexed { index, chapter ->
+                    val nextStart = reconciled.drop(index + 1)
+                        .firstOrNull { it.startParagraph > chapter.startParagraph }
+                        ?.startParagraph
+                        ?: paragraphStart
+                    chapter.copy(endParagraph = (nextStart - 1).coerceAtLeast(chapter.startParagraph))
                 }
 
                 // A malformed/missing TOC still gets useful flat spine navigation.
@@ -1457,24 +1472,6 @@ class GBookStore(private val context: Context) : LibraryState {
         }
     }
 
-    private fun resolveNavigationTarget(
-        href: String,
-        documentStarts: Map<String, Int>,
-        documentSources: Map<String, String>
-    ): Int? {
-        val decoded = EpubPaths.decode(href)
-        val path = decoded.substringBefore('#').removePrefix("./")
-        val documentPath = documentStarts.keys.firstOrNull { it == path }
-            ?: documentStarts.keys.firstOrNull { it.equals(path, true) }
-            ?: return null
-        val documentStart = documentStarts.getValue(documentPath)
-        val fragment = decoded.substringAfter('#', "").takeIf { it.isNotBlank() } ?: return documentStart
-        val source = documentSources[documentPath].orEmpty()
-        // One pure mapping owns every anchor shape: empty markers, named anchors, headings and
-        // spans inside headings. It maps an anchor after the heading text back to that same block.
-        return documentStart + (EpubAnchorTargets.paragraphIndex(source, fragment) ?: return documentStart)
-    }
-
     /** Finds which spine document an authored navigation href points at. */
     private fun navigationDocumentPath(href: String, documentPaths: Set<String>): String? {
         val path = EpubPaths.decode(href).substringBefore('#').removePrefix("./")
@@ -1667,7 +1664,10 @@ class GBookStore(private val context: Context) : LibraryState {
         const val ILLUSTRATION_CAPTION_VERSION_CURRENT = 1
         /** Bumped when stored EPUBs need a universal TOC reindex and character weights. */
         const val EPUB_NAVIGATION_VERSION = "epub_navigation_version"
-        const val EPUB_NAVIGATION_VERSION_CURRENT = 1
+        // v2: anchors are tracked through extraction (id / name / xml:id / wrappers / empty
+        // markers), unresolved fragments fall back to headings in document order, and a missing
+        // Chapter I is reconciled from the body. Existing books re-run this pass once on upgrade.
+        const val EPUB_NAVIGATION_VERSION_CURRENT = 2
         /** Guards the one background migration across every store instance in this process. */
         val LIBRARY_MIGRATION_STARTED = AtomicBoolean(false)
         /** Single daemon thread for preference checks and library snapshots, never the UI thread. */

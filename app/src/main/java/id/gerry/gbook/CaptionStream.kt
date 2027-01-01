@@ -19,12 +19,19 @@ internal sealed class FlatItem {
     /** A marker standing in for one stored illustration. */
     data class Image(val refIndex: Int) : FlatItem()
 
-    /** One extracted block, with its role and spans local to [text]. */
+    /**
+     * One extracted block, with its role and spans local to [text].
+     *
+     * [anchors] are the `id` / `name` / `xml:id` names that belong to this block, in document
+     * order. They travel with the block through caption merging so a TOC fragment always lands on
+     * the paragraph that carries it, even after two blocks become one.
+     */
     data class Block(
         val text: String,
         val style: ParagraphStyle,
         val spans: List<InlineSpan> = emptyList(),
-        val marker: String = ""
+        val marker: String = "",
+        val anchors: List<String> = emptyList()
     ) : FlatItem()
 }
 
@@ -33,7 +40,8 @@ internal data class FlatResult(
     val text: String,
     val blocks: List<TaggedRange<ParagraphStyle>>,
     val inline: List<TaggedRange<InlineEmphasis>>,
-    val markers: List<TaggedRange<String>>
+    val markers: List<TaggedRange<String>>,
+    val anchors: List<TaggedRange<String>> = emptyList()
 )
 
 internal object CaptionStream {
@@ -111,16 +119,21 @@ internal object CaptionStream {
         raw: String,
         styles: List<TaggedRange<ParagraphStyle>>,
         inline: List<TaggedRange<InlineEmphasis>>,
-        markers: List<TaggedRange<String>>
+        markers: List<TaggedRange<String>>,
+        anchors: List<TaggedRange<String>> = emptyList()
     ): List<FlatItem> {
         val result = ArrayList<FlatItem>(16)
+        val anchorList = anchors.sortedBy { it.start }
+        val anchorCursor = IntArray(1)
         var cursor = 0
         while (cursor <= raw.length) {
             while (cursor < raw.length && raw[cursor] == BLOCK_BREAK_SENTINEL) cursor++
             if (cursor >= raw.length) break
             var end = cursor
             while (end < raw.length && raw[end] != BLOCK_BREAK_SENTINEL) end++
-            if (end > cursor) appendSegment(result, raw, cursor, end, styles, inline, markers)
+            if (end > cursor) {
+                appendSegment(result, raw, cursor, end, styles, inline, markers, anchorList, anchorCursor)
+            }
             cursor = end
         }
         return result
@@ -134,24 +147,26 @@ internal object CaptionStream {
         end: Int,
         styles: List<TaggedRange<ParagraphStyle>>,
         inline: List<TaggedRange<InlineEmphasis>>,
-        markers: List<TaggedRange<String>>
+        markers: List<TaggedRange<String>>,
+        anchors: List<TaggedRange<String>>,
+        anchorCursor: IntArray
     ) {
         val segment = raw.substring(start, end)
         val positions = EpubImages.markerPositions(segment)
         if (positions.isEmpty()) {
-            emitBlock(out, raw, start, end, styles, inline, markers)
+            emitBlock(out, raw, start, end, styles, inline, markers, anchors, anchorCursor)
             return
         }
         var textCursor = 0
         positions.forEach { (range, ref) ->
             if (range.first > textCursor) {
-                emitBlock(out, raw, start + textCursor, start + range.first, styles, inline, markers)
+                emitBlock(out, raw, start + textCursor, start + range.first, styles, inline, markers, anchors, anchorCursor)
             }
             out += FlatItem.Image(ref)
             textCursor = range.last + 1
         }
         if (textCursor < segment.length) {
-            emitBlock(out, raw, start + textCursor, end, styles, inline, markers)
+            emitBlock(out, raw, start + textCursor, end, styles, inline, markers, anchors, anchorCursor)
         }
     }
 
@@ -163,7 +178,9 @@ internal object CaptionStream {
         end: Int,
         styles: List<TaggedRange<ParagraphStyle>>,
         inline: List<TaggedRange<InlineEmphasis>>,
-        markers: List<TaggedRange<String>>
+        markers: List<TaggedRange<String>>,
+        anchors: List<TaggedRange<String>>,
+        anchorCursor: IntArray
     ) {
         val text = raw.substring(start, end)
         if (text.isBlank() || INVISIBLE.replace(text, "").isBlank()) return
@@ -174,7 +191,15 @@ internal object CaptionStream {
             if (to > from) InlineSpan(from, to, range.value) else null
         }
         val marker = markers.firstOrNull { it.start < end && it.endExclusive > start }?.value.orEmpty()
-        out += FlatItem.Block(text, style, spans, marker)
+        // Every anchor recorded at or before this block's end belongs to this paragraph. Anchors
+        // that sat on empty markers or between blocks therefore carry forward to the next
+        // paragraph that actually emits text.
+        val blockAnchors = ArrayList<String>(2)
+        while (anchorCursor[0] < anchors.size && anchors[anchorCursor[0]].start < end) {
+            blockAnchors += anchors[anchorCursor[0]].value
+            anchorCursor[0]++
+        }
+        out += FlatItem.Block(text, style, spans, marker, blockAnchors)
     }
 
     /**
@@ -183,7 +208,22 @@ internal object CaptionStream {
      * line break into a space. Protected roles are never touched and an image is never crossed.
      */
     internal fun normalize(items: List<FlatItem>): List<FlatItem> {
-        val meaningful = items.filterNot(::isBlank)
+        // A blank block never reaches this pass from the walk, but if one ever did its anchors
+        // must move on to the next real block rather than disappearing with it.
+        val meaningful = ArrayList<FlatItem>(items.size)
+        var carried = emptyList<String>()
+        items.forEach { item ->
+            if (isBlank(item)) {
+                carried = carried + (item as FlatItem.Block).anchors
+                return@forEach
+            }
+            if (carried.isNotEmpty() && item is FlatItem.Block) {
+                meaningful += item.copy(anchors = carried + item.anchors)
+                carried = emptyList()
+            } else {
+                meaningful += item
+            }
+        }
         val result = ArrayList<FlatItem>(meaningful.size)
         var index = 0
         while (index < meaningful.size) {
@@ -212,6 +252,7 @@ internal object CaptionStream {
         val blocks = ArrayList<TaggedRange<ParagraphStyle>>(8)
         val inline = ArrayList<TaggedRange<InlineEmphasis>>(16)
         val markers = ArrayList<TaggedRange<String>>(8)
+        val anchors = ArrayList<TaggedRange<String>>(8)
         items.forEach { item ->
             when (item) {
                 is FlatItem.Image -> {
@@ -236,11 +277,12 @@ internal object CaptionStream {
                         if (to > from) inline += TaggedRange(from, to, span.emphasis)
                     }
                     if (item.marker.isNotBlank()) markers += TaggedRange(start, end, item.marker)
+                    item.anchors.forEach { anchors += TaggedRange(start, end, it) }
                     out.append(BLOCK_BREAK_SENTINEL)
                 }
             }
         }
-        return FlatResult(out.toString(), blocks, inline, markers)
+        return FlatResult(out.toString(), blocks, inline, markers, anchors)
     }
 
     /** True when the item carries no visible text. Images are always meaningful. */
@@ -287,7 +329,12 @@ internal object CaptionStream {
         shifted += remap(body.spans) {
             (it - bodyTrim + bodyBase).coerceIn(bodyBase, bodyBase + bodyText.length)
         }
-        return FlatItem.Block(merged, ParagraphStyle.CAPTION, shifted)
+        return FlatItem.Block(
+            merged,
+            ParagraphStyle.CAPTION,
+            shifted,
+            anchors = label.anchors + body.anchors
+        )
     }
 
     /**
@@ -319,7 +366,7 @@ internal object CaptionStream {
             }
         }.map { it.copy(endExclusive = it.endExclusive.coerceAtMost(text.length)) }
             .filter { it.endExclusive > it.start }
-        return FlatItem.Block(text, style, spans, block.marker)
+        return FlatItem.Block(text, style, spans, block.marker, block.anchors)
     }
 
     /**
@@ -341,7 +388,7 @@ internal object CaptionStream {
         if (next.isWhitespace() || next == LINE_BREAK_SENTINEL || isBlankChar(next)) return null
         val merged = text.substring(0, boundary) + " " + text.substring(boundary)
         val spans = remap(block.spans) { if (it < boundary) it else it + 1 }
-        return FlatItem.Block(merged, block.style, spans, block.marker)
+        return FlatItem.Block(merged, block.style, spans, block.marker, block.anchors)
     }
 
     /** Rebuilds spans from one offset mapping, dropping any that collapse to nothing. */

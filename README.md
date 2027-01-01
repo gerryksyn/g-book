@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.7.apk](docs/assets/apk/G-Book-v1.4.7.apk) · 13.2 MB · Android 8.0+
+**Download:** [G-Book-v1.4.8.apk](docs/assets/apk/G-Book-v1.4.8.apk) · 13.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -48,14 +48,15 @@ why it suits people who never touch an accessibility setting.
   keeps scrolling normally while a quote is highlighted. Copy and Share use exactly the
   words shown, with a blank line between paragraphs.
 - **Type you actually control.** 16 to 44sp, bold and line spacing in quarter increments, and
-  side margins from 12 to 36 dp. The reading page is set in Literata with true italics and
+  side margins from 12 to 36 dp. The reading page is set in Source Serif 4 with true italics and
   real weights, and chapter headings get an eyebrow, a bold headline and a hairline. Paragraph
   gaps scale with the type size so the page stays readable at 44sp.
-- **True black, warm ink.** AMOLED black (#000000) with soft off-white body text (#CFCBC4),
+- **True black, calm ink.** AMOLED black (#000000) with soft off-white body text (#E4E4E4),
   so the contrast stays high without the halo that pure white throws on black. An
   ink-on-paper high-contrast mode is one tap away when you want the opposite.
 - **EPUB only.** EPUB 3 navigation documents and EPUB 2 NCX both parse, the OPF spine
-  decides reading order, chapter anchors are exact, and malformed files still open. Chapter
+  decides reading order, legacy chapter anchors and `#fragment` links resolve reliably, and
+  malformed files still open. Chapter
   content is read with [Jsoup](https://jsoup.org/), so a converter's placeholder images and
   doubled titles never reach the page.
 - **Images worth opening.** Illustrations are read from `img`, SVG `image` and `object` tags,
@@ -90,12 +91,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.7 (versionCode 79) |
+| Version | 1.4.8 (versionCode 80) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
 | Size | 13.2 MB |
-| SHA-256 | `dbecbb1a47286442f3e37f882a0f0e334626075500a7ec478ab60b3af206be1d` |
+| SHA-256 | `8493a85834dc881b1eeea326ce3f8c726bcff7c3c8f514647621c74d1f388f24` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -206,6 +207,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.8**: The reading face is now Source Serif 4, bundled as official variable TrueType fonts with true italics and the OFL licence shipped in the app. Literata is completely gone, including its font files, licence, classes and tests. The reader registers wght 200 to 900 at opsz 16 with font synthesis off, and the Bold slider is calibrated lighter for cleaner hairlines: body 320 to 560 across the five stops, so Bold 0.75 sits at 500, headlines 200 heavier capped at 880, eyebrows 140 heavier, subheadings 100 heavier and inline bold 200 heavier. Dark-mode body ink is a calm off-white at `#E4E4E4`, while high contrast paper, UI chrome and share cards are unchanged. Legacy EPUB tables of contents and `#fragment` links now resolve from extraction-owned anchors covering `id`, `xml:id`, legacy `<a name>`, empty markers and wrapper elements such as `<div id>`, `<section id>`, `<hgroup id>` and empty `<span id>`, with URL-decoded, case-insensitive keys and a monotonic heading fallback that never collapses onto paragraph 0 or hijacks active-chapter detection. Dedup no longer drops Chapter I behind a front-matter entry, and a missing Chapter I is reconciled from the body when the TOC omits it. Existing books upgrade automatically under navigation version 2 with no re-import and no change to progress, TTS cursor, finished status, stats or reviews. Inline chapter-header images now render with `ContentScale.Fit` at their natural aspect ratio, capped at intrinsic width for small ornaments and at 70 percent of viewport height for extreme portrait plates, with zero vertical clipping. The oversized bright rounded card is gone from dark mode: harsh white plates are gently softened, transparent black-ink ornaments get a low-glare wash only where needed, and high contrast paper stays faithful. `docs/assets/apk` now holds only v1.4.7 and v1.4.8. 604 JVM tests pass in debug and release with 0 failures, lint reports 0 errors, and the signed APK carries CN=Gerry, versionCode 80, 13,158,869 bytes and is not debuggable. On an Android 14 emulator, synthetic EPUBs confirmed Source Serif 4 typography, an unchanged Reading settings Page tab, Contents I through X with exact jumps including X, unclipped banners, ornaments and white plates, high contrast fidelity, TTS `onStart` 5 to 30 ms after the tap across image-only headers, tap-to-select, the Share card preview and short-window stress runs at 1080 by 900 and 1080 by 600 with zero crashes, ANRs or unhandled exceptions. No real book text, personal review text or real book identifier was added to the repo or the fixtures. Published directly with emulator verification, so a manual phone check is still pending.
 
 **1.4.7**: The reading page is now set in Literata, bundled as official variable fonts with true italics and the OFL licence shipped in the app. The five Bold stops map onto Literata's weight axis in 20 unit steps (body 380 to 620, headlines 580 to 820) with font synthesis off, so bold and italic are real cuts and every stop visibly changes weight. Reading settings now holds Text size, Bold, Line spacing, Side margins and High contrast paper; Serif font and Center paragraphs are gone, Side margins steps from 12 to 36 dp in 4 dp increments and travels in Backup and Restore, and retired keys are ignored on read and on restore. Every book gets one Editorial Minimal chapter heading system derived at open from the stored text, styles and table of contents, so existing library books upgrade without a re-import and keep their progress, TTS positions, stats and reviews. It covers paired labels and titles including `<hgroup>` and `<header>` shapes, standalone numerals and labels, combined headings, three level stacks and `h3` to `h6` subheadings, with an eyebrow, a bold headline, a single hairline and no false positives on ordinary prose or short dialogue. Contents jumps, saved position restore, TTS, comfort zone scrolling, tap to select and progress all treat a heading the same way. 570 JVM tests pass in debug and release with 0 failures and lint reports 0 errors. The signed APK carries CN=Gerry, versionCode 79, and is not debuggable. On an Android 14 emulator a synthetic EPUB confirmed Literata roman, italic, bold and punctuation, all five Bold stops, Side margins at 12, 20 and 36 dp, every heading pattern at 43 sp and Bold 0.75 in dark mode and high contrast, purple TTS and selection highlights over headings and prose, the Share card preview, fast flings, Contents jumps and short window resizes with zero crashes, ANRs or unhandled exceptions; TTS `onStart` landed 1 to 22 ms after the tap. No real book text, personal review text or book identifier was added to the repo or the fixture. Published directly with emulator verification, so a manual phone check is still pending.
 

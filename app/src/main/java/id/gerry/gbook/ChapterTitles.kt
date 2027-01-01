@@ -144,6 +144,23 @@ internal object ChapterTitles {
         }
     }
 
+    /**
+     * Strict roman numeral value, or null when [raw] is not a well-formed numeral.
+     *
+     * `mix` or `ic` are made of roman letters but are not numerals; treating them as numbers
+     * would let a fragment or heading match the wrong chapter during anchor fallback.
+     */
+    fun romanValueOrNull(raw: String): Int? {
+        val token = raw.trim()
+        if (token.isEmpty() || !STRICT_ROMAN.matches(token)) return null
+        return romanValue(token).takeIf { it > 0 }
+    }
+
+    private val STRICT_ROMAN = Regex(
+        "^m{0,4}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Converts a roman numeral to digits when possible, leaving authored numbers untouched. */
     private fun chapterNumberToken(raw: String): String =
         raw.toIntOrNull()?.toString() ?: romanValue(raw).takeIf { it > 0 }?.toString() ?: raw

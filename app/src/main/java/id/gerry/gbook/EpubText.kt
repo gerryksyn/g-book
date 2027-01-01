@@ -111,12 +111,30 @@ internal object EpubText {
     /** Whole document to plain text: blocks separated by blank lines, inline markup collapsed. */
     fun toText(html: String): String = annotated(html).text
 
+    /** Extracted text plus the named anchors found in it, in the same coordinate space. */
+    internal data class WalkedText(
+        val text: AnnotatedText,
+        /** One range per `id` / `name` / `xml:id`, starting at the offset of its block. */
+        val anchors: List<TaggedRange<String>> = emptyList()
+    )
+
     /**
      * Same walk as [toText], with block roles and inline emphasis recorded against the returned
      * text. Both come from one pass, so a span can never point at a character the plain-text
      * pipeline removed. TTS ranges and sentence boundaries stay untouched.
      */
-    fun annotated(html: String): AnnotatedText {
+    fun annotated(html: String): AnnotatedText = annotatedWithAnchors(html).text
+
+    /**
+     * [annotated] plus every named anchor, mapped onto the same text.
+     *
+     * Anchors are collected during the walk itself, so an `id` on a wrapper, an empty
+     * `<a id="..."/>` / `<a name="...">` marker or an `xml:id` on a heading all point at the
+     * paragraph that actually carries them in the stored text. A marker on an empty element is
+     * carried forward to the next block that emits text, never dropped and never mapped back to
+     * the start of the document.
+     */
+    fun annotatedWithAnchors(html: String): WalkedText {
         val document = Jsoup.parse(html)
         liftIllustrationMarkers(document)
         document.select(NON_READING_SELECTOR).remove()
@@ -125,21 +143,34 @@ internal object EpubText {
         val blocks = ArrayList<TaggedRange<ParagraphStyle>>(8)
         val inline = ArrayList<TaggedRange<InlineEmphasis>>(16)
         val markers = ArrayList<TaggedRange<String>>(8)
-        walk(document.body() ?: document, out, blocks, inline, markers, ListNumbering())
+        val anchors = ArrayList<TaggedRange<String>>(8)
+        val pendingAnchors = ArrayList<String>(4)
+        walk(
+            document.body() ?: document, out, blocks, inline, markers, anchors, pendingAnchors,
+            ListNumbering()
+        )
         // Caption coalescing is a pure pass on the flat item stream, never a rewrite of the DOM.
         // It runs before the items are joined into text, so no offset, chapter bound or image
         // anchor exists yet that a merge could shift.
-        val flat = CaptionStream.fromWalk(out.toString(), blocks, inline, markers)
+        val flat = CaptionStream.fromWalk(out.toString(), blocks, inline, markers, anchors)
         val streamed = CaptionStream.normalize(flat)
         val rebuilt = CaptionStream.toWalk(streamed)
         // Nested blocks each close themselves, so the joins can stack up; one blank line is the
         // only separator this pipeline means to produce. Normalisation travels with the ranges.
         return normalizeMapped(rebuilt.text, objectReplacement = true).let { mapped ->
-            AnnotatedText(
-                text = mapped.text,
-                blocks = remapRanges(rebuilt.blocks, mapped),
-                inline = remapRanges(rebuilt.inline, mapped),
-                listMarkers = remapRanges(rebuilt.markers, mapped)
+            WalkedText(
+                text = AnnotatedText(
+                    text = mapped.text,
+                    blocks = remapRanges(rebuilt.blocks, mapped),
+                    inline = remapRanges(rebuilt.inline, mapped),
+                    listMarkers = remapRanges(rebuilt.markers, mapped)
+                ),
+                // An anchor only needs its start offset; mapping the start keeps it alive even
+                // when the block opens on a sentinel that normalisation collapses.
+                anchors = rebuilt.anchors.map { range ->
+                    val at = mapped.offsetAt(range.start).coerceIn(0, mapped.text.length)
+                    TaggedRange(at, at, range.value)
+                }
             )
         }
     }
@@ -305,12 +336,18 @@ internal object EpubText {
         blocks: MutableList<TaggedRange<ParagraphStyle>>,
         inline: MutableList<TaggedRange<InlineEmphasis>>,
         markers: MutableList<TaggedRange<String>>,
+        anchors: MutableList<TaggedRange<String>>,
+        pendingAnchors: MutableList<String>,
         numbering: ListNumbering
     ) {
         when (node) {
             is TextNode -> appendCollapsed(out, node.wholeText)
             is Element -> {
                 val tag = node.normalName()
+                // Named anchors belong to the paragraph that carries them. They are queued here
+                // and attached when a block emits visible text, so an empty marker or a wrapper
+                // that turns out to hold no prose carries forward to the next real paragraph.
+                collectAnchors(node, pendingAnchors)
                 if (tag == "br") {
                     out.append(LINE_BREAK_SENTINEL)
                     return
@@ -320,10 +357,12 @@ internal object EpubText {
                     val start = out.length
                     out.append(SCENE_BREAK_TEXT)
                     blocks += TaggedRange(start, out.length, ParagraphStyle.SCENE_BREAK)
+                    attachAnchors(anchors, pendingAnchors, start)
                     out.append(BLOCK_BREAK_SENTINEL)
                     return
                 }
                 val block = tag in BLOCK_TAGS
+                val anchorBlock = block && tag != "body"
                 val list = tag == "ol" || tag == "ul"
                 if (list) numbering.push(tag, node)
                 if (block) out.append(BLOCK_BREAK_SENTINEL)
@@ -342,7 +381,9 @@ internal object EpubText {
                     else -> null
                 }
                 val inlineStart = out.length
-                node.childNodes().forEach { walk(it, out, blocks, inline, markers, numbering) }
+                node.childNodes().forEach {
+                    walk(it, out, blocks, inline, markers, anchors, pendingAnchors, numbering)
+                }
                 if (emphasis != null && out.length > inlineStart) {
                     inline += TaggedRange(inlineStart, out.length, emphasis)
                 }
@@ -352,11 +393,42 @@ internal object EpubText {
                 if (marker.isNotEmpty() && out.length > blockStart) {
                     markers += TaggedRange(blockStart, out.length, marker)
                 }
+                if (anchorBlock && out.length > blockStart) {
+                    attachAnchors(anchors, pendingAnchors, blockStart)
+                }
                 if (block) out.append(BLOCK_BREAK_SENTINEL)
                 if (list) numbering.pop()
             }
-            else -> node.childNodes().forEach { walk(it, out, blocks, inline, markers, numbering) }
+            else -> node.childNodes().forEach {
+                walk(it, out, blocks, inline, markers, anchors, pendingAnchors, numbering)
+            }
         }
+    }
+
+    /**
+     * Queues every named anchor an element carries: `id`, `xml:id` (or any namespaced id) and the
+     * legacy `name` on `<a>`. `data-id` and other hyphenated attributes are not anchors.
+     */
+    private fun collectAnchors(element: Element, pending: MutableList<String>) {
+        val isLink = element.normalName() == "a"
+        element.attributes().forEach { attribute ->
+            val key = attribute.key.lowercase()
+            val named = key == "id" || key.endsWith(":id") || (isLink && (key == "name" || key.endsWith(":name")))
+            if (!named) return@forEach
+            val value = attribute.value.trim()
+            if (value.isNotEmpty()) pending += value
+        }
+    }
+
+    /** Attaches every queued anchor to the block that starts at [offset] in the walk output. */
+    private fun attachAnchors(
+        anchors: MutableList<TaggedRange<String>>,
+        pending: MutableList<String>,
+        offset: Int
+    ) {
+        if (pending.isEmpty()) return
+        pending.forEach { anchors += TaggedRange(offset, offset + 1, it) }
+        pending.clear()
     }
 
     /**
