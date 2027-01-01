@@ -76,25 +76,31 @@ class GBookStore(private val context: Context) : LibraryState {
 
     // ---- reader + speech preferences --------------------------------------------------
 
+    /**
+     * Current reading surface settings.
+     *
+     * Decoding goes through [ReaderSettingsPrefs], which reads only the live keys. Retired
+     * `reader_serif` / `reader_centered` values that still sit in an upgraded install's
+     * SharedPreferences are ignored rather than migrated, so saved text size, bold, line spacing,
+     * high contrast paper and TTS settings survive the update untouched.
+     */
     fun readerSettings(): id.gerry.gbook.ui.reader.model.ReaderSettings =
-        id.gerry.gbook.ui.reader.model.ReaderSettings(
-            textSizeSp = prefs.getFloat("reader_text_size", 23f).nearestQuarter().coerceIn(16f, 44f),
-            fontWeight = prefs.getFloat("reader_font_weight", 0f).nearestQuarter().coerceIn(0f, 1f),
-            lineSpacing = prefs.getFloat("reader_line_spacing", 1.5f).nearestQuarter().coerceIn(1f, 3f),
-            serif = prefs.getBoolean("reader_serif", false),
-            centered = prefs.getBoolean("reader_centered", false),
-            highContrast = prefs.getBoolean("reader_high_contrast", false)
-        )
+        id.gerry.gbook.ui.reader.model.ReaderSettingsPrefs.decode(prefs.all)
 
     fun saveReaderSettings(settings: id.gerry.gbook.ui.reader.model.ReaderSettings) {
-        prefs.edit()
-            .putFloat("reader_text_size", settings.textSizeSp.nearestQuarter().coerceIn(16f, 44f))
-            .putFloat("reader_font_weight", settings.fontWeight.nearestQuarter().coerceIn(0f, 1f))
-            .putFloat("reader_line_spacing", settings.lineSpacing.nearestQuarter().coerceIn(1f, 3f))
-            .putBoolean("reader_serif", settings.serif)
-            .putBoolean("reader_centered", settings.centered)
-            .putBoolean("reader_high_contrast", settings.highContrast)
-            .apply()
+        val editor = prefs.edit()
+        id.gerry.gbook.ui.reader.model.ReaderSettingsPrefs.encode(settings).forEach { (key, value) ->
+            when (value) {
+                is Float -> editor.putFloat(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                else -> editor.putString(key, value.toString())
+            }
+        }
+        // The removed toggles are deleted on the next save so no dead key is carried forward.
+        id.gerry.gbook.ui.reader.model.ReaderSettingsPrefs.LEGACY_KEYS.forEach { editor.remove(it) }
+        editor.apply()
     }
 
     fun ttsSettings(): id.gerry.gbook.ui.reader.model.TtsSettings =
@@ -316,7 +322,7 @@ class GBookStore(private val context: Context) : LibraryState {
     }
 
     private fun migrateBookSemantics(book: Book): Book {
-        if (book.paragraphStyles.isNotBlank() || !isEpubLibraryBook(book)) return book
+        if (!isEpubLibraryBook(book)) return book
         val source = File(epubPath(book))
         if (!source.isFile) return book
         val text = runCatching { File(book.textPath).readText() }.getOrNull() ?: return book
@@ -878,6 +884,10 @@ class GBookStore(private val context: Context) : LibraryState {
     private fun applyPreferences(settings: Map<String, ArchivedSetting>) {
         val editor = prefs.edit()
         settings.forEach { (key, setting) ->
+            // Keys for controls that no longer exist (serif font, centred paragraphs) are dropped
+            // instead of written back, so an older backup restores cleanly without resurrecting
+            // dead preferences or touching any live reader or TTS setting.
+            if (key in id.gerry.gbook.ui.reader.model.ReaderSettingsPrefs.LEGACY_KEYS) return@forEach
             when (setting.type) {
                 ArchivedSetting.STRING -> editor.putString(key, setting.value)
                 ArchivedSetting.BOOLEAN -> editor.putBoolean(key, setting.value.toBoolean())
@@ -1641,9 +1651,14 @@ class GBookStore(private val context: Context) : LibraryState {
         /** Bumped when a library imported before the Jsoup extractor needs its text repaired. */
         const val TEXT_CLEANUP_VERSION = "text_cleanup_version"
         const val TEXT_CLEANUP_VERSION_CURRENT = 1
-        /** Bumped when stored EPUBs need a one-time pass for block quotes and inline emphasis. */
+        /**
+         * Bumped when stored EPUBs need a one-time pass over block styles and inline emphasis.
+         * Version 2 re-extracts every saved EPUB so `<hgroup>` / `<header>` title paragraphs that
+         * v1 stored as body text become heading blocks; the text, indexes and positions are not
+         * touched because alignment works on the stored paragraphs by content.
+         */
         const val SEMANTIC_STYLE_VERSION = "semantic_style_version"
-        const val SEMANTIC_STYLE_VERSION_CURRENT = 1
+        const val SEMANTIC_STYLE_VERSION_CURRENT = 2
         /** Bumped when stored EPUBs need the scene-break, list and footnote text pass. */
         const val EPUB_LAYOUT_VERSION = "epub_layout_version"
         const val EPUB_LAYOUT_VERSION_CURRENT = 1

@@ -141,8 +141,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -169,8 +169,13 @@ import id.gerry.gbook.ParagraphStyle
 import id.gerry.gbook.semantics
 import id.gerry.gbook.readingProgress
 import id.gerry.gbook.GBookStore
+import id.gerry.gbook.HeadingRole
+import id.gerry.gbook.HeadingRoles
 import id.gerry.gbook.splitParagraphs
 import id.gerry.gbook.ui.reader.model.ReaderSettings
+import id.gerry.gbook.ui.reader.model.MAX_SIDE_MARGINS_DP
+import id.gerry.gbook.ui.reader.model.MIN_SIDE_MARGINS_DP
+import id.gerry.gbook.ui.reader.model.SIDE_MARGIN_STEP_DP
 import id.gerry.gbook.ui.HapticStyle
 import id.gerry.gbook.ui.rememberHapticAction
 import id.gerry.gbook.ui.performHaptic
@@ -186,6 +191,7 @@ import id.gerry.gbook.ui.theme.GBookDialog
 import id.gerry.gbook.ui.theme.GBookDialogShape
 import id.gerry.gbook.ui.theme.GBookMotion
 import id.gerry.gbook.ui.theme.ReaderHighlights
+import id.gerry.gbook.ui.theme.readerHeadingAccent
 import id.gerry.gbook.ui.theme.readerHighlights
 import id.gerry.gbook.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.Dispatchers
@@ -318,7 +324,9 @@ internal fun buildReaderRows(paragraphCount: Int, images: List<BookImage>): Read
 private class ReaderSource(
     val paragraphs: List<String>,
     val semantics: id.gerry.gbook.BookSemantics,
-    val sentenceIndex: SentenceIndex
+    val sentenceIndex: SentenceIndex,
+    /** Editorial Minimal roles derived from the stored text, styles and TOC. */
+    val headingRoles: HeadingRoles
 )
 
 /**
@@ -404,6 +412,7 @@ internal fun ReaderScreen(
         book.paragraphStyles,
         book.inlineSpans,
         book.listMarkers,
+        book.chapters,
         loaderPainted
     ) {
         if (!loaderPainted) return@produceState
@@ -416,7 +425,12 @@ internal fun ReaderScreen(
                 paragraphs = split,
                 semantics = decoded,
                 sentenceIndex = runCatching { buildSentenceIndex(split, decoded.styles) }
-                    .getOrDefault(SentenceIndex(emptyList()))
+                    .getOrDefault(SentenceIndex(emptyList())),
+                // Roles are derived, never stored: an already-imported book picks up the new
+                // Editorial Minimal headings on open without re-importing or moving any index.
+                headingRoles = runCatching {
+                    HeadingRoles.classify(split, decoded.styles, book.chapters)
+                }.getOrDefault(HeadingRoles.EMPTY)
             )
         }
     }
@@ -446,6 +460,8 @@ internal fun ReaderScreen(
     // Semantic metadata is decoded once per book alongside the text. It is a parallel layer over
     // the stored plain text, so TTS offsets, chapter bounds and image anchors are unaffected.
     val semantics = source!!.semantics
+    val headingRoles = source!!.headingRoles
+    val headingAccent = remember(settings.highContrast) { readerHeadingAccent(settings.highContrast) }
     val quoteAccent = if (settings.highContrast) {
         GBookColors.ReaderQuoteAccentContrast
     } else {
@@ -544,9 +560,14 @@ internal fun ReaderScreen(
             )
         }
     }
-    val readerContentPadding = remember(readerSafeArea, density) {
+    // Side margins are horizontal reading padding on the list itself, so every row (prose,
+    // headings, quotes and illustrations) shares one left edge at any text size.
+    val readerContentPadding = remember(readerSafeArea, density, settings.sideMarginsDp) {
         with(density) {
+            val side = settings.sideMarginsDp.coerceIn(12f, 36f).dp
             androidx.compose.foundation.layout.PaddingValues(
+                start = side,
+                end = side,
                 top = readerSafeArea.contentTopPx.toDp(),
                 bottom = readerSafeArea.contentBottomPx.toDp()
             )
@@ -936,7 +957,9 @@ internal fun ReaderScreen(
             // highlighting sentences in the new one, so the selection closes with the jump.
             clearSelection()
             val chapterSentence = sentenceIndex.firstSentenceAtOrAfter(p)
-            jumpToParagraph(p, smooth = false)
+            // A paired heading starts on its eyebrow; land there so the chapter opens above the
+            // label instead of with the eyebrow scrolled off the top edge.
+            jumpToParagraph(headingRoles.runStart(p), smooth = false)
             if (chapterSentence >= 0) {
                 service?.seekToSentence(chapterSentence)
                     ?: appContext.startService(
@@ -978,7 +1001,11 @@ internal fun ReaderScreen(
         // First compose the sentence's paragraph. Its text-layout callback then performs the
         // small line-level adjustment needed when the sentence sits deep inside a long paragraph.
         val savedOffset = if (savedSentence == null) book.paragraphScrollOffset.coerceAtLeast(0) else 0
-        listState.scrollToItem(readerRows.itemOfOrClamped(savedParagraph), savedOffset)
+        // A saved position on a paired headline restores to the eyebrow above it, so the chapter
+        // opens with its full heading stack on screen.
+        val restoreParagraph = headingRoles.runStart(savedParagraph)
+        val restoreOffset = if (restoreParagraph == savedParagraph) savedOffset else 0
+        listState.scrollToItem(readerRows.itemOfOrClamped(restoreParagraph), restoreOffset)
     }
 
     // Auto-follow: react to a new spoken sentence, never to the page moving.
@@ -1185,9 +1212,13 @@ internal fun ReaderScreen(
             } else {
                 0f
             }
+            // An eyebrow is the top line of the title beneath it and belongs to that chapter, so
+            // the progress model and the top bar attribute it to the headline paragraph.
             readingProgress(
                 book = book,
-                currentParagraph = readerRows.paragraphAt(visibleIndex) ?: 0,
+                currentParagraph = headingRoles.chapterParagraph(
+                    readerRows.paragraphAt(visibleIndex) ?: 0
+                ),
                 paragraphCount = bookParagraphs.size,
                 finished = book.finished,
                 scrollFraction = blockFraction
@@ -1210,7 +1241,7 @@ internal fun ReaderScreen(
             .distinctUntilChanged()
             .collectLatest { (visibleItem, visibleOffset) ->
                 delay(250)
-                val paragraph = (readerRows.paragraphAt(visibleItem) ?: 0)
+                val paragraph = headingRoles.chapterParagraph(readerRows.paragraphAt(visibleItem) ?: 0)
                     .coerceIn(0, bookParagraphs.lastIndex.coerceAtLeast(0))
                 val offset = if (readerRows.isImageItem(visibleItem)) 0 else visibleOffset.coerceAtLeast(0)
                 val sentence = playback.activeSentence.takeIf {
@@ -1397,8 +1428,9 @@ internal fun ReaderScreen(
                             fontSizeSansScale = readSize,
                             fontWeight = settings.fontWeight,
                             lineSpacing = settings.lineSpacing,
-                            serif = settings.serif,
-                            centered = settings.centered,
+                            headingRole = headingRoles.roleAt(i),
+                            precededByEyebrow = headingRoles.roleAt(i - 1) == HeadingRole.EYEBROW,
+                            headingAccent = headingAccent,
                             ink = ink,
                             captionInk = captionInk,
                             highlights = highlights,
@@ -2241,8 +2273,9 @@ private fun ParagraphItem(
     fontSizeSansScale: Float,
     fontWeight: Float,
     lineSpacing: Float,
-    serif: Boolean,
-    centered: Boolean,
+    headingRole: HeadingRole,
+    precededByEyebrow: Boolean,
+    headingAccent: Color,
     ink: Color,
     captionInk: Color,
     highlights: ReaderHighlights,
@@ -2288,12 +2321,55 @@ private fun ParagraphItem(
         }
         return
     }
-    val fontFamily = if (serif) FontFamily.Serif else FontFamily.Default
     val isCaption = style == ParagraphStyle.CAPTION
     val typeScale = if (isCaption) IllustrationPalette.CAPTION_SIZE_SCALE else 1f
     val paragraphInk = if (isCaption) captionInk else ink
-    val lineHeight = (fontSizeSansScale * typeScale * lineSpacing).sp
-    val size = (fontSizeSansScale * typeScale).sp
+    val bodySize = fontSizeSansScale * typeScale
+
+    // Editorial Minimal typography. Literata is the one reading face; every weight below lands on
+    // a registered wght step, so no glyph is ever synthetically emboldened. Headline and eyebrow
+    // sizes are capped so long titles stay balanced at 30 sp and at the 44 sp maximum.
+    val bodyWeight = LiterataWeights.bodyWeight(fontWeight)
+    val textWeight = when (headingRole) {
+        HeadingRole.EYEBROW -> LiterataWeights.eyebrowWeight(fontWeight)
+        HeadingRole.HEADLINE, HeadingRole.SUBHEADING -> LiterataWeights.headingWeight(fontWeight)
+        HeadingRole.NONE -> bodyWeight
+    }
+    val displaySize = when (headingRole) {
+        HeadingRole.EYEBROW -> bodySize * 0.75f
+        HeadingRole.HEADLINE -> minOf(bodySize * 1.28f, 48f)
+        HeadingRole.SUBHEADING -> minOf(bodySize * 1.10f, 38f)
+        HeadingRole.NONE -> bodySize
+    }
+    val displayLineHeight = if (headingRole == HeadingRole.NONE) {
+        bodySize * lineSpacing
+    } else {
+        displaySize * headingLineFactor(lineSpacing)
+    }
+    val size = displaySize.sp
+    val lineHeight = displayLineHeight.sp
+    // Headings are drawn in primary ink, never purple, so the purple TTS and tap-to-select
+    // highlights stay fully legible over a title. Only the eyebrow label carries the accent.
+    val textInk = if (headingRole == HeadingRole.EYEBROW) headingAccent else paragraphInk
+    val letterSpacing = if (headingRole == HeadingRole.EYEBROW) (displaySize * 0.12f).sp else 0.sp
+    val inlineBoldWeight = if (headingRole == HeadingRole.NONE) {
+        LiterataWeights.inlineBoldWeight(fontWeight)
+    } else {
+        LiterataWeights.inlineBoldWeightFor(textWeight)
+    }
+    val baseGap = fontSizeSansScale * IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE
+    val topSpace = when (headingRole) {
+        HeadingRole.EYEBROW -> fontSizeSansScale * 1.35f
+        HeadingRole.HEADLINE -> if (precededByEyebrow) 2f else fontSizeSansScale * 1.15f
+        HeadingRole.SUBHEADING -> fontSizeSansScale * 0.95f
+        HeadingRole.NONE ->
+            if (isCaption) fontSizeSansScale * IllustrationPalette.CAPTION_TOP_SPACE_SCALE else baseGap
+    }
+    val bottomSpace = when (headingRole) {
+        HeadingRole.EYEBROW -> 4f
+        HeadingRole.HEADLINE -> 0f
+        else -> baseGap
+    }
     val headGlobal = remember(sentenceIndex, index) { sentenceIndex.firstSentenceOf(index) }
     val speakFrom = if (headGlobal >= 0) headGlobal else paraLower
     val paragraphSentences = remember(sentenceIndex, index) {
@@ -2448,17 +2524,10 @@ private fun ParagraphItem(
                 // is a block of lines, so a fixed 6dp gap would collapse to nothing at 44sp and
                 // read as a hole at 16sp. 0.26 of the type size is the same 6dp the page has
                 // always used at the default size. A caption hugs the illustration above it with
-                // a much smaller top gap, but keeps the ordinary gap below.
-                .padding(
-                    top = (
-                        fontSizeSansScale * if (isCaption) {
-                            IllustrationPalette.CAPTION_TOP_SPACE_SCALE
-                        } else {
-                            IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE
-                        }
-                        ).dp,
-                    bottom = (fontSizeSansScale * IllustrationPalette.CAPTION_BOTTOM_SPACE_SCALE).dp
-                )
+                // a much smaller top gap, but keeps the ordinary gap below. Editorial Minimal
+                // headings override the gap: generous room above, a tight gap under an eyebrow,
+                // and the hairline provides the breathing room below a headline.
+                .padding(top = topSpace.dp, bottom = bottomSpace.dp)
                 // Keyed on the line layout only: unrelated reader state must not restart every
                 // visible paragraph's gesture detector during a fling.
                 .pointerInput(lines) {
@@ -2494,25 +2563,33 @@ private fun ParagraphItem(
                 displayInline,
                 activeRange,
                 selectionDisplayRange,
-                highlights
+                highlights,
+                inlineBoldWeight
             ) {
                 buildParagraphText(
                     paragraph = lines.text,
                     inline = displayInline,
                     activeRange = activeRange,
                     selection = selectionDisplayRange,
-                    highlights = highlights
+                    highlights = highlights,
+                    boldWeight = inlineBoldWeight
                 )
             }
             Text(
                 displayText,
-                color = paragraphInk,
+                color = textInk,
                 fontSize = size,
                 lineHeight = lineHeight,
-                fontFamily = fontFamily,
-                fontWeight = FontWeight((400 + fontWeight.coerceIn(0f, 1f) * 300).toInt()),
-                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-                style = TextStyle(textIndent = TextIndent(firstLine = 0.sp, restLine = hangingIndent)),
+                fontFamily = LiterataFont.Family,
+                fontWeight = FontWeight(textWeight),
+                letterSpacing = letterSpacing,
+                textAlign = TextAlign.Start,
+                style = TextStyle(
+                    textIndent = TextIndent(firstLine = 0.sp, restLine = hangingIndent),
+                    // Real italic and every used weight are bundled; synthesis would only smear
+                    // Literata's outlines and flatten its calligraphic italics.
+                    fontSynthesis = FontSynthesis.None
+                ),
                 onTextLayout = {
                     textLayout = it
                     publishActiveSentenceLayout(it, textCoordinates, itemCoordinates)
@@ -2525,9 +2602,28 @@ private fun ParagraphItem(
                     }
             )
         }
+        // One subtle left-aligned accent hairline closes a chapter heading before the opening
+        // sentence. Eyebrows and subheadings never draw it, so a three-level heading stack still
+        // shows exactly one rule below its final block.
+        if (headingRole == HeadingRole.HEADLINE) {
+            Box(
+                Modifier
+                    .padding(
+                        top = (fontSizeSansScale * 0.5f).dp,
+                        bottom = (fontSizeSansScale * 0.7f).dp
+                    )
+                    .width(30.dp)
+                    .height(2.dp)
+                    .background(headingAccent, RoundedCornerShape(1.dp))
+            )
+        }
         }
     }
 }
+
+/** Heading line height: calmer than body spacing, loosening a little with the reader's slider. */
+private fun headingLineFactor(lineSpacing: Float): Float =
+    (1.12f + (lineSpacing.coerceIn(1f, 3f) - 1f) * 0.22f).coerceIn(1.10f, 1.60f)
 
 /** Longest an illustration may be drawn inside the reading flow, so a tall plate cannot fill the page. */
 private val InlineImageMaxHeight = 460.dp
@@ -3038,7 +3134,8 @@ private fun buildParagraphText(
     inline: List<Pair<IntRange, InlineEmphasis>>,
     activeRange: IntRange?,
     selection: IntRange?,
-    highlights: ReaderHighlights
+    highlights: ReaderHighlights,
+    boldWeight: Int = 700
 ) = buildAnnotatedString {
     append(paragraph)
 
@@ -3049,7 +3146,10 @@ private fun buildParagraphText(
             addStyle(
                 when (emphasis) {
                     InlineEmphasis.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
-                    InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                    // Stepped from the paragraph's own weight on Literata's wght axis, so <b> and
+                    // <strong> stay visibly heavier than bold prose and never fall lighter than a
+                    // bold headline.
+                    InlineEmphasis.BOLD -> SpanStyle(fontWeight = FontWeight(boldWeight))
                 },
                 from,
                 to
@@ -3405,6 +3505,7 @@ private fun SettingsDialog(
     var textSizeTick by remember { mutableStateOf((pendingSettings.textSizeSp * 4f).toInt()) }
     var fontWeightTick by remember { mutableStateOf((pendingSettings.fontWeight * 4f).toInt()) }
     var spacingTick by remember { mutableStateOf((pendingSettings.lineSpacing * 4f).toInt()) }
+    var marginsTick by remember { mutableStateOf(sideMarginTick(pendingSettings.sideMarginsDp)) }
     var speechRateTick by remember { mutableStateOf((pendingTts.rate * 4f).toInt()) }
     var speechPitchTick by remember { mutableStateOf((pendingTts.pitch * 4f).toInt()) }
     var selectedTab by remember { mutableStateOf(SettingsTab.Page) }
@@ -3515,16 +3616,17 @@ private fun SettingsDialog(
                                     steps = 7
                                 )
 
-                                SettingSwitchRow(
-                                    label = "Serif font",
-                                    checked = pendingSettings.serif,
-                                    onCheckedChange = { pendingSettings = pendingSettings.copy(serif = it) }
+                                SettingSliderLabel("Side margins", "${pendingSettings.sideMarginsDp.roundToInt()} dp")
+                                Slider(
+                                    value = pendingSettings.sideMarginsDp,
+                                    onValueChange = {
+                                        tickIfChanged(sideMarginTick(it), marginsTick) { next -> marginsTick = next }
+                                        pendingSettings = pendingSettings.withSideMargins(it)
+                                    },
+                                    valueRange = MIN_SIDE_MARGINS_DP..MAX_SIDE_MARGINS_DP,
+                                    steps = 5
                                 )
-                                SettingSwitchRow(
-                                    label = "Center paragraphs",
-                                    checked = pendingSettings.centered,
-                                    onCheckedChange = { pendingSettings = pendingSettings.copy(centered = it) }
-                                )
+
                                 SettingSwitchRow(
                                     label = "High contrast paper",
                                     checked = pendingSettings.highContrast,
@@ -3667,6 +3769,7 @@ private fun SettingsDialog(
                             textSizeTick = (pendingSettings.textSizeSp * 4f).toInt()
                             fontWeightTick = (pendingSettings.fontWeight * 4f).toInt()
                             spacingTick = (pendingSettings.lineSpacing * 4f).toInt()
+                            marginsTick = sideMarginTick(pendingSettings.sideMarginsDp)
                             speechRateTick = (pendingTts.rate * 4f).toInt()
                             speechPitchTick = (pendingTts.pitch * 4f).toInt()
                         },
@@ -3719,6 +3822,11 @@ private fun SettingSliderLabel(label: String, value: String) {
 
 private fun Float.quarterLabel(): String =
     String.format(java.util.Locale.US, "%.2f", this).trimEnd('0').trimEnd('.')
+
+/** Discrete tick index (0..6) of a side-margin value on the 4 dp step, for slider haptics. */
+private fun sideMarginTick(dp: Float): Int =
+    ((dp.coerceIn(MIN_SIDE_MARGINS_DP, MAX_SIDE_MARGINS_DP) - MIN_SIDE_MARGINS_DP) / SIDE_MARGIN_STEP_DP)
+        .roundToInt()
 
 @Composable
 private fun SettingSwitchRow(

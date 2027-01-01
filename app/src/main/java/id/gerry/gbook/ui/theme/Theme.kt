@@ -163,6 +163,16 @@ internal fun readerHighlights(highContrast: Boolean): ReaderHighlights = if (hig
     )
 }
 
+/**
+ * Editorial Minimal accent for the eyebrow label and the chapter hairline.
+ *
+ * On the AMOLED page it is the reader's dimmed lavender, which reads clearly as a label without
+ * competing with the off-white headline. On high-contrast white paper the pale lavender washes
+ * out, so the deeper violet already used for the quote bar keeps the same visual weight.
+ */
+internal fun readerHeadingAccent(highContrast: Boolean): Color =
+    if (highContrast) GBookColors.ReaderQuoteAccentContrast else GBookColors.ReaderAccent
+
 // Modern dark scheme: layered charcoal/violet surfaces with the original purple accent.
 //
 // The surfaceContainer* ramp is spelled out on purpose. Left to its defaults, Material 3 derives

@@ -246,7 +246,7 @@ internal object EpubText {
      */
     private fun isProtectedCaptionRole(element: Element): Boolean {
         val tag = element.normalName()
-        return tag in HEADING_TAGS || tag == "li" || tag == "ul" || tag == "ol" ||
+        return isHeadingElement(element) || tag == "li" || tag == "ul" || tag == "ol" ||
             tag == "blockquote" || isQuoteClass(element) || tag == "hr" || isSceneBreakWrapper(element)
     }
 
@@ -264,6 +264,39 @@ internal object EpubText {
     private val QUOTE_CLASSES = setOf("blockquote", "extract", "quote", "epigraph")
 
     private val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+
+    /**
+     * True for every element that is a heading block.
+     *
+     * Beyond `<h1>`-`<h6>`, EPUB 3 books group a chapter's ordinal and title as `<p>` blocks
+     * inside `<hgroup>` (the shape Standard Ebooks emits: `<hgroup><h2 epub:type="ordinal">I</h2>
+     * <p epub:type="title">Title</p></hgroup>`), and title pages put a title / subtitle paragraph
+     * inside `<header>`. Without this, the title line beneath the numeral was extracted as body
+     * prose and the chapter read as a lone numeral followed by an ordinary paragraph. Only
+     * paragraphs that are direct children of an `<hgroup>`, or typed / classed title paragraphs
+     * inside a `<header>`, are promoted, so ordinary body prose can never match.
+     */
+    private fun isHeadingElement(element: Element): Boolean {
+        val tag = element.normalName()
+        if (tag in HEADING_TAGS) return true
+        if (tag != "p" && tag != "div") return false
+        val parent = element.parent() ?: return false
+        when (parent.normalName()) {
+            "hgroup" -> return true
+            "header" -> {
+                if (element.hasAttributeValue("type", "role") { value ->
+                        value.equals("title", true) || value.equals("subtitle", true) ||
+                            value.equals("ordinal", true) || value.equals("fulltitle", true)
+                    }
+                ) return true
+                return element.className().split(WHITESPACE).any { token ->
+                    token.equals("title", true) || token.equals("subtitle", true) ||
+                        token.equals("sub-heading", true)
+                }
+            }
+            else -> return false
+        }
+    }
 
     /** Depth-first walk that keeps block boundaries and collapses inline whitespace. */
     private fun walk(
@@ -300,7 +333,7 @@ internal object EpubText {
                     tag == "li" -> ParagraphStyle.LIST_ITEM
                     tag == "figcaption" || isCaptionElement(node) -> ParagraphStyle.CAPTION
                     tag == "blockquote" || isQuoteClass(node) -> ParagraphStyle.BLOCKQUOTE
-                    tag in HEADING_TAGS -> ParagraphStyle.HEADING
+                    isHeadingElement(node) -> ParagraphStyle.HEADING
                     else -> null
                 }
                 val emphasis = when (tag) {

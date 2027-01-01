@@ -4,7 +4,7 @@ An Android ebook reader that reads to you. Auto-playing text to speech, a highli
 follows the voice, and an interface that does not look a decade old.
 
 **Landing page:** https://gerryksyn.github.io/g-book/
-**Download:** [G-Book-v1.4.6.apk](docs/assets/apk/G-Book-v1.4.6.apk) · 12.1 MB · Android 8.0+
+**Download:** [G-Book-v1.4.7.apk](docs/assets/apk/G-Book-v1.4.7.apk) · 13.2 MB · Android 8.0+
 
 <img src="docs/assets/shots/library-tabs.jpg" width="200" alt="G-Book AMOLED dark library with Reading, To Read and Finished tabs"> <img src="docs/assets/shots/reading-page.jpg" width="200" alt="G-Book calm AMOLED reader with a muted purple sentence highlight"> <img src="docs/assets/shots/text-highlight.jpg" width="200" alt="G-Book calm AMOLED reader with a passage selected in a muted purple wash and a Copy and Share toolbar for turning it into a quote"> <img src="docs/assets/shots/stats.jpg" width="200" alt="G-Book AMOLED dark stats screen"> <img src="docs/assets/shots/share-review-menu.jpg" width="200" alt="G-Book rate and review sheet with half stars and a written review"> <img src="docs/assets/shots/share-progress.jpg" width="200" alt="G-Book share creation menu with a reading progress card and caption field"> <img src="docs/assets/shots/share-quote.jpg" width="200" alt="G-Book redesigned share quote card"> <img src="docs/assets/shots/share-finished.jpg" width="200" alt="G-Book redesigned finished book share card"> <img src="docs/assets/shots/backup-restore.jpg" width="200" alt="G-Book backup and restore menu">
 
@@ -47,9 +47,10 @@ why it suits people who never touch an accessibility setting.
   sentences to grow or trim the quote. There are no cursors or drag handles, and the page
   keeps scrolling normally while a quote is highlighted. Copy and Share use exactly the
   words shown, with a blank line between paragraphs.
-- **Type you actually control.** 16 to 44sp, font weight and line spacing in quarter
-  increments, serif or sans, centred or justified. Paragraph gaps scale with the type size
-  so the page stays readable at 44sp.
+- **Type you actually control.** 16 to 44sp, bold and line spacing in quarter increments, and
+  side margins from 12 to 36 dp. The reading page is set in Literata with true italics and
+  real weights, and chapter headings get an eyebrow, a bold headline and a hairline. Paragraph
+  gaps scale with the type size so the page stays readable at 44sp.
 - **True black, warm ink.** AMOLED black (#000000) with soft off-white body text (#CFCBC4),
   so the contrast stays high without the halo that pure white throws on black. An
   ink-on-paper high-contrast mode is one tap away when you want the opposite.
@@ -89,12 +90,12 @@ This is where G-Book started, so it gets its own section:
 
 | | |
 |---|---|
-| Version | 1.4.6 (versionCode 78) |
+| Version | 1.4.7 (versionCode 79) |
 | Requires | Android 8.0 (API 26) or newer |
 | Targets | Android 14 (API 34) |
 | Package | `id.gerry.gbook` |
-| Size | 12.1 MB |
-| SHA-256 | `ce60a4587f49a6e73b66f38e96f945deecb136a58c0488ed4e38b3c83c41fdec` |
+| Size | 13.2 MB |
+| SHA-256 | `dbecbb1a47286442f3e37f882a0f0e334626075500a7ec478ab60b3af206be1d` |
 
 The APK is signed with a **private release key**, not a debug key, but it is still
 distributed outside any app store, so Android will ask you to allow installs from this
@@ -205,6 +206,8 @@ centroid and swipe maths is unit tested on the JVM. A leading figure or section 
 its description because the reading page and the voice share one sentence tokenizer.
 
 ## Changelog
+
+**1.4.7**: The reading page is now set in Literata, bundled as official variable fonts with true italics and the OFL licence shipped in the app. The five Bold stops map onto Literata's weight axis in 20 unit steps (body 380 to 620, headlines 580 to 820) with font synthesis off, so bold and italic are real cuts and every stop visibly changes weight. Reading settings now holds Text size, Bold, Line spacing, Side margins and High contrast paper; Serif font and Center paragraphs are gone, Side margins steps from 12 to 36 dp in 4 dp increments and travels in Backup and Restore, and retired keys are ignored on read and on restore. Every book gets one Editorial Minimal chapter heading system derived at open from the stored text, styles and table of contents, so existing library books upgrade without a re-import and keep their progress, TTS positions, stats and reviews. It covers paired labels and titles including `<hgroup>` and `<header>` shapes, standalone numerals and labels, combined headings, three level stacks and `h3` to `h6` subheadings, with an eyebrow, a bold headline, a single hairline and no false positives on ordinary prose or short dialogue. Contents jumps, saved position restore, TTS, comfort zone scrolling, tap to select and progress all treat a heading the same way. 570 JVM tests pass in debug and release with 0 failures and lint reports 0 errors. The signed APK carries CN=Gerry, versionCode 79, and is not debuggable. On an Android 14 emulator a synthetic EPUB confirmed Literata roman, italic, bold and punctuation, all five Bold stops, Side margins at 12, 20 and 36 dp, every heading pattern at 43 sp and Bold 0.75 in dark mode and high contrast, purple TTS and selection highlights over headings and prose, the Share card preview, fast flings, Contents jumps and short window resizes with zero crashes, ANRs or unhandled exceptions; TTS `onStart` landed 1 to 22 ms after the tap. No real book text, personal review text or book identifier was added to the repo or the fixture. Published directly with emulator verification, so a manual phone check is still pending.
 
 **1.4.6**: Fixed a real-device TTS crash in the comfort-zone follower. Large reader text made the top and bottom chrome taller than a short landscape or split-screen window, so the usable viewport became 390 down to -312 and `coerceIn` was called with a minimum greater than its maximum. Insets are now scaled to fit the measured window, and the pure scroll policy collapses non-positive, inverted, NaN or infinite geometry into a safe no-op. A sentence taller than the viewport still aligns its first line to the fixed top anchor, and every dynamic coercion in that path is total. The app-wide audit found the same empty-range pattern in the share-card preview, which is now guarded, and confirmed that other range, indexing, canvas, lifecycle and resource paths were already protected. 525 JVM tests pass with 0 failures and lint reports 0 errors. The signed APK carries CN=Gerry, versionCode 78, and is not debuggable. On an emulator at maximum text size, a synthetic multi-screen sentence played with TTS while its first line stayed under the top bar, rapid Next and Prev taps and short-window resizes produced no crashes or ANRs, and TTS `onStart` landed 2 to 185 ms after the tap. The app is portrait-locked, so a true landscape rotation was not possible; short-window resizes were used instead. Published directly with emulator verification, so a manual phone check is still pending.
 
